@@ -28,7 +28,10 @@ const setup = () => {
   const core = coreMock.createSetup();
 
   plugin.setup(core as never, { embeddable, isomer: { registerPack: jest.fn() } } as never);
-  plugin.start({} as never, { data: { search: { search: jest.fn() } }, uiActions } as never);
+  plugin.start(coreMock.createStart(), {
+    data: { search: { search: jest.fn() } },
+    uiActions,
+  } as never);
 
   return { core, embeddable, uiActions };
 };
@@ -55,12 +58,12 @@ describe('CustomAppPlugin', () => {
     expect(CUSTOM_APP_APPLICATION_ID).toBe('customApp');
   });
 
-  it('is in the side navigation, which opens the list of apps, as well as in search', () => {
+  it('is in the side navigation, which opens the Apps page, as well as in search', () => {
     const { core } = setup();
 
     expect(core.application.register).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'Custom apps',
+        title: 'Apps',
         visibleIn: expect.arrayContaining(['classicSideNav', 'projectSideNav', 'globalSearch']),
       })
     );
