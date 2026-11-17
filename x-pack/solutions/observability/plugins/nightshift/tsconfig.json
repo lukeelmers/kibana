@@ -21,6 +21,8 @@
     "@kbn/core",
     "@kbn/core-chrome-app-menu-components",
     "@kbn/core-http-browser",
+    "@kbn/custom-app-common",
+    "@kbn/custom-app-registry",
     "@kbn/cps",
     "@kbn/cps-utils",
     "@kbn/data-plugin",
@@ -45,6 +47,7 @@
     "@kbn/inference-endpoint-ui-common",
     "@kbn/inference-plugin",
     "@kbn/investigation-output",
+    "@kbn/isomer-plugin",
     "@kbn/agentic-investigations-plugin",
     "@kbn/kibana-react-plugin",
     "@kbn/lens-embeddable-utils",
@@ -80,6 +83,7 @@
     "@kbn/triggers-actions-ui-plugin",
     "@kbn/unified-search-plugin",
     "@kbn/unsaved-changes-prompt",
-    "@kbn/shared-ux-utility"
+    "@kbn/shared-ux-utility",
+    "@kbn/zod"
   ]
 }

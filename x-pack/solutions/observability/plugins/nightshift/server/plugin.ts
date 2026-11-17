@@ -6,6 +6,8 @@
  */
 
 import type { CoreSetup, Plugin, PluginInitializerContext } from '@kbn/core/server';
+import { registerNightshiftDataAdapters } from '../common/isomer/data_adapters';
+import { registerOpenInvestigationAction } from '../common/isomer/open_investigation_action';
 import { registerNightshiftFeature } from './register_feature';
 import type {
   NightshiftServerSetup,
@@ -30,6 +32,11 @@ export class NightshiftServerPlugin
     plugins: NightshiftServerSetupDependencies
   ): NightshiftServerSetup {
     registerNightshiftFeature(plugins.features);
+    registerNightshiftDataAdapters();
+    registerOpenInvestigationAction();
+    plugins.isomer?.registerPack(() =>
+      import('../common/isomer/pack').then((m) => m.nightshiftPack)
+    );
     return {};
   }
 
