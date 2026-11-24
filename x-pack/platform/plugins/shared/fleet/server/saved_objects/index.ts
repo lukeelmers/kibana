@@ -49,6 +49,7 @@ import {
   EpmPackagesSchemaV10,
   EpmPackagesSchemaV11,
   EpmPackagesSchemaV12,
+  EpmPackagesSchemaV13,
   SettingsSchemaV5,
   SettingsSchemaV6,
   SettingsSchemaV7,
@@ -1639,6 +1640,7 @@ export const getSavedObjectTypes = (
             properties: {},
           },
           installed_kibana_version: { type: 'keyword', ignore_above: 1024 },
+          auto_update: { type: 'boolean' },
         },
       },
       modelVersions: {
@@ -1798,6 +1800,20 @@ export const getSavedObjectTypes = (
           schemas: {
             forwardCompatibility: EpmPackagesSchemaV12.extends({}, { unknowns: 'ignore' }),
             create: EpmPackagesSchemaV12,
+          },
+        },
+        '13': {
+          changes: [
+            {
+              type: 'mappings_addition',
+              addedMappings: {
+                auto_update: { type: 'boolean' },
+              },
+            },
+          ],
+          schemas: {
+            forwardCompatibility: EpmPackagesSchemaV13.extends({}, { unknowns: 'ignore' }),
+            create: EpmPackagesSchemaV13,
           },
         },
       },

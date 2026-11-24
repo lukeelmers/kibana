@@ -36,6 +36,10 @@ export type {
 } from './types';
 export { AgentNotFoundError, FleetUnauthorizedError } from './errors';
 export { config } from './config';
+export type {
+  PackageUpgradedData,
+  PackageUpgradedTopic,
+} from './tasks/auto_update_packages/package_upgraded_topic';
 export type { FleetConfigType } from './config';
 
 export type {

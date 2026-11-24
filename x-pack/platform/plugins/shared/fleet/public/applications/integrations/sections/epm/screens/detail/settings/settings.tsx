@@ -26,6 +26,7 @@ import { i18n } from '@kbn/i18n';
 import type { FleetStartServices } from '../../../../../../../plugin';
 import type { PackageInfo, PackageMetadata, RegistryPolicyTemplate } from '../../../../../types';
 import { InstallStatus } from '../../../../../types';
+import { KibanaSavedObjectType } from '../../../../../../../../common/types/models';
 import {
   useBulkGetAgentPoliciesQuery,
   useGetPackagePoliciesQuery,
@@ -49,7 +50,11 @@ import { SideBarColumn } from '../../../components/side_bar_column';
 import { BulkActionContextProvider } from '../../installed_integrations/hooks/use_bulk_actions_context';
 import { useSpaceSettingsContext } from '../../../../../../../hooks/use_space_settings_context';
 
-import { KeepPoliciesUpToDateSwitch, NamespaceCustomizationSection } from '../components';
+import {
+  AutoUpdateSwitch,
+  KeepPoliciesUpToDateSwitch,
+  NamespaceCustomizationSection,
+} from '../components';
 import { useChangelog } from '../hooks';
 
 import { ExperimentalFeaturesService, isAgentlessPoliciesUIEnabled } from '../../../../../services';
@@ -67,6 +72,15 @@ import { NamespaceConflictModal } from './namespace_conflict_modal';
 import { UpdateAvailableCallout } from './update_available_callout';
 import { BreakingChangesFlyout } from './breaking_changes_flyout';
 import { RollbackButton } from './rollback_button';
+
+/** Packages that add apps to Kibana can install their minor and patch versions by themselves. */
+const APP_ASSET_TYPES: string[] = [
+  KibanaSavedObjectType.customApp,
+  KibanaSavedObjectType.workflow,
+  KibanaSavedObjectType.skill,
+  KibanaSavedObjectType.connector,
+];
+const APPS_CATEGORY = 'kibana_apps';
 
 const SettingsTitleCell = styled.td`
   padding-right: ${(props) => props.theme.eui.euiSizeXL};
@@ -420,6 +434,37 @@ export const SettingsPage: React.FC<Props> = memo(
       updatePackageMutation,
     ]);
 
+    const shouldShowAutoUpdateSwitch =
+      installationInfo !== undefined &&
+      ((packageInfo.categories as string[] | undefined)?.includes(APPS_CATEGORY) ||
+        installationInfo.installed_kibana.some(({ type }) => APP_ASSET_TYPES.includes(type)));
+
+    const [autoUpdateSwitchValue, setAutoUpdateSwitchValue] = useState(
+      installationInfo?.auto_update ?? false
+    );
+
+    useEffect(() => {
+      setAutoUpdateSwitchValue(installationInfo?.auto_update ?? false);
+    }, [installationInfo?.auto_update]);
+
+    const handleAutoUpdateSwitchChange = useCallback(() => {
+      const autoUpdate = !autoUpdateSwitchValue;
+      setAutoUpdateSwitchValue(autoUpdate);
+      updatePackageMutation.mutate(
+        { pkgName: name, pkgVersion: version, body: { autoUpdate } },
+        {
+          onError: (error) => {
+            setAutoUpdateSwitchValue(!autoUpdate);
+            notifications.toasts.addError(error, {
+              title: i18n.translate('xpack.fleet.integrations.integrationSavedError', {
+                defaultMessage: 'Error saving integration settings',
+              }),
+            });
+          },
+        }
+      );
+    }, [autoUpdateSwitchValue, name, notifications.toasts, updatePackageMutation, version]);
+
     const { status: installationStatus, version: installedVersion } = getPackageInstallStatus(name);
 
     const updateAvailable =
@@ -507,6 +552,16 @@ export const SettingsPage: React.FC<Props> = memo(
                       <EuiSpacer size="l" />
                     </>
                   )}
+                  {shouldShowAutoUpdateSwitch && (
+                    <>
+                      <AutoUpdateSwitch
+                        checked={autoUpdateSwitchValue}
+                        onChange={handleAutoUpdateSwitchChange}
+                        disabled={!authz.integrations.writePackageSettings}
+                      />
+                      <EuiSpacer size="l" />
+                    </>
+                  )}
 
                   {installationInfo && (
                     <>
@@ -543,7 +598,7 @@ export const SettingsPage: React.FC<Props> = memo(
                         }
                       />
                       <EuiSpacer size="l" />
-                      <p>
+                      <div>
                         <UpdateButton
                           {...packageInfo}
                           name={packageInfo.name}
@@ -559,7 +614,7 @@ export const SettingsPage: React.FC<Props> = memo(
                           startServices={startServices}
                           isDisabled={Boolean(breakingChanges) && !isBreakingChangesUnderstood}
                         />
-                      </p>
+                      </div>
                     </>
                   )}
                 </div>

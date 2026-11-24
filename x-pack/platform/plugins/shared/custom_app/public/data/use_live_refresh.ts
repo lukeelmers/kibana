@@ -10,6 +10,7 @@ import {
   Observable,
   debounceTime,
   defer,
+  filter,
   fromEvent,
   merge,
   repeat,
@@ -50,11 +51,11 @@ const openStream = (http: HttpStart) =>
  * stream holds one of the few connections the browser has to Kibana. It is closed when the last
  * app goes away.
  */
-let shared: { http: HttpStart; executionDone$: Observable<unknown> } | undefined;
+let shared: { http: HttpStart; events$: Observable<unknown> } | undefined;
 
-const getExecutionDone$ = (http: HttpStart): Observable<unknown> => {
+const getEvents$ = (http: HttpStart): Observable<unknown> => {
   if (shared?.http !== http) {
-    const executionDone$ = openStream(http).pipe(
+    const events$ = openStream(http).pipe(
       // The stream ends when Kibana restarts or a proxy closes it: it is opened again.
       repeat({ delay: 1000 }),
       retry({
@@ -63,21 +64,44 @@ const getExecutionDone$ = (http: HttpStart): Observable<unknown> => {
       }),
       share()
     );
-    shared = { http, executionDone$ };
+    shared = { http, events$ };
   }
-  return shared.executionDone$;
+  return shared.events$;
 };
+
+/** Sent when Fleet upgraded a package of this space by itself, as its auto-update is on. */
+export interface PackageUpgradedEvent {
+  type: 'packageUpgraded';
+  name: string;
+  version: string;
+  previousVersion: string;
+}
+
+const isPackageUpgraded = (event: unknown): event is PackageUpgradedEvent =>
+  (event as { type?: unknown } | undefined)?.type === 'packageUpgraded';
 
 /**
  * Asks the app for its data again when a workflow run ends in this space, as one the app started
- * may have changed what it shows, and when the window gets the focus back, in case an event was
- * missed (the events come from one Kibana node only).
+ * may have changed what it shows, when a package was upgraded, as it may have changed the app, and
+ * when the window gets the focus back, in case an event was missed (the events come from one
+ * Kibana node only).
  */
 export const useLiveRefresh = (http: HttpStart, refresh: () => void) => {
   useEffect(() => {
-    const subscription = merge(getExecutionDone$(http), fromEvent(window, 'focus'))
+    const subscription = merge(getEvents$(http), fromEvent(window, 'focus'))
       .pipe(debounceTime(300))
       .subscribe(() => refresh());
     return () => subscription.unsubscribe();
   }, [http, refresh]);
+};
+
+/** Calls `onUpgraded` for each package Fleet upgraded by itself while the page is open. */
+export const usePackageUpgraded = (
+  http: HttpStart,
+  onUpgraded: (event: PackageUpgradedEvent) => void
+) => {
+  useEffect(() => {
+    const subscription = getEvents$(http).pipe(filter(isPackageUpgraded)).subscribe(onUpgraded);
+    return () => subscription.unsubscribe();
+  }, [http, onUpgraded]);
 };

@@ -5,7 +5,7 @@
  * 2.0.
  */
 
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useHistory, useParams } from 'react-router-dom';
 import isEqual from 'lodash/isEqual';
 import { EuiConfirmModal, EuiLoadingSpinner, EuiPageTemplate } from '@elastic/eui';
@@ -21,6 +21,7 @@ import {
 import { SavedObjectSaveModalDashboard } from '@kbn/presentation-util-plugin/public';
 import { EmptyApp } from '../components/empty_app';
 import { LiveApp } from '../components/live_app';
+import { usePackageUpgraded, type PackageUpgradedEvent } from '../data/use_live_refresh';
 import { createDefaultDocument, createEmptyDocument } from '../default_document';
 import { useChatWithPage } from './use_chat_with_page';
 import { MANAGED_LABEL, ManagedBadge } from './managed_badge';
@@ -60,6 +61,7 @@ export const ViewPage = ({
   onAppLeave,
   stateTransfer,
   canWriteDashboards,
+  http,
 }: AppServices) => {
   const { id } = useParams<{ id: string }>();
   const history = useHistory();
@@ -89,6 +91,25 @@ export const ViewPage = ({
       isCurrent = false;
     };
   }, [client, id]);
+
+  // Fleet upgraded the package that installed the app: the app is read again, as the new version
+  // may have changed it. It is not shown as loading, so that the app stays as it is seen.
+  const appPackageName =
+    state.status === 'ready' || state.status === 'invalid' ? state.app.package?.name : undefined;
+  const packageNameRef = useRef(appPackageName);
+  packageNameRef.current = appPackageName;
+  const onPackageUpgraded = useCallback(
+    ({ name }: PackageUpgradedEvent) => {
+      if (!packageNameRef.current || name !== packageNameRef.current) return;
+      client
+        .get(id)
+        .then((app) => setState(toViewState(app)))
+        // The app stays as it was, until the page is loaded again.
+        .catch(() => {});
+    },
+    [client, id]
+  );
+  usePackageUpgraded(http, onPackageUpgraded);
 
   const title =
     state.status === 'ready' || state.status === 'invalid' ? state.app.title : undefined;

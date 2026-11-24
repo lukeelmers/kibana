@@ -5,7 +5,7 @@
  * 2.0.
  */
 
-import React, { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import {
   EuiBadge,
@@ -15,11 +15,13 @@ import {
   EuiFlexGroup,
   EuiFlexItem,
   EuiIcon,
+  EuiIconTip,
   EuiInMemoryTable,
   EuiLink,
   EuiLoadingSpinner,
   EuiNotificationBadge,
   EuiPageTemplate,
+  EuiSwitch,
   EuiText,
   type EuiBasicTableColumn,
   type EuiTableActionsColumnType,
@@ -37,6 +39,7 @@ import { PackageContentsBadges } from './package_contents';
 import { PackageIcon } from './package_icon';
 import { UpdatesTab } from './updates_tab';
 import { useAppsMadeInChat } from './use_apps_made_in_chat';
+import { usePackageUpgraded, type PackageUpgradedEvent } from '../data/use_live_refresh';
 import type { SavedAppList, SavedAppListItem } from './saved_apps_client';
 
 type Tab = 'installed' | 'browse' | 'updates';
@@ -55,6 +58,15 @@ const toMessage = (error: unknown): string =>
 
 const CUSTOM_LABEL = i18n.translate('xpack.customApp.apps.custom', {
   defaultMessage: 'Custom',
+});
+
+const AUTO_UPDATE_LABEL = i18n.translate('xpack.customApp.apps.autoUpdate', {
+  defaultMessage: 'Auto-update',
+});
+
+const AUTO_UPDATE_TOOLTIP = i18n.translate('xpack.customApp.apps.autoUpdateTooltip', {
+  defaultMessage:
+    'Minor and patch updates install automatically. Major updates wait for you in Updates.',
 });
 
 /**
@@ -149,6 +161,48 @@ export const ListPage = ({
     setReloads((count) => count + 1);
     onAppsChanged();
   }, [onAppsChanged, reloadPackages]);
+
+  // Fleet upgrades the packages that have auto-update on by itself: the page shows the new version.
+  // The packages are read from a ref, so that the events are not subscribed to again per render.
+  const packagesRef = useRef(packages);
+  packagesRef.current = packages;
+  const onPackageUpgraded = useCallback(
+    ({ name, version }: PackageUpgradedEvent) => {
+      const title = packagesRef.current.find((pkg) => pkg.name === name)?.title ?? name;
+      notifications.toasts.addSuccess(
+        i18n.translate('xpack.customApp.apps.autoUpdated', {
+          defaultMessage: '{title} updated to {version}',
+          values: { title, version },
+        })
+      );
+      onPackagesChanged();
+    },
+    [notifications, onPackagesChanged]
+  );
+  usePackageUpgraded(http, onPackageUpgraded);
+
+  // The switch moves at once, and back if Fleet could not save it. Fleet's list is the truth again
+  // once it is read.
+  const [pendingAutoUpdate, setPendingAutoUpdate] = useState<Record<string, boolean>>({});
+  useEffect(() => setPendingAutoUpdate({}), [packagesState]);
+  const setAutoUpdate = useCallback(
+    async (pkg: AppPackage, autoUpdate: boolean) => {
+      setPendingAutoUpdate((pending) => ({ ...pending, [pkg.name]: autoUpdate }));
+      try {
+        await packagesClient.setAutoUpdate(pkg, autoUpdate);
+        reloadPackages();
+      } catch (error) {
+        setPendingAutoUpdate(({ [pkg.name]: _failed, ...pending }) => pending);
+        notifications.toasts.addDanger({
+          title: i18n.translate('xpack.customApp.apps.autoUpdateError', {
+            defaultMessage: 'Auto-update could not be changed',
+          }),
+          text: toMessage(error),
+        });
+      }
+    },
+    [notifications, packagesClient, reloadPackages]
+  );
 
   const showTab = (next: Tab) =>
     history.push({ search: next === 'installed' ? '' : `?tab=${next}` });
@@ -366,6 +420,27 @@ export const ListPage = ({
       render: ({ pkg }: InstalledRow) =>
         pkg?.installedVersion ? (
           <EuiText size="s" color="subdued">{`v${pkg.installedVersion}`}</EuiText>
+        ) : null,
+    },
+    {
+      name: (
+        <>
+          {AUTO_UPDATE_LABEL}{' '}
+          <EuiIconTip content={AUTO_UPDATE_TOOLTIP} type="question" size="s" color="subdued" />
+        </>
+      ),
+      width: '120px',
+      render: ({ pkg }: InstalledRow) =>
+        pkg ? (
+          <EuiSwitch
+            compressed
+            showLabel={false}
+            label={AUTO_UPDATE_LABEL}
+            checked={pendingAutoUpdate[pkg.name] ?? pkg.autoUpdate}
+            disabled={!canInstallPackages}
+            onChange={(event) => setAutoUpdate(pkg, event.target.checked)}
+            data-test-subj="customAppAutoUpdate"
+          />
         ) : null,
     },
     {

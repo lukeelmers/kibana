@@ -488,6 +488,16 @@ export const config: PluginConfigDescriptor = {
           taskInterval: schema.maybe(schema.string()),
         })
       ),
+      autoUpdatePackages: schema.object({
+        // A Task Manager interval, such as `30s` or `10m`.
+        interval: schema.string({
+          defaultValue: '10m',
+          validate: (value) =>
+            /^[1-9][0-9]*[smhd]$/.test(value)
+              ? undefined
+              : `must be a duration such as "30s" or "10m", got "${value}"`,
+        }),
+      }),
       fleetPolicyRevisionsCleanup: schema.maybe(
         schema.object({
           maxRevisions: schema.number({ min: 1, defaultValue: 10 }),

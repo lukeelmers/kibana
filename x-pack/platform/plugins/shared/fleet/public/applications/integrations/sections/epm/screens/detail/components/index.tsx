@@ -11,6 +11,7 @@ export { CloudPostureThirdPartySupportCallout } from './cloud_posture_third_part
 export { UpdateIcon } from './update_icon';
 export { IntegrationPolicyCount } from './integration_policy_count';
 export { IconPanel, LoadingIconPanel, MiniIcon } from './icon_panel';
+export { AutoUpdateSwitch } from './auto_update_switch';
 export { KeepPoliciesUpToDateSwitch } from './keep_policies_up_to_date_switch';
 export { NamespaceCustomizationSection } from './namespace_customization_section';
 export { BidirectionalIntegrationsBanner } from './bidirectional_integrations_callout';

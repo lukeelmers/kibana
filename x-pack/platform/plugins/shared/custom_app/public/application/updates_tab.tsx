@@ -7,6 +7,7 @@
 
 import React, { useState } from 'react';
 import {
+  EuiBadge,
   EuiBasicTable,
   EuiButton,
   EuiButtonEmpty,
@@ -24,6 +25,11 @@ import type { AppPackage, AppPackagesClient } from './app_packages';
 import { toPackageDetailsHref } from './browse_tab';
 import { PackageChangelog } from './package_changelog';
 import { PackageIcon } from './package_icon';
+
+const NEEDS_REVIEW = i18n.translate('xpack.customApp.apps.updates.needsReview', {
+  defaultMessage: 'Needs review',
+});
+const AUTO = i18n.translate('xpack.customApp.apps.updates.auto', { defaultMessage: 'Auto' });
 
 /** The installed app packages that have a newer version, to update together. */
 export const UpdatesTab = ({
@@ -124,6 +130,22 @@ export const UpdatesTab = ({
       name: i18n.translate('xpack.customApp.apps.updates.column.latest', {
         defaultMessage: 'Latest',
       }),
+      render: (latestVersion: string, { autoUpdate, isMajorUpdate }: AppPackage) => (
+        <EuiFlexGroup gutterSize="s" alignItems="center" responsive={false}>
+          <EuiFlexItem grow={false}>{latestVersion}</EuiFlexItem>
+          {autoUpdate && (
+            <EuiFlexItem grow={false}>
+              {isMajorUpdate ? (
+                <EuiBadge color="warning">{NEEDS_REVIEW}</EuiBadge>
+              ) : (
+                <EuiBadge color="hollow" iconType="refresh">
+                  {AUTO}
+                </EuiBadge>
+              )}
+            </EuiFlexItem>
+          )}
+        </EuiFlexGroup>
+      ),
     },
     {
       name: i18n.translate('xpack.customApp.apps.updates.column.changes', {

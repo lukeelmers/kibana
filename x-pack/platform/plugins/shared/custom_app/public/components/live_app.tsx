@@ -18,7 +18,7 @@ import { DataLayerContext } from '../data/data_layer_context';
 import { useLiveRefresh } from '../data/use_live_refresh';
 import { createRunCases } from '../data/run_cases';
 import { createRunEsqlQuery } from '../data/run_esql_query';
-import { createAppRuntime } from '../runtime/app_runtime';
+import { createAppRuntime, type AppRuntime } from '../runtime/app_runtime';
 import { AppIdContext } from '../runtime/app_id_context';
 import { AppRuntimeContext } from '../runtime/app_runtime_context';
 import { createView, getViewKeys, isSameView, type ViewState } from '../runtime/view_state';
@@ -26,9 +26,14 @@ import { TimeRangeControlContext } from '../runtime/time_range_context';
 import { getServices } from '../services';
 import { ActionUiProviders } from '../actions/action_ui_providers';
 
-const DEFAULT_TIME_RANGE = { from: 'now-24h', to: 'now' };
+interface TimeRange {
+  from: string;
+  to: string;
+}
 
-const toFetchContext = (timeRange: { from: string; to: string }): FetchContext => ({
+const DEFAULT_TIME_RANGE: TimeRange = { from: 'now-24h', to: 'now' };
+
+const toFetchContext = (timeRange: TimeRange): FetchContext => ({
   isReload: false,
   filters: undefined,
   query: undefined,
@@ -75,6 +80,9 @@ export const LiveApp = ({
   viewRef.current = view;
   const [timeRange, setTimeRange] = useState(view?.timeRange ?? DEFAULT_TIME_RANGE);
 
+  // What is shown, as it was last rendered: a new document starts from how the last one was seen.
+  const current = useRef<{ document: AppDocument; runtime: AppRuntime; timeRange: TimeRange }>();
+
   const { runtime, dataLayer } = useMemo(() => {
     const layer = createDataLayer({
       runQuery: createRunEsqlQuery({ search, http: core.http }),
@@ -83,7 +91,19 @@ export const LiveApp = ({
     });
     layer.setSources(collectSources(document.body));
     const appRuntime = createAppRuntime(document);
-    if (viewRef.current) appRuntime.restoreView(viewRef.current, getViewKeys(document));
+    const shown = current.current;
+    const restoredView =
+      viewRef.current ??
+      (shown &&
+        createView(
+          shown.document,
+          shown.runtime.state$.getValue(),
+          shown.runtime.openFlyoutId$.getValue(),
+          shown.timeRange,
+          DEFAULT_TIME_RANGE
+        ));
+    // The values whose keys the new document still has are kept.
+    if (restoredView) appRuntime.restoreView(restoredView, getViewKeys(document));
     // Emits the defaults straight away, then every change made in the card.
     appRuntime.state$.subscribe(layer.setState);
     return { runtime: appRuntime, dataLayer: layer };
@@ -99,10 +119,9 @@ export const LiveApp = ({
 
   // What is seen changed from outside, such as a link that was followed: the app follows it. What
   // it is compared with is read as it is now, and only a change of the view is acted on.
-  const current = useRef({ document, runtime, timeRange });
   current.current = { document, runtime, timeRange };
   useEffect(() => {
-    if (!view) return;
+    if (!view || !current.current) return;
     const { document: shown, runtime: shownRuntime, timeRange: shownTimeRange } = current.current;
     const seen = createView(
       shown,

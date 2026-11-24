@@ -863,6 +863,8 @@ export interface Installation {
   /** Kibana version running at the time Kibana assets for this package were last installed/updated */
   installed_kibana_version?: string;
   keep_policies_up_to_date?: boolean;
+  /** Whether minor and patch versions of the package are installed automatically when available */
+  auto_update?: boolean;
   install_format_schema_version?: string;
   verification_status: PackageVerificationStatus;
   verification_key_id?: string | null;

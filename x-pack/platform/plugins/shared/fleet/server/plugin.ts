@@ -168,6 +168,8 @@ import { SyncIntegrationsTask } from './tasks/sync_integrations/sync_integration
 import { AutomaticAgentUpgradeTask } from './tasks/automatic_agent_upgrade_task';
 import { registerPackagesBulkOperationTask } from './tasks/packages_bulk_operations';
 import { AutoInstallContentPackagesTask } from './tasks/auto_install_content_packages_task';
+import { AutoUpdatePackagesTask } from './tasks/auto_update_packages/auto_update_packages_task';
+import { packageUpgradedTopic } from './tasks/auto_update_packages/package_upgraded_topic';
 import { AgentStatusChangeTask } from './tasks/agent_status_change_task';
 import { FleetPolicyRevisionsCleanupTask } from './tasks/fleet_policy_revisions_cleanup/fleet_policy_revisions_cleanup_task';
 import { registerSetupTasks } from './tasks/setup';
@@ -376,6 +378,7 @@ export class FleetPlugin
   private syncIntegrationsTask?: SyncIntegrationsTask;
   private automaticAgentUpgradeTask?: AutomaticAgentUpgradeTask;
   private autoInstallContentPackagesTask?: AutoInstallContentPackagesTask;
+  private autoUpdatePackagesTask?: AutoUpdatePackagesTask;
   private agentStatusChangeTask?: AgentStatusChangeTask;
   private fleetPolicyRevisionsCleanupTask?: FleetPolicyRevisionsCleanupTask;
   private versionSpecificPolicyAssignmentTask?: VersionSpecificPolicyAssignmentTask;
@@ -794,6 +797,13 @@ export class FleetPlugin
         taskInterval: config.autoInstallContentPackages?.taskInterval,
       },
     });
+    core.pubsub.registerTopic(packageUpgradedTopic);
+    this.autoUpdatePackagesTask = new AutoUpdatePackagesTask({
+      core,
+      taskManager: deps.taskManager,
+      logFactory: this.initializerContext.logger,
+      config: { interval: config.autoUpdatePackages?.interval },
+    });
     this.agentStatusChangeTask = new AgentStatusChangeTask({
       core,
       taskManager: deps.taskManager,
@@ -915,6 +925,7 @@ export class FleetPlugin
     this.autoInstallContentPackagesTask
       ?.start({ taskManager: plugins.taskManager })
       .catch(() => {});
+    this.autoUpdatePackagesTask?.start({ taskManager: plugins.taskManager }).catch(() => {});
     this.agentStatusChangeTask?.start({ taskManager: plugins.taskManager }).catch(() => {});
     scheduleAgentlessDeploymentSyncTask(
       plugins.taskManager,

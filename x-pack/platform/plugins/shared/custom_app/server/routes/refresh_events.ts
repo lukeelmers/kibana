@@ -5,24 +5,32 @@
  * 2.0.
  */
 
-import { Subject, filter, map, takeUntil } from 'rxjs';
+import { Subject, filter, map, merge, takeUntil } from 'rxjs';
 import type { CoreSetup, IRouter, Logger } from '@kbn/core/server';
 import { SavedObjectsUtils, defineTopic } from '@kbn/core/server';
 import type { WorkflowExecutionDoneData, WorkflowExecutionDoneTopic } from '@kbn/workflows/server';
+import type { PackageUpgradedData, PackageUpgradedTopic } from '@kbn/fleet-plugin/server';
 import { observableIntoEventSourceStream } from '@kbn/sse-utils-server';
 import { CUSTOM_APP_READ_API_PRIVILEGE, REFRESH_EVENTS_API_PATH } from '../../common/constants';
 
 const executionDoneTopic = defineTopic<WorkflowExecutionDoneTopic>('workflows.executionDone');
+const packageUpgradedTopic = defineTopic<PackageUpgradedTopic>('fleet.packageUpgraded');
 
 /**
  * Streams, as server-sent events, each workflow execution that ends in the space of the request,
- * so that an app that is shown can ask for its data again. Local to this Kibana node, as the bus is.
+ * and each package Fleet upgraded by itself, so that an app that is shown can ask for its data
+ * again. Local to this Kibana node, as the bus is.
  */
 export const registerRefreshEventsRoute = (core: CoreSetup, router: IRouter, logger: Logger) => {
   const executionDone$ = new Subject<WorkflowExecutionDoneData>();
   core.pubsub.subscribe(executionDoneTopic, {
     consumer: 'refresh',
     handler: ({ data }) => executionDone$.next(data),
+  });
+  const packageUpgraded$ = new Subject<PackageUpgradedData>();
+  core.pubsub.subscribe(packageUpgradedTopic, {
+    consumer: 'packageUpgraded',
+    handler: ({ data }) => packageUpgraded$.next(data),
   });
 
   router.versioned
@@ -38,16 +46,26 @@ export const registerRefreshEventsRoute = (core: CoreSetup, router: IRouter, log
 
       // The events never end by themselves: the stream completes when the request goes away, which
       // also clears its keep-alive (an abort signal alone leaves that timer running).
-      const events$ = executionDone$.pipe(
-        takeUntil(request.events.aborted$),
-        filter((event) => event.spaceId === spaceId),
-        map(({ executionId, workflowId, status }) => ({
-          type: 'workflowExecutionDone',
-          executionId,
-          workflowId,
-          status,
-        }))
-      );
+      const events$ = merge(
+        executionDone$.pipe(
+          filter((event) => event.spaceId === spaceId),
+          map(({ executionId, workflowId, status }) => ({
+            type: 'workflowExecutionDone',
+            executionId,
+            workflowId,
+            status,
+          }))
+        ),
+        packageUpgraded$.pipe(
+          filter((event) => event.spaceId === spaceId),
+          map(({ name, version, previousVersion }) => ({
+            type: 'packageUpgraded',
+            name,
+            version,
+            previousVersion,
+          }))
+        )
+      ).pipe(takeUntil(request.events.aborted$));
       const body = observableIntoEventSourceStream(events$, {
         signal: new AbortController().signal,
         logger,

@@ -130,6 +130,9 @@ export interface FleetConfigType {
   autoInstallContentPackages?: {
     taskInterval?: string;
   };
+  autoUpdatePackages?: {
+    interval: string;
+  };
   agentStatusChange?: {
     taskInterval?: string;
   };

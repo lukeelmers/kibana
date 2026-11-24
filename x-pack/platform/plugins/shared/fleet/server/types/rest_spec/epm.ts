@@ -903,6 +903,14 @@ export const UpdatePackageRequestSchema = {
   body: schema.object(
     {
       keepPoliciesUpToDate: schema.maybe(schema.boolean()),
+      autoUpdate: schema.maybe(
+        schema.boolean({
+          meta: {
+            description:
+              'Install minor and patch versions of the package automatically when they are available.',
+          },
+        })
+      ),
       namespace_customization_enabled_for: schema.maybe(
         schema.arrayOf(schema.string({ maxLength: 100, validate: namespaceNameValidator }), {
           maxSize: 100,

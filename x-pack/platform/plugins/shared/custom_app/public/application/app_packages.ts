@@ -7,6 +7,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import semverLt from 'semver/functions/lt';
+import semverMajor from 'semver/functions/major';
+import semverMinor from 'semver/functions/minor';
 import type { HttpStart } from '@kbn/core/public';
 import { CUSTOM_APP_SAVED_OBJECT_TYPE } from '../../common/constants';
 
@@ -53,6 +55,7 @@ interface FleetPackage {
   installationInfo?: {
     version: string;
     installed_kibana?: Array<{ id: string; type: string }>;
+    auto_update?: boolean;
   };
 }
 
@@ -72,7 +75,16 @@ export interface AppPackage {
   /** What the installed package added. Absent when it is not installed: see `contents`. */
   contents?: PackageContents;
   hasUpdate: boolean;
+  /** Whether Fleet installs the package's minor and patch updates by itself. */
+  autoUpdate: boolean;
+  /** Whether the update is a major one, which Fleet leaves for someone to review. */
+  isMajorUpdate: boolean;
 }
+
+/** As Fleet tells them apart: before 1.0.0, a newer minor version is a major update. */
+const isMajorBump = (installed: string, latest: string) =>
+  semverMajor(latest) !== semverMajor(installed) ||
+  (semverMajor(installed) === 0 && semverMinor(latest) !== semverMinor(installed));
 
 const latestOf = (a: string, b?: string) => (b && semverLt(a, b) ? b : a);
 
@@ -94,6 +106,7 @@ const toAppPackage = (pkg: FleetPackage): AppPackage | undefined => {
 
   const installedVersion = pkg.status === 'installed' ? pkg.installationInfo?.version : undefined;
   const latestVersion = latestOf(pkg.version, pkg.latestVersion);
+  const hasUpdate = installedVersion !== undefined && semverLt(installedVersion, latestVersion);
   const icon = pkg.icons?.find(({ type }) => type === 'image/svg+xml');
   return {
     name: pkg.name,
@@ -105,7 +118,10 @@ const toAppPackage = (pkg: FleetPackage): AppPackage | undefined => {
     installedVersion,
     appIds,
     contents: installedVersion !== undefined ? installedContents : undefined,
-    hasUpdate: installedVersion !== undefined && semverLt(installedVersion, latestVersion),
+    hasUpdate,
+    autoUpdate: pkg.installationInfo?.auto_update ?? false,
+    isMajorUpdate:
+      installedVersion !== undefined && hasUpdate && isMajorBump(installedVersion, latestVersion),
   };
 };
 
@@ -163,6 +179,15 @@ export const createAppPackagesClient = (http: HttpStart) => {
           ...options,
           body: JSON.stringify({}),
         }
+      ),
+
+    /** Turns Fleet's automatic minor and patch updates of an installed package on or off. */
+    setAutoUpdate: ({ name, installedVersion }: AppPackage, autoUpdate: boolean) =>
+      http.put(
+        `${PACKAGES_PATH}/${encodeURIComponent(name)}/${encodeURIComponent(
+          installedVersion ?? ''
+        )}`,
+        { ...options, body: JSON.stringify({ autoUpdate }) }
       ),
 
     /**

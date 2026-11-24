@@ -47,7 +47,8 @@
     "@kbn/workflows-extensions",
     "@kbn/core-spaces-common",
     "@kbn/sse-utils-client",
-    "@kbn/sse-utils-server"
+    "@kbn/sse-utils-server",
+    "@kbn/fleet-plugin"
   ],
   "exclude": ["target/**/*"]
 }

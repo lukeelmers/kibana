@@ -43,6 +43,7 @@ export async function updatePackage(
     savedObjectsClient,
     pkgName,
     keepPoliciesUpToDate,
+    autoUpdate,
     namespace_customization_enabled_for: newNamespaceCustomization,
     namespace_customization_settings: newNamespaceCustomizationSettings,
   } = options;
@@ -71,6 +72,10 @@ export async function updatePackage(
     if (keepPoliciesUpToDate === false) {
       updateAttrs.pending_upgrade_review = undefined;
     }
+  }
+
+  if (autoUpdate !== undefined) {
+    updateAttrs.auto_update = autoUpdate;
   }
 
   if (newNamespaceCustomization) {

@@ -216,6 +216,7 @@ export default function ({ getService }: FtrProviderContext) {
         'fleet:agent-status-change-task',
         'fleet:agentless-deployment-sync-task',
         'fleet:auto-install-content-packages-task',
+        'fleet:auto-update-packages',
         'fleet:automatic-agent-upgrade-task',
         'fleet:bump_agent_policies',
         'fleet:bump_agent_policies_by_id',
