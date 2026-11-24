@@ -71,7 +71,10 @@ export interface DataLayer {
   setState: (state: StateValues) => void;
   /** Runs every source that is being read, superseding any run in flight. */
   refresh: (context: FetchContext) => void;
-  /** Runs every source that is being read again, with the last context. */
+  /**
+   * Runs every source that is being read again, with the last context. What a source shows stays
+   * until its new data is in, so that a refresh from outside does not flash the app.
+   */
   retry: () => void;
   destroy: () => void;
 }
@@ -151,7 +154,7 @@ export const createDataLayer = ({
     running.delete(id);
   };
 
-  const start = (id: string) => {
+  const start = (id: string, keepShown = false) => {
     const entry = entries.get(id);
     if (!entry || entry.readers === 0 || !context) return;
 
@@ -170,7 +173,7 @@ export const createDataLayer = ({
       namesUsedBy(id, source).map((name) => [name, state[name]])
     );
     running.add(id);
-    state$.next({ status: 'loading' });
+    if (!keepShown || state$.getValue().status !== 'success') state$.next({ status: 'loading' });
     publishLoading();
 
     fetchSource(source, { context, state }, controller.signal)
@@ -245,7 +248,7 @@ export const createDataLayer = ({
       startAll();
       publishLoading();
     },
-    retry: startAll,
+    retry: () => entries.forEach((_entry, id) => start(id, true)),
     destroy: () => {
       entries.forEach((entry, id) => stop(id, entry));
     },

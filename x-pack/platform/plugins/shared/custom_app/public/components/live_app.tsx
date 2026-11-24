@@ -15,6 +15,7 @@ import { AppFrame } from './app_frame';
 import { AppBody } from './app_body';
 import { createDataLayer } from '../data/data_layer';
 import { DataLayerContext } from '../data/data_layer_context';
+import { useLiveRefresh } from '../data/use_live_refresh';
 import { createRunCases } from '../data/run_cases';
 import { createRunEsqlQuery } from '../data/run_esql_query';
 import { createAppRuntime } from '../runtime/app_runtime';
@@ -85,6 +86,7 @@ export const LiveApp = ({ document, appId, workflows, view, onViewChange }: Live
   }, [dataLayer, timeRange]);
 
   useEffect(() => () => dataLayer.destroy(), [dataLayer]);
+  useLiveRefresh(core.http, dataLayer.retry);
 
   // What is seen changed from outside, such as a link that was followed: the app follows it. What
   // it is compared with is read as it is now, and only a change of the view is acted on.

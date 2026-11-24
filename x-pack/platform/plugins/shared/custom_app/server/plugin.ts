@@ -25,6 +25,7 @@ import {
 } from '../common/capabilities/manifests';
 import { customAppFeature } from './feature';
 import { registerSavedAppRoutes } from './routes/register_routes';
+import { registerRefreshEventsRoute } from './routes/refresh_events';
 import { registerRenderAppRoute } from './routes/render_app';
 import { customAppSavedObjectType } from './saved_objects';
 import { customAppEmbeddableSchema } from './embeddable/schemas';
@@ -67,6 +68,7 @@ export class CustomAppPlugin implements Plugin<void, void, SetupDeps, StartDeps>
     isomer.registerPack(() => import('../common/pack').then(({ appPack }) => appPack));
     const router = core.http.createRouter();
     registerSavedAppRoutes(router);
+    registerRefreshEventsRoute(core, router, this.logger);
     registerRenderAppRoute(router, {
       getRuntime,
       basePath: core.http.basePath,

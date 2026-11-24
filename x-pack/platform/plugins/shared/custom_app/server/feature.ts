@@ -11,6 +11,7 @@ import type { KibanaFeatureConfig } from '@kbn/features-plugin/common';
 import {
   CUSTOM_APP_APPLICATION_ID,
   CUSTOM_APP_FEATURE_ID,
+  CUSTOM_APP_READ_API_PRIVILEGE,
   CUSTOM_APP_SAVED_OBJECT_TYPE,
 } from '../common/constants';
 
@@ -27,11 +28,13 @@ export const customAppFeature: KibanaFeatureConfig = {
   privileges: {
     all: {
       app: [CUSTOM_APP_APPLICATION_ID],
+      api: [CUSTOM_APP_READ_API_PRIVILEGE],
       savedObject: { all: [CUSTOM_APP_SAVED_OBJECT_TYPE], read: [] },
       ui: ['save', 'show'],
     },
     read: {
       app: [CUSTOM_APP_APPLICATION_ID],
+      api: [CUSTOM_APP_READ_API_PRIVILEGE],
       savedObject: { all: [], read: [CUSTOM_APP_SAVED_OBJECT_TYPE] },
       ui: ['show'],
     },

@@ -18,6 +18,7 @@ const runQuery = jest.fn<ReturnType<RunQuery>, Parameters<RunQuery>>(async () =>
 }));
 
 jest.mock('../data/run_esql_query', () => ({ createRunEsqlQuery: () => runQuery }));
+jest.mock('../data/use_live_refresh', () => ({ useLiveRefresh: () => {} }));
 jest.mock('../services', () => ({
   getServices: () => ({
     isomer: jest.requireActual('./test_utils').testIsomer,

@@ -352,17 +352,12 @@ interface Pending {
   resolve: (done: boolean) => void;
 }
 
-/** How long a run is followed, and how often it is asked after, to show what it changed. */
-const FOLLOW_INTERVAL_MS = 1000;
-const FOLLOW_LIMIT = 45;
-const FINISHED = ['completed', 'failed', 'cancelled', 'timed_out', 'skipped'];
-
 /**
  * Lets what is inside run workflows, after the user has agreed. `appId` is the saved app they come
  * from, when there is one, and is sent with each run so it can be traced to the app.
  */
 export const RunWorkflowUi = ({
-  host: { appId, workflows, refreshData },
+  host: { appId, workflows },
   children,
 }: {
   host: ActionUiHost;
@@ -378,35 +373,6 @@ export const RunWorkflowUi = ({
   const [isRunning, setIsRunning] = useState(false);
   const [statuses, setStatuses] = useState<Readonly<Record<string, WorkflowStatus>>>({});
   const asked = useRef(new Set<string>());
-  // A run can change what the app shows, such as the severity of a case, so when it is over the
-  // app asks for its data again.
-  const isMounted = useRef(true);
-  useEffect(() => {
-    isMounted.current = true;
-    return () => {
-      isMounted.current = false;
-    };
-  }, []);
-
-  const refreshWhenDone = useCallback(
-    async (executionId: string) => {
-      for (let attempt = 0; attempt < FOLLOW_LIMIT && isMounted.current; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS));
-        // The app may have gone away while waiting, and then there is nothing left to refresh.
-        if (!isMounted.current) return;
-        try {
-          const { status } = await client.execution(executionId);
-          if (FINISHED.includes(status)) break;
-        } catch {
-          break;
-        }
-      }
-      // Whether it ended or is still going, what is shown is asked for again once.
-      if (isMounted.current) refreshData();
-    },
-    [client, refreshData]
-  );
-
   const look = useCallback(
     async (id: string) => {
       let status: WorkflowStatus = 'found';
@@ -476,7 +442,6 @@ export const RunWorkflowUi = ({
           },
         });
         started++;
-        void refreshWhenDone(workflowExecutionId);
         core.notifications.toasts.addSuccess({
           title: i18n.translate('workflows.customApp.runWorkflow.started', {
             defaultMessage: 'Workflow run started',
@@ -510,7 +475,7 @@ export const RunWorkflowUi = ({
     setIsRunning(false);
     setPending(undefined);
     pending.resolve(started === pending.requests.length);
-  }, [appId, client, core, pending, refreshWhenDone]);
+  }, [appId, client, core, pending]);
 
   const api = useMemo<ActionUiApi>(
     () => ({

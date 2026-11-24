@@ -13,6 +13,10 @@ export const OPEN_CUSTOM_APP_ACTION_ID = 'OPEN_CUSTOM_APP';
 export const CUSTOM_APP_SAVED_OBJECT_TYPE = 'custom_app';
 /** The id of the Kibana feature whose privileges govern saved apps. */
 export const CUSTOM_APP_FEATURE_ID = 'customApp';
+/** Streams the workflow executions that end in the space, so that a shown app can refresh. */
+export const REFRESH_EVENTS_API_PATH = '/internal/custom_app/refresh_events';
+/** The API privilege that both levels of the feature grant, for the routes that only read. */
+export const CUSTOM_APP_READ_API_PRIVILEGE = 'customApp_read';
 
 export {
   CUSTOM_APP_APPLICATION_ID,

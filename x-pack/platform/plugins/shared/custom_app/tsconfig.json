@@ -44,7 +44,9 @@
     "@kbn/core-chrome-browser",
     "@kbn/deeplinks-shared",
     "@kbn/workflows-extensions",
-    "@kbn/core-spaces-common"
+    "@kbn/core-spaces-common",
+    "@kbn/sse-utils-client",
+    "@kbn/sse-utils-server"
   ],
   "exclude": ["target/**/*"]
 }

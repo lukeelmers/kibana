@@ -215,6 +215,21 @@ describe('createDataLayer', () => {
       expect(calls[1].request.context).toBe(context);
     });
 
+    it('keeps what a source shows while it is retried, so a refresh does not flash the app', async () => {
+      const { layer, calls } = setup();
+      layer.acquire('users');
+      layer.refresh(context);
+      calls[0].resolve(result(1));
+      await flush();
+
+      layer.retry();
+      expect(layer.getSource$('users').getValue()).toEqual({ status: 'success', data: result(1) });
+      calls[1].resolve(result(2));
+      await flush();
+
+      expect(layer.getSource$('users').getValue()).toEqual({ status: 'success', data: result(2) });
+    });
+
     it('reports an error for a component with no query', () => {
       const { layer, calls } = setup();
       layer.refresh(context);
