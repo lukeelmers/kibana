@@ -21,6 +21,8 @@ export interface ActionUiHost {
   appId?: string;
   /** The id of each workflow the saved app names by reference, null for one that does not resolve. */
   workflows?: Readonly<Record<string, string | null>>;
+  /** The package that installed the app and still manages it, whose own workflows it may run. */
+  packageName?: string;
   /** Asks the app for its data again, as when what an action did can change what is shown. */
   refreshData: () => void;
 }

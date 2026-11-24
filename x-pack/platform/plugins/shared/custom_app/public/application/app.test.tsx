@@ -707,6 +707,21 @@ describe('the custom apps page', () => {
       expect(await findMenuItem('customAppAddToDashboard')).toBeEnabled();
     });
 
+    it("is not offered for a package's app, which shows no description either", async () => {
+      setup({
+        path: '/view/app-1',
+        prepare: (client) =>
+          client.get.mockResolvedValue(
+            savedApp({ managed: true, package: { name: 'nightshift_app' } })
+          ),
+      });
+      await screen.findByTestId('liveApp');
+
+      // With nothing else to offer, the header has no menu to look in.
+      expect(screen.queryByTestId('customAppAddToDashboard')).not.toBeInTheDocument();
+      expect(screen.queryByText('Filters and a table')).not.toBeInTheDocument();
+    });
+
     it('is not offered for an app that is empty, which would add a blank panel', async () => {
       setup({
         path: '/view/app-1',

@@ -16,16 +16,18 @@ import { useOptionalDataLayer } from '../data/data_layer_context';
 export const ActionUiProviders = ({
   appId,
   workflows,
+  packageName,
   children,
 }: {
   appId?: string;
   workflows?: ActionUiHost['workflows'];
+  packageName?: string;
   children: ReactNode;
 }) => {
   const layer = useOptionalDataLayer();
   const host = useMemo(
-    () => ({ appId, workflows, refreshData: () => layer?.retry() }),
-    [appId, workflows, layer]
+    () => ({ appId, workflows, packageName, refreshData: () => layer?.retry() }),
+    [appId, workflows, packageName, layer]
   );
 
   return (

@@ -309,7 +309,8 @@ export const ViewPage = ({
             },
           ]
         : []),
-      ...(state.status === 'ready' && !isEmptyDocument(state.document)
+      // A package's app is a page of its own, which is not offered as a dashboard panel.
+      ...(state.status === 'ready' && !app.managed && !isEmptyDocument(state.document)
         ? [
             {
               id: 'addToDashboard',
@@ -399,7 +400,8 @@ export const ViewPage = ({
               }
             : app.title
         }
-        description={app.description}
+        // A package's app says what it is on the page itself.
+        description={app.managed ? undefined : app.description}
         badges={badges.length > 0 ? badges : undefined}
         menu={menu}
       />
@@ -435,7 +437,12 @@ export const ViewPage = ({
             onUseExample={() => setDraft(createDefaultDocument())}
           />
         ) : (
-          <LiveApp document={shownDocument} appId={app.id} workflows={app.workflows} />
+          <LiveApp
+            document={shownDocument}
+            appId={app.id}
+            workflows={app.workflows}
+            packageName={app.managed ? app.package?.name : undefined}
+          />
         )}
       </EuiPageTemplate.Section>
 

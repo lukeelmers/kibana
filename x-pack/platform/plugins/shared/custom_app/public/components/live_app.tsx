@@ -45,6 +45,8 @@ interface LiveAppProps {
   appId?: string;
   /** The ids of the workflows the saved app names by reference. */
   workflows?: ActionUiHost['workflows'];
+  /** The package that installed the app, when it is a managed one. */
+  packageName?: string;
   /**
    * How the app is to be seen, when where it is shown keeps that, as a page does in its URL: it is
    * what the app starts as, and what it follows when it changes from outside.
@@ -59,7 +61,14 @@ interface LiveAppProps {
  * it, it has its own period, the last day to begin with, which a Time range component in the app
  * changes; an app without one keeps it. It has its own state too: what is picked here stays here.
  */
-export const LiveApp = ({ document, appId, workflows, view, onViewChange }: LiveAppProps) => {
+export const LiveApp = ({
+  document,
+  appId,
+  workflows,
+  packageName,
+  view,
+  onViewChange,
+}: LiveAppProps) => {
   const { core, search } = getServices();
   // Read when the app is made, and not followed: a new document keeps the app as it is seen.
   const viewRef = useRef(view);
@@ -127,7 +136,7 @@ export const LiveApp = ({ document, appId, workflows, view, onViewChange }: Live
         <AppRuntimeContext.Provider value={runtime}>
           <TimeRangeControlContext.Provider value={timeRangeControl}>
             <DataLayerContext.Provider value={dataLayer}>
-              <ActionUiProviders appId={appId} workflows={workflows}>
+              <ActionUiProviders appId={appId} workflows={workflows} packageName={packageName}>
                 <AppFrame>
                   <AppBody body={document.body} />
                 </AppFrame>

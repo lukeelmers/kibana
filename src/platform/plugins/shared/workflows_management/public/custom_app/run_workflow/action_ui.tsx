@@ -357,7 +357,7 @@ interface Pending {
  * from, when there is one, and is sent with each run so it can be traced to the app.
  */
 export const RunWorkflowUi = ({
-  host: { appId, workflows },
+  host: { appId, workflows, packageName },
   children,
 }: {
   host: ActionUiHost;
@@ -411,8 +411,60 @@ export const RunWorkflowUi = ({
     return () => window.removeEventListener('focus', onFocus);
   }, [look, statuses]);
 
+  const run = useCallback(
+    async ({ requests, nodeId, resolve }: Pending) => {
+      setIsRunning(true);
+      let started = 0;
+      for (const { workflow, inputs } of requests) {
+        try {
+          const { workflowExecutionId } = await client.run(workflow, {
+            inputs: { ...inputs },
+            metadata: {
+              source: 'custom_app',
+              nodeId,
+              ...(appId ? { appId } : {}),
+            },
+          });
+          started++;
+          core.notifications.toasts.addSuccess({
+            title: i18n.translate('workflows.customApp.runWorkflow.started', {
+              defaultMessage: 'Workflow run started',
+            }),
+            text: toMountPoint(
+              <EuiLink
+                onClick={() =>
+                  core.application.navigateToApp(WORKFLOWS_APPLICATION_ID, {
+                    path: `/${encodeURIComponent(
+                      workflow
+                    )}?tab=executions&executionId=${encodeURIComponent(workflowExecutionId)}`,
+                  })
+                }
+              >
+                {i18n.translate('workflows.customApp.runWorkflow.viewExecution', {
+                  defaultMessage: 'View the execution',
+                })}
+              </EuiLink>,
+              core.rendering
+            ),
+          });
+        } catch (error) {
+          core.notifications.toasts.addDanger({
+            title: i18n.translate('workflows.customApp.runWorkflow.runError', {
+              defaultMessage: 'The workflow could not be run',
+            }),
+            text: toMessage(error),
+          });
+        }
+      }
+      setIsRunning(false);
+      resolve(started === requests.length);
+    },
+    [appId, client, core]
+  );
+
+  /** `isOwn` is for workflows of the package that manages the app, which run without asking. */
   const request = useCallback(
-    (requests: WorkflowRunRequest[], nodeId: string) => {
+    (requests: WorkflowRunRequest[], nodeId: string, isOwn: boolean) => {
       if (!availability.canRun) {
         core.notifications.toasts.addWarning({
           title: i18n.translate('workflows.customApp.runWorkflow.cannotRunTitle', {
@@ -422,60 +474,20 @@ export const RunWorkflowUi = ({
         });
         return Promise.resolve(false);
       }
-      return new Promise<boolean>((resolve) => setPending({ requests, nodeId, resolve }));
+      return new Promise<boolean>((resolve) =>
+        isOwn ? void run({ requests, nodeId, resolve }) : setPending({ requests, nodeId, resolve })
+      );
     },
-    [availability, core.notifications]
+    [availability, core.notifications, run]
   );
 
+  // Only the run that was asked about closes the prompt: one that did not ask may end while another
+  // prompt is open.
   const confirm = useCallback(async () => {
     if (!pending) return;
-    setIsRunning(true);
-    let started = 0;
-    for (const { workflow, inputs } of pending.requests) {
-      try {
-        const { workflowExecutionId } = await client.run(workflow, {
-          inputs: { ...inputs },
-          metadata: {
-            source: 'custom_app',
-            nodeId: pending.nodeId,
-            ...(appId ? { appId } : {}),
-          },
-        });
-        started++;
-        core.notifications.toasts.addSuccess({
-          title: i18n.translate('workflows.customApp.runWorkflow.started', {
-            defaultMessage: 'Workflow run started',
-          }),
-          text: toMountPoint(
-            <EuiLink
-              onClick={() =>
-                core.application.navigateToApp(WORKFLOWS_APPLICATION_ID, {
-                  path: `/${encodeURIComponent(
-                    workflow
-                  )}?tab=executions&executionId=${encodeURIComponent(workflowExecutionId)}`,
-                })
-              }
-            >
-              {i18n.translate('workflows.customApp.runWorkflow.viewExecution', {
-                defaultMessage: 'View the execution',
-              })}
-            </EuiLink>,
-            core.rendering
-          ),
-        });
-      } catch (error) {
-        core.notifications.toasts.addDanger({
-          title: i18n.translate('workflows.customApp.runWorkflow.runError', {
-            defaultMessage: 'The workflow could not be run',
-          }),
-          text: toMessage(error),
-        });
-      }
-    }
-    setIsRunning(false);
+    await run(pending);
     setPending(undefined);
-    pending.resolve(started === pending.requests.length);
-  }, [appId, client, core, pending]);
+  }, [pending, run]);
 
   const api = useMemo<ActionUiApi>(
     () => ({
@@ -492,12 +504,19 @@ export const RunWorkflowUi = ({
           core.notifications.toasts.addWarning(getUnresolvedMessage(unresolved.workflow));
           return Promise.resolve(false);
         }
+        // A name with no package is a workflow of the package that installed the app. The app is
+        // that package's own, as are its workflows, so they run as its buttons say. A clone names
+        // the package (`<package>:<name>`) and is not managed, so it still asks.
+        const isOwn =
+          packageName !== undefined &&
+          written.every(({ workflow }) => typeof workflow === 'string' && !workflow.includes(':'));
         return request(
           written.map(({ workflow, inputs }) => ({
             workflow: getWorkflowId({ workflow }, workflows) as string,
             inputs,
           })),
-          nodeId
+          nodeId,
+          isOwn
         );
       },
       // Finding out whether a workflow is there is only worth the request for someone who may run it.
@@ -522,7 +541,7 @@ export const RunWorkflowUi = ({
             });
       },
     }),
-    [availability, core.notifications, request, statuses, track, workflows]
+    [availability, core.notifications, packageName, request, statuses, track, workflows]
   );
 
   return (

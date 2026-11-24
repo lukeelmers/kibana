@@ -466,3 +466,64 @@ describe('knowing whether the workflows of an app are saved', () => {
     expect(mockClient.get).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('the workflows of the package that manages the app', () => {
+  const RefAsker = ({ refs }: { refs: Array<string | { id: string }> }) => {
+    const api = useActionUis().workflow;
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          api.request(
+            refs.map((ref) => ({ workflow: ref, inputs: {} })),
+            'go'
+          )
+        }
+      >
+        {'ask'}
+      </button>
+    );
+  };
+
+  const setupManaged = (refs: Array<string | { id: string }>, packageName?: string) =>
+    render(
+      <RunWorkflowUi
+        host={{
+          workflows: { 'check-ip': 'wf-check-ip', 'other:check-ip': 'wf-other' },
+          packageName,
+          refreshData: () => {},
+        }}
+      >
+        <RefAsker refs={refs} />
+      </RunWorkflowUi>
+    );
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockCapabilities = CAN_RUN;
+    mockClient.get.mockResolvedValue(workflow());
+    mockClient.run.mockResolvedValue({ workflowExecutionId: 'exec-1' });
+  });
+
+  it('runs its own workflows, named without a package, without asking', async () => {
+    setupManaged(['check-ip'], 'nightshift');
+    await ask();
+
+    await waitFor(() =>
+      expect(mockClient.run).toHaveBeenCalledWith('wf-check-ip', expect.anything())
+    );
+    expect(screen.queryByTestId('customAppRunWorkflowConfirm')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['an app no package manages', ['check-ip'], undefined],
+    ['a workflow of another package', ['other:check-ip'], 'nightshift'],
+    ['a workflow given by its id', [{ id: 'isolate-host' }], 'nightshift'],
+  ])('still asks for %s', async (_name, refs, packageName) => {
+    setupManaged(refs, packageName);
+    await ask();
+
+    expect(await screen.findByTestId('customAppRunWorkflowConfirm')).toBeInTheDocument();
+    expect(mockClient.run).not.toHaveBeenCalled();
+  });
+});
