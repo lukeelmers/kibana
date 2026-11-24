@@ -65,6 +65,7 @@ jest.mock('../streams', () => ({
 
 jest.mock('../packages/bundled_packages', () => ({
   getBundledPackageByName: (name: string) => mockGetBundledPackageByName(name),
+  getBundledPackageForVersion: (name: string) => mockGetBundledPackageByName(name),
 }));
 
 jest.mock('../packages/package_verification', () => ({

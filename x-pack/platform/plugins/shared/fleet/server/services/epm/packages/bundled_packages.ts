@@ -9,6 +9,7 @@ import fs from 'fs/promises';
 import path from 'path';
 
 import { once } from 'lodash';
+import semverGt from 'semver/functions/gt';
 
 import type { BundledPackage, Installation } from '../../../types';
 import { BundledPackageLocationNotFoundError } from '../../../errors';
@@ -96,22 +97,54 @@ export async function getBundledPackageForInstallation(
   );
 }
 
+/**
+ * The bundled directory can hold several versions of a package: keep the highest version per name.
+ */
+export function getLatestBundledPackageVersions(
+  bundledPackages: BundledPackage[]
+): BundledPackage[] {
+  const latestByName = new Map<string, BundledPackage>();
+  for (const pkg of bundledPackages) {
+    const latest = latestByName.get(pkg.name);
+    if (!latest || semverGt(pkg.version, latest.version)) {
+      latestByName.set(pkg.name, pkg);
+    }
+  }
+  return [...latestByName.values()];
+}
+
 export async function getBundledPackageByPkgKey(
   pkgKey: string
 ): Promise<BundledPackage | undefined> {
   const bundledPackages = await getBundledPackages();
 
-  return bundledPackages.find((pkg) => {
-    if (pkgKey.includes('-')) {
-      return pkgToPkgKey(pkg) === pkgKey;
-    } else {
-      return airGappedUtils().shouldSkipRegistryRequests && pkg.name === pkgKey;
-    }
-  });
+  if (pkgKey.includes('-')) {
+    return bundledPackages.find((pkg) => pkgToPkgKey(pkg) === pkgKey);
+  }
+
+  return airGappedUtils().shouldSkipRegistryRequests
+    ? getLatestBundledPackageVersions(bundledPackages).find((pkg) => pkg.name === pkgKey)
+    : undefined;
 }
 
 export async function getBundledPackageByName(name: string): Promise<BundledPackage | undefined> {
   const bundledPackages = await getBundledPackages();
 
-  return bundledPackages.find((pkg) => pkg.name === name);
+  return getLatestBundledPackageVersions(bundledPackages).find((pkg) => pkg.name === name);
+}
+
+/**
+ * The bundled package of that version, or else the highest bundled version of the package, which
+ * Fleet falls back on when the registry cannot be reached.
+ */
+export async function getBundledPackageForVersion(
+  name: string,
+  version: string
+): Promise<BundledPackage | undefined> {
+  const bundledPackages = await getBundledPackages();
+
+  return (
+    bundledPackages.find((pkg) => pkg.name === name && pkg.version === version) ??
+    getLatestBundledPackageVersions(bundledPackages).find((pkg) => pkg.name === name)
+  );
 }

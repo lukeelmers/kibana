@@ -9,7 +9,8 @@ icons:
     title: Package icon
     size: 32x32
     type: image/svg+xml
-categories: []
+categories:
+  - kibana_apps
 conditions:
   kibana:
     version: '^9.7.0'

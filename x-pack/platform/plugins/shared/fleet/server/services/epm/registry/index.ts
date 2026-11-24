@@ -50,7 +50,7 @@ import {
   RegistryConnectionError,
 } from '../../../errors';
 
-import { getBundledPackageByName } from '../packages/bundled_packages';
+import { getBundledPackageByName, getBundledPackageForVersion } from '../packages/bundled_packages';
 
 import { resolveDataStreamFields, resolveDataStreamsMap, withPackageSpan } from '../packages/utils';
 
@@ -246,7 +246,7 @@ export async function getBundledArchive(
   pkgVersion: string
 ): Promise<{ paths: string[]; packageInfo: ArchivePackage } | undefined> {
   // Check bundled packages in case the exact package being requested is available on disk
-  const bundledPackage = await getBundledPackageByName(pkgName);
+  const bundledPackage = await getBundledPackageForVersion(pkgName, pkgVersion);
 
   if (bundledPackage && bundledPackage.version === pkgVersion) {
     const archiveBuffer = await bundledPackage.getBuffer();
@@ -413,7 +413,7 @@ export async function getPackage(
     let archivePathToUse: string = '';
 
     if (airGappedUtils().shouldSkipRegistryRequests) {
-      const bundledPackage = await getBundledPackageByName(name);
+      const bundledPackage = await getBundledPackageForVersion(name, version);
       if (bundledPackage) {
         logger.debug(`getPackage - Use bundled package of ${name}-${version}`);
         buffer = await bundledPackage?.getBuffer();
@@ -466,7 +466,7 @@ export async function getPackage(
       let buffer;
       let bundledArchivePath: string = '';
       // use bundled package as fallback
-      const bundledPackage = await getBundledPackageByName(name);
+      const bundledPackage = await getBundledPackageForVersion(name, version);
       if (bundledPackage) {
         logger.debug(`getPackage - Fall back on bundled package of ${name}-${version}`);
         buffer = await bundledPackage?.getBuffer();
@@ -624,7 +624,7 @@ export async function fetchArchiveBuffer({
   } catch (error) {
     logger.warn(`fetchArchiveBuffer failed with error: ${error}`);
     if (error instanceof RegistryConnectionError) {
-      const bundledPackage = await getBundledPackageByName(pkgName);
+      const bundledPackage = await getBundledPackageForVersion(pkgName, pkgVersion);
       if (bundledPackage) {
         logger.debug(
           `fetchArchiveBuffer - Fall back on bundled package of ${pkgName}-${pkgVersion}`

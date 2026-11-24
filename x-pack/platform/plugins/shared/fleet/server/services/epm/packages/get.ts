@@ -73,6 +73,8 @@ import * as Registry from '../registry';
 import type { PackageAsset } from '../archive/storage';
 import { getEsPackage, packageAssetToArchiveEntry } from '../archive/storage';
 import { normalizeKuery } from '../../saved_object';
+
+import { getBundledPackages, getLatestBundledPackageVersions } from './bundled_packages';
 import { getPackagePolicySavedObjectType } from '../../package_policy';
 import { auditLoggingService } from '../../audit_logging';
 import { brandInstallationSpaceId } from './brand_installation_space_id';
@@ -180,6 +182,34 @@ export async function getPackages(
     )
   ).filter((p): p is Installable<any> => p !== null);
 
+  // Bundled packages that the registry does not list, and that are not installed, would not be
+  // listed at all, although they can be installed: list them as uploaded packages are. Only for
+  // the unfiltered list: a filtered registry search omits bundled packages outside the filter, which
+  // would otherwise be added to it.
+  const isFilteredList = Boolean(options.category || options.type || options.package);
+  const listedNames = new Set([
+    ...registryItems.map(({ name }) => name),
+    ...packageSavedObjects.saved_objects.map(({ id }) => id),
+  ]);
+  const bundledPackagesNotListed = isFilteredList
+    ? []
+    : getLatestBundledPackageVersions(await getBundledPackages().catch(() => []))
+        .filter(({ name }) => !listedNames.has(name))
+        .slice(0, MAX_PKGS_TO_LOAD_TITLE);
+  const bundledPackagesToList = (
+    await pMap(
+      bundledPackagesNotListed,
+      ({ name, version }) =>
+        getPackageInfo({ savedObjectsClient, pkgName: name, pkgVersion: version })
+          .then((packageInfo) => createInstallableFrom({ ...packageInfo, id: name }))
+          .catch((err) => {
+            logger.warn(`Bundled package ${name} ${version} could not be read: ${err.message}`);
+            return null;
+          }),
+      { concurrency: MAX_CONCURRENT_EPM_PACKAGES_INSTALLATIONS }
+    )
+  ).filter((p): p is Installable<any> => p !== null);
+
   const filteredPackages = getFilteredSearchPackages();
   let packageList = registryItems
     .map((item) =>
@@ -189,6 +219,7 @@ export async function getPackages(
       )
     )
     .concat(uploadedPackagesNotInRegistry as Installable<any>)
+    .concat(bundledPackagesToList)
     .filter((item) => !filteredPackages.includes(item.id))
     .sort(sortByName);
 

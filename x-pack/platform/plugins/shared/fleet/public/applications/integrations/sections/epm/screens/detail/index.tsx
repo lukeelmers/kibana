@@ -12,6 +12,7 @@ import { Routes, Route } from '@kbn/shared-ux-router';
 import styled from 'styled-components';
 import {
   EuiBadge,
+  EuiButton,
   EuiDescriptionList,
   EuiDescriptionListDescription,
   EuiDescriptionListTitle,
@@ -451,6 +452,16 @@ export function Detail() {
       .length;
   }, [pkgInstallationInfo, spaceId]);
 
+  // A package that installs a custom app is opened from here, at its first app.
+  const customAppId = pkgInstallationInfo?.installed_kibana?.find(
+    ({ type }) => type === KibanaSavedObjectType.customApp
+  )?.id;
+  const customAppUrl = customAppId
+    ? services.application.getUrlForApp('customApp', {
+        path: `/view/${encodeURIComponent(customAppId)}`,
+      })
+    : undefined;
+
   const integrationName = integration ?? undefined;
 
   const releaseLabel = useMemo(() => {
@@ -708,6 +719,24 @@ export function Detail() {
                     },
                   ]
                 : []),
+              ...(customAppUrl
+                ? [
+                    { isDivider: true },
+                    {
+                      content: (
+                        <EuiButton
+                          href={customAppUrl}
+                          iconType="grid"
+                          data-test-subj="openAppButton"
+                        >
+                          {i18n.translate('xpack.fleet.epm.openAppButton', {
+                            defaultMessage: 'Open app',
+                          })}
+                        </EuiButton>
+                      ),
+                    },
+                  ]
+                : []),
               ...(packageInfo.type === 'content'
                 ? !isInstalled
                   ? [{ isDivider: true }, { content: <InstallButton {...packageInfo} /> }]
@@ -768,6 +797,7 @@ export function Detail() {
       ) : undefined,
     [
       packageInfo,
+      customAppUrl,
       showVersionSelect,
       versionLabel,
       versionOptions,

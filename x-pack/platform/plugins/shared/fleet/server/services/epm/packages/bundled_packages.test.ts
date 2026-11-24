@@ -14,6 +14,7 @@ import { loggingSystemMock } from '@kbn/core-logging-server-mocks';
 import { appContextService } from '../../app_context';
 
 import {
+  getBundledPackageByName,
   getBundledPackageByPkgKey,
   getBundledPackages,
   _purgeBundledPackagesCache,
@@ -158,6 +159,17 @@ describe('bundledPackages', () => {
       const pkg = await getBundledPackageByPkgKey('apm-8.0.0');
 
       expect(pkg).not.toBeDefined();
+    });
+  });
+  describe('getBundledPackageByName', () => {
+    it('should return the highest version when several versions are bundled', async () => {
+      jest
+        .mocked(fs.readdir)
+        .mockResolvedValue(['test-1.0.0.zip', 'test-1.10.0.zip', 'test-1.2.0.zip'] as any);
+
+      const pkg = await getBundledPackageByName('test');
+
+      expect(pkg).toEqual(expect.objectContaining({ name: 'test', version: '1.10.0' }));
     });
   });
 });

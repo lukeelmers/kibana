@@ -51,6 +51,7 @@ export const INTEGRATION_CATEGORY_DISPLAY: {
   ids_ips: { title: 'IDS/IPS', parent_id: 'security' },
   infrastructure: { title: 'Infrastructure', parent_id: undefined },
   java_observability: { title: 'Java', parent_id: 'observability' },
+  kibana_apps: { title: 'Kibana apps', parent_id: undefined },
   kubernetes: { title: 'Kubernetes', parent_id: 'observability' },
   language_client: { title: 'Language Client', parent_id: 'search' },
   languages: { title: 'Languages', parent_id: undefined },
