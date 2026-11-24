@@ -1,0 +1,19 @@
+format_version: 3.0.0
+name: error_budgets_app
+title: Error budgets
+description: How much of each service's error budget is left this month, from its request logs.
+version: 0.1.0
+type: integration
+icons:
+  - src: /img/icon.svg
+    title: Package icon
+    size: 32x32
+    type: image/svg+xml
+categories:
+  - kibana_apps
+conditions:
+  kibana:
+    version: '^9.7.0'
+owner:
+  github: example/error-budgets
+  type: community

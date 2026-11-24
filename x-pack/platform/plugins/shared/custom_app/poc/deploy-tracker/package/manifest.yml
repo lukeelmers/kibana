@@ -1,0 +1,19 @@
+format_version: 3.0.0
+name: deploy_tracker_app
+title: Deploy tracker
+description: Deploys of the last day, failed ones, and the latest by service, from a deploys index.
+version: 0.1.0
+type: integration
+icons:
+  - src: /img/icon.svg
+    title: Package icon
+    size: 32x32
+    type: image/svg+xml
+categories:
+  - kibana_apps
+conditions:
+  kibana:
+    version: '^9.7.0'
+owner:
+  github: example/deploy-tracker
+  type: community

@@ -215,6 +215,8 @@ const setup = ({
   });
   const notifications = { toasts: { addDanger: jest.fn(), addSuccess: jest.fn() } };
   const chrome = { setBreadcrumbs: jest.fn() };
+  // Fleet lists no package that adds apps.
+  const http = { get: jest.fn().mockResolvedValue({ items: [] }), basePath: { prepend: String } };
   render(
     <MockAppHeaderProvider>
       <App
@@ -228,6 +230,8 @@ const setup = ({
         onAppLeave={onAppLeave}
         stateTransfer={{ navigateToWithEmbeddablePackages } as never}
         canWriteDashboards={canWriteDashboards}
+        http={http as never}
+        canInstallPackages={false}
       />
     </MockAppHeaderProvider>
   );
@@ -244,15 +248,57 @@ describe('the custom apps page', () => {
       expect(history.location.pathname).toBe('/view/app-1');
     });
 
-    it('asks for the apps that match what is typed, after a short wait', async () => {
-      const { client } = setup();
+    it('lists only the apps that match what is typed', async () => {
+      setup({
+        prepare: (client) =>
+          client.find.mockResolvedValue({
+            apps: [
+              { id: 'app-1', title: 'Service explorer' },
+              { id: 'app-2', title: 'Deploy log' },
+            ],
+            total: 2,
+            page: 1,
+            perPage: 100,
+          }),
+      });
       await screen.findByText('Service explorer');
 
       await userEvent.type(screen.getByRole('searchbox', { name: 'Search apps' }), 'serv');
 
-      await waitFor(() =>
-        expect(client.find).toHaveBeenLastCalledWith({ search: 'serv', page: 1, perPage: 20 })
-      );
+      await waitFor(() => expect(screen.queryByText('Deploy log')).not.toBeInTheDocument());
+      expect(screen.getByText('Service explorer')).toBeInTheDocument();
+    });
+
+    it('matches what is typed against the title and description of an app only', async () => {
+      setup({
+        prepare: (client) =>
+          client.find.mockResolvedValue({
+            apps: [
+              { id: 'app-1', title: 'Service explorer', description: 'Owners of services' },
+              { id: 'app-2', title: 'Deploy log' },
+            ],
+            total: 2,
+            page: 1,
+            perPage: 100,
+          }),
+      });
+      await screen.findByText('Service explorer');
+      const search = screen.getByRole('searchbox', { name: 'Search apps' });
+
+      await userEvent.type(search, 'owners');
+      await waitFor(() => expect(screen.queryByText('Deploy log')).not.toBeInTheDocument());
+      expect(screen.getByText('Service explorer')).toBeInTheDocument();
+
+      // Every row's id starts with "app", which is not what anyone is looking for.
+      await userEvent.clear(search);
+      await userEvent.type(search, 'app');
+      expect(await screen.findByText('No apps match your search')).toBeInTheDocument();
+    });
+
+    it('marks an app made here as custom', async () => {
+      setup();
+
+      expect(await screen.findByText('Custom')).toBeInTheDocument();
     });
 
     it('goes to a new, unsaved app when asked to create one, and saves nothing yet', async () => {
@@ -652,7 +698,7 @@ describe('the custom apps page', () => {
       const { history } = setup({ path: '/view/app-1' });
       await screen.findByTestId('liveApp');
 
-      await userEvent.click(screen.getByRole('link', { name: 'Back to Custom apps' }));
+      await userEvent.click(screen.getByRole('link', { name: 'Back to Apps' }));
 
       expect(history.location.pathname).toBe('/');
     });
@@ -661,7 +707,7 @@ describe('the custom apps page', () => {
       const { history } = setup({ path: '/create' });
       await screen.findByText('Build your app');
 
-      await userEvent.click(screen.getByRole('link', { name: 'Back to Custom apps' }));
+      await userEvent.click(screen.getByRole('link', { name: 'Back to Apps' }));
 
       expect(history.location.pathname).toBe('/');
     });
@@ -670,17 +716,14 @@ describe('the custom apps page', () => {
       setup({ path: '/view/app-1' });
       await screen.findByTestId('liveApp');
 
-      expect(screen.getByRole('link', { name: 'Back to Custom apps' })).toHaveAttribute(
-        'href',
-        '/'
-      );
+      expect(screen.getByRole('link', { name: 'Back to Apps' })).toHaveAttribute('href', '/');
     });
 
     it('asks first when a new app has changes that are not saved, and stays if told not to leave', async () => {
       const { history } = setup({ path: '/create', confirmLeave: false });
       await applyAgentDraft();
 
-      await userEvent.click(screen.getByRole('link', { name: 'Back to Custom apps' }));
+      await userEvent.click(screen.getByRole('link', { name: 'Back to Apps' }));
 
       expect(history.location.pathname).toBe('/create');
     });
@@ -690,7 +733,7 @@ describe('the custom apps page', () => {
       await screen.findByTestId('liveApp');
 
       const [breadcrumbs] = chrome.setBreadcrumbs.mock.calls.at(-1) as [Array<{ text: string }>];
-      expect(breadcrumbs.map(({ text }) => text)).toEqual(['Custom apps', 'Service explorer']);
+      expect(breadcrumbs.map(({ text }) => text)).toEqual(['Apps', 'Service explorer']);
     });
   });
 

@@ -34,6 +34,8 @@ export const renderApp = (
         stateTransfer={embeddable.getStateTransfer()}
         canWriteDashboards={core.application.capabilities.dashboard_v2?.showWriteControls === true}
         canSave={core.application.capabilities.customApp?.save === true}
+        http={core.http}
+        canInstallPackages={core.application.capabilities.fleet?.all === true}
         agentBuilder={agentBuilder}
       />
     )

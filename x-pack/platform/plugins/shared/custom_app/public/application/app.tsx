@@ -9,7 +9,7 @@ import React from 'react';
 import { Redirect } from 'react-router-dom';
 import { Router, Routes, Route } from '@kbn/shared-ux-router';
 import type { AppMountParameters, ScopedHistory } from '@kbn/core/public';
-import type { ChromeStart, NotificationsStart } from '@kbn/core/public';
+import type { ChromeStart, HttpStart, NotificationsStart } from '@kbn/core/public';
 import type { AgentBuilderPluginStart } from '@kbn/agent-builder-browser';
 import type { EmbeddableStateTransfer } from '@kbn/embeddable-plugin/public';
 import { CreatePage } from './create_page';
@@ -32,6 +32,10 @@ export interface AppServices {
   stateTransfer: EmbeddableStateTransfer;
   /** Whether the user may change dashboards, which adding an app to one does. */
   canWriteDashboards: boolean;
+  /** Reads, installs and updates the packages that add apps, through Fleet. */
+  http: HttpStart;
+  /** Whether the user may install and update packages, which Integrations allows. */
+  canInstallPackages: boolean;
 }
 
 export const App = ({ history, ...services }: AppServices & { history: ScopedHistory }) => (

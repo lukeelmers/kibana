@@ -15,6 +15,7 @@
     "@kbn/workflows",
     "@kbn/ui-actions-plugin",
     "@kbn/ui-callout",
+    "@kbn/yaml-loader",
     "@kbn/data-plugin",
     "@kbn/search-types",
     "@kbn/core-http-browser",

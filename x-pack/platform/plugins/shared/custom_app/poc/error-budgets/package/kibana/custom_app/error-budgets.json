@@ -1,0 +1,23 @@
+{
+  "title": "Error budgets",
+  "description": "Failed requests per service this month, against a 99.9% target.",
+  "state": {},
+  "body": [
+    { "type": "header", "text": "Error budgets" },
+    {
+      "type": "stat",
+      "title": "Services over budget",
+      "query": "FROM logs-* | WHERE @timestamp > NOW() - 30 days AND service.name IS NOT NULL | STATS failed = COUNT(*) WHERE http.response.status_code >= 500, total = COUNT(*) BY service.name | WHERE failed > total * 0.001 | STATS over_budget = COUNT(*)"
+    },
+    {
+      "type": "section",
+      "title": "By service",
+      "children": [
+        {
+          "type": "table",
+          "query": "FROM logs-* | WHERE @timestamp > NOW() - 30 days AND service.name IS NOT NULL | STATS failed = COUNT(*) WHERE http.response.status_code >= 500, total = COUNT(*) BY service.name | EVAL budget_left_pct = ROUND(100 - failed * 100000.0 / total, 1) | SORT budget_left_pct ASC | LIMIT 100"
+        }
+      ]
+    }
+  ]
+}

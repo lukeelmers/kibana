@@ -1,0 +1,35 @@
+{
+  "title": "Deploy tracker",
+  "description": "Deploys of the last day, and the latest by service.",
+  "showInNav": true,
+  "icon": "launch",
+  "state": {},
+  "body": [
+    { "type": "header", "text": "Deploy tracker" },
+    {
+      "type": "row",
+      "children": [
+        {
+          "type": "stat",
+          "title": "Deploys in the last day",
+          "query": "FROM deploys | WHERE @timestamp > NOW() - 1 day | STATS deploys = COUNT(*)"
+        },
+        {
+          "type": "stat",
+          "title": "Failed deploys in the last day",
+          "query": "FROM deploys | WHERE @timestamp > NOW() - 1 day AND status == \"failed\" | STATS failed = COUNT(*)"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Latest deploys",
+      "children": [
+        {
+          "type": "table",
+          "query": "FROM deploys | SORT @timestamp DESC | KEEP @timestamp, service.name, version, status | LIMIT 50"
+        }
+      ]
+    }
+  ]
+}

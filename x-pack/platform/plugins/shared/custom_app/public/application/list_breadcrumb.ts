@@ -20,7 +20,7 @@ export const useListBack = (): AppHeaderBack => {
   return useMemo(
     () => ({
       label: i18n.translate('xpack.customApp.standalone.breadcrumb', {
-        defaultMessage: 'Custom apps',
+        defaultMessage: 'Apps',
       }),
       href: history.createHref({ pathname: '/' }),
       onClick: (event: MouseEvent) => {
