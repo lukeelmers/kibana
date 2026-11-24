@@ -8,8 +8,10 @@
  */
 
 import type { CloudSetup } from '@kbn/cloud-plugin/server';
-import type { Logger } from '@kbn/core/server';
+import type { Logger, PubSubStart } from '@kbn/core/server';
+import { defineTopic } from '@kbn/core/server';
 import { isTerminalStatus } from '@kbn/workflows';
+import type { WorkflowExecutionDoneTopic } from '@kbn/workflows/server';
 import { resumeSyncParentIfNeeded } from './resume_sync_parent_if_needed';
 import { drainConcurrencyQueueSlots } from '../concurrency/concurrency_queue_drainer';
 import type { WorkflowsMeteringService } from '../metering';
@@ -20,6 +22,15 @@ import {
   getWorkflowWakeTaskId,
   type WorkflowTaskManager,
 } from '../workflow_task_manager/workflow_task_manager';
+
+export const executionDoneTopic =
+  defineTopic<WorkflowExecutionDoneTopic>('workflows.executionDone');
+
+// Set at plugin start, so every run and resume path publishes without threading it through.
+let pubsub: PubSubStart | undefined;
+export const setExecutionDonePubSub = (start: PubSubStart) => {
+  pubsub = start;
+};
 
 export async function handlePostExecutionLoop({
   workflowRunId,
@@ -54,6 +65,20 @@ export async function handlePostExecutionLoop({
     });
 
   if (!finalExecution) return;
+
+  if (pubsub && isTerminalStatus(finalExecution.status)) {
+    const { id: executionId, workflowId, status } = finalExecution;
+    const bus = pubsub;
+    // Best-effort, and never in the way of the cleanup below, even if `publish` throws.
+    void Promise.resolve()
+      .then(() =>
+        bus.publish(executionDoneTopic, {
+          id: `${executionId}:${status}`,
+          data: { executionId, workflowId, spaceId, status },
+        })
+      )
+      .catch((err) => logger.warn(`Failed to publish execution done (${executionId}): ${err}`));
+  }
 
   let queueCleanupFailed = false;
   if (finalExecution && isTerminalStatus(finalExecution.status)) {

@@ -43,7 +43,11 @@ import {
   resumeWorkflow,
   runWorkflow,
 } from './execution_functions';
-import { handlePostExecutionLoop } from './execution_functions/handle_post_execution_loop';
+import {
+  executionDoneTopic,
+  handlePostExecutionLoop,
+  setExecutionDonePubSub,
+} from './execution_functions/handle_post_execution_loop';
 import { resumeWaitingWorkflowExecution } from './execution_functions/resume_waiting_workflow_execution';
 import { buildWorkflowExecutionDocument } from './lib/build_workflow_execution_document';
 import { checkLicense } from './lib/check_license';
@@ -259,6 +263,7 @@ export class WorkflowsExecutionEnginePlugin
 
     // Register telemetry event schemas
     WorkflowExecutionTelemetryClient.setup(core.analytics);
+    core.pubsub.registerTopic(executionDoneTopic);
 
     const logger = this.logger;
     const config = this.config;
@@ -1224,6 +1229,7 @@ export class WorkflowsExecutionEnginePlugin
     }
 
     void this.dataClientBundle.initStart(coreStart);
+    setExecutionDonePubSub(coreStart.pubsub);
 
     const esClient = coreStart.elasticsearch.client.asInternalUser;
     void ensureWorkflowsDataStreamsRolledOver(this.logger.get('data-stream-rollover'), esClient);

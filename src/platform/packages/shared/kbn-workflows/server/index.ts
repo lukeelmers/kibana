@@ -40,3 +40,4 @@ export type {
   ManagedWorkflowStatus,
   ManagedWorkflowStatusReport,
 } from './types';
+export type { WorkflowExecutionDoneData, WorkflowExecutionDoneTopic } from './execution_done_topic';
