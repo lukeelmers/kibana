@@ -11,7 +11,7 @@ import { schema } from '@kbn/config-schema';
 import { GrokdebuggerRequest } from '../../../models/grokdebugger_request';
 import { GrokdebuggerResponse } from '../../../models/grokdebugger_response';
 
-import { handleEsError } from '../../../shared_imports';
+import { handleEsError } from '../../../lib/handle_es_error';
 
 import type { KibanaFramework } from '../../../lib/kibana_framework';
 
@@ -29,28 +29,23 @@ export const requestBodySchema = schema.object({
 export function registerGrokSimulateRoute(framework: KibanaFramework) {
   framework.registerRoute(
     {
-      method: 'post',
-      path: '/api/grokdebugger/simulate',
-      security: {
-        authz: {
-          enabled: false,
-          reason: 'Relies on es client for authorization',
-        },
-      },
+      // Method, path and security are declared in server/manifest.ts
+      id: 'simulate',
       validate: {
         body: requestBodySchema,
       },
     },
-    async (requestContext, request, response) => {
+    async (request, scope, response) => {
       try {
-        const esClient = (await requestContext.core).elasticsearch.client;
+        const esClient = scope.elasticsearch;
         const grokdebuggerRequest = GrokdebuggerRequest.fromDownstreamJSON(request.body);
         const simulateResponseFromES = await esClient.asCurrentUser.ingest.simulate(
           grokdebuggerRequest.upstreamJSON
         );
         const grokdebuggerResponse = GrokdebuggerResponse.fromUpstreamJSON(simulateResponseFromES);
         return response.ok({
-          body: grokdebuggerResponse,
+          // Responses are JSON data: spread the model instance into a plain object.
+          body: { ...grokdebuggerResponse },
         });
       } catch (error: unknown) {
         if (error instanceof errors.ElasticsearchClientError) {

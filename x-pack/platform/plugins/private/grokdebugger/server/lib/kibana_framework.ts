@@ -8,57 +8,42 @@
 import { i18n } from '@kbn/i18n';
 
 import type {
-  CoreSetup,
-  IRouter,
-  RouteMethod,
-  RouteConfig,
-  RequestHandler,
-} from '@kbn/core/server';
+  LocalValidator,
+  PluginImplementation,
+  RequestScope,
+  RouteHandler,
+} from '@kbn/platform-sdk';
 
-import type { ILicense } from '@kbn/licensing-types';
-
-type GrokDebuggerRouteConfig<Params, Query, Body, Method extends RouteMethod> = {
-  method: Method;
-} & RouteConfig<Params, Query, Body, Method>;
+interface GrokDebuggerRouteConfig<Params, Query, Body> {
+  /** Route id declared in `server/manifest.ts`. */
+  id: string;
+  validate?: {
+    params?: LocalValidator<Params>;
+    query?: LocalValidator<Query>;
+    body?: LocalValidator<Body>;
+  };
+}
 
 export class KibanaFramework {
-  public router: IRouter;
-  public license?: ILicense;
+  public readonly routes: NonNullable<PluginImplementation['routes']> = {};
 
-  constructor(core: CoreSetup) {
-    this.router = core.http.createRouter();
-  }
-
-  public setLicense(license: ILicense) {
-    this.license = license;
-  }
-
-  private hasActiveLicense() {
-    if (!this.license) {
+  private hasActiveLicense(scope: RequestScope) {
+    if (!scope.license) {
       throw new Error(
         "Please set license information in the plugin's setup method before trying to check the status"
       );
     }
-    return this.license.isActive;
+    return scope.license.isActive;
   }
 
-  public registerRoute<
-    Params = unknown,
-    Query = unknown,
-    Body = unknown,
-    Method extends RouteMethod = RouteMethod,
-  >(
-    config: GrokDebuggerRouteConfig<Params, Query, Body, Method>,
-    handler: RequestHandler<Params, Query, Body>
+  public registerRoute<Params = unknown, Query = unknown, Body = unknown>(
+    config: GrokDebuggerRouteConfig<Params, Query, Body>,
+    handler: RouteHandler<Params, Query, Body>
   ) {
     // Automatically wrap all route registrations with license checking
-    const wrappedHandler: RequestHandler<Params, Query, Body> = async (
-      requestContext,
-      request,
-      response
-    ) => {
-      if (this.hasActiveLicense()) {
-        return await handler(requestContext, request, response);
+    const wrappedHandler: RouteHandler<Params, Query, Body> = async (request, scope, response) => {
+      if (this.hasActiveLicense(scope)) {
+        return await handler(request, scope, response);
       } else {
         return response.forbidden({
           body: i18n.translate('xpack.grokDebugger.serverInactiveLicenseError', {
@@ -68,25 +53,6 @@ export class KibanaFramework {
       }
     };
 
-    const routeConfig = {
-      path: config.path,
-      validate: config.validate,
-      security: config.security,
-    };
-
-    switch (config.method) {
-      case 'get':
-        this.router.get(routeConfig, wrappedHandler);
-        break;
-      case 'post':
-        this.router.post(routeConfig, wrappedHandler);
-        break;
-      case 'delete':
-        this.router.delete(routeConfig, wrappedHandler);
-        break;
-      case 'put':
-        this.router.put(routeConfig, wrappedHandler);
-        break;
-    }
+    this.routes[config.id] = { validate: config.validate, handler: wrappedHandler };
   }
 }

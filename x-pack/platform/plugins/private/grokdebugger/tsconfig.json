@@ -15,7 +15,6 @@
     "@kbn/dev-tools-plugin",
     "@kbn/home-plugin",
     "@kbn/kibana-react-plugin",
-    "@kbn/es-ui-shared-plugin",
     "@kbn/i18n",
     "@kbn/i18n-react",
     "@kbn/config-schema",
@@ -24,7 +23,10 @@
     "@kbn/scout",
     "@kbn/licensing-plugin",
     "@kbn/licensing-types",
-    "@kbn/ui-callout"
+    "@kbn/ui-callout",
+    "@kbn/platform-sdk",
+    "@kbn/platform-sdk-node",
+    "@kbn/platform-sdk-host-plugin"
   ],
   "exclude": [
     "target/**/*",

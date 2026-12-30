@@ -6,24 +6,24 @@
  */
 
 import type { CoreSetup, Plugin as KibanaPlugin } from '@kbn/core/server';
-import type { LicensingPluginSetup } from '@kbn/licensing-plugin/server';
-import type { ILicense } from '@kbn/licensing-types';
-import { KibanaFramework } from './lib/kibana_framework';
-import { registerGrokdebuggerRoutes } from './routes/api/grokdebugger';
+import type { PlatformSdkHostSetup } from '@kbn/platform-sdk-host-plugin/server';
+import { manifest } from './manifest';
 
 interface GrokdebuggerServerPluginDependencies {
-  licensing: LicensingPluginSetup;
+  platformSdkHost: PlatformSdkHostSetup;
 }
 
+/**
+ * Thin shim: the server side is a platform SDK plugin (see `sdk_plugin.ts`). Kibana registers it
+ * from the manifest; where its code runs is decided by `platformSdkHost.placement.grokdebugger`.
+ */
 export class Plugin implements KibanaPlugin<void, void, GrokdebuggerServerPluginDependencies> {
   setup(coreSetup: CoreSetup, plugins: GrokdebuggerServerPluginDependencies) {
-    const framework = new KibanaFramework(coreSetup);
-
-    plugins.licensing.license$.subscribe((license: ILicense) => {
-      framework.setLicense(license);
+    plugins.platformSdkHost.registerPlugin({
+      manifest,
+      load: async () => (await import('./sdk_plugin')).grokdebuggerPlugin,
+      entry: require.resolve('./process_entry'),
     });
-
-    registerGrokdebuggerRoutes(framework);
   }
 
   start() {}
