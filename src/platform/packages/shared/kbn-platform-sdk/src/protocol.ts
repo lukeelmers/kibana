@@ -118,6 +118,8 @@ export interface OperationDescriptor {
   auth: 'scope' | 'plugin' | 'scope_or_plugin' | 'none';
 }
 
+/* eslint-disable @kbn/compat/typescript-naming-convention -- keys are OpenAPI operationIds (`<module>_v<major>_<op>`) */
+
 /** Builds a module operation path, e.g. `/v1/elasticsearch@1/request`. */
 export function moduleOperationPath(module: string, major: number, operation: string) {
   return `/v${PROTOCOL_VERSION}/${module}@${major}/${operation}`;

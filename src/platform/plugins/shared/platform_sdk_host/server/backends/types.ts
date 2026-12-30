@@ -56,7 +56,7 @@ export class Readiness {
   private reason = '';
   private waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 
-  get current() {
+  public get current() {
     return this.state;
   }
 

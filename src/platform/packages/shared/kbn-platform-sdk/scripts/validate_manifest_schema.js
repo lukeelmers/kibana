@@ -16,18 +16,18 @@
  * Prints a JSON object of file path to { valid, errors }.
  */
 
-var Fs = require('fs');
-var Path = require('path');
-var Ajv2020 = require('ajv/dist/2020').default;
+const Fs = require('fs');
+const Path = require('path');
+const Ajv2020 = require('ajv/dist/2020').default;
 
-var schema = JSON.parse(
+const schema = JSON.parse(
   Fs.readFileSync(Path.resolve(__dirname, '../spec/manifest.schema.json'), 'utf8')
 );
-var validate = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
+const validate = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
 
-var results = {};
+const results = {};
 process.argv.slice(2).forEach(function (file) {
-  var valid = validate(JSON.parse(Fs.readFileSync(file, 'utf8')));
+  const valid = validate(JSON.parse(Fs.readFileSync(file, 'utf8')));
   results[file] = { valid: valid, errors: valid ? [] : validate.errors };
 });
 process.stdout.write(JSON.stringify(results));

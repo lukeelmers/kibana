@@ -83,7 +83,7 @@ export class PluginRuntime {
     );
   }
 
-  get pluginId() {
+  public get pluginId() {
     return this.manifestData.id;
   }
 
@@ -102,7 +102,7 @@ export class PluginRuntime {
   }
 
   /** Whether error envelopes should carry stacks (host in dev mode). */
-  get includeStacks() {
+  public get includeStacks() {
     return this.hostInfo?.dev === true;
   }
 
@@ -304,7 +304,7 @@ export class PluginRuntime {
   }
 
   /** Number of open scopes, for tests and diagnostics. */
-  get openScopeCount() {
+  public get openScopeCount() {
     return this.scopes.size;
   }
 }

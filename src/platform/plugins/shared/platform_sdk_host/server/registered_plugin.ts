@@ -34,12 +34,12 @@ export class RegisteredPlugin {
     public readonly negotiation: NegotiationResult
   ) {}
 
-  get id() {
+  public get id() {
     return this.manifest.id;
   }
 
   /** Why the plugin cannot run, or undefined when it can. */
-  get problem(): SdkErrorBody | undefined {
+  public get problem(): SdkErrorBody | undefined {
     if (this.negotiation.ok) return undefined;
     return {
       code: 'incompatible',

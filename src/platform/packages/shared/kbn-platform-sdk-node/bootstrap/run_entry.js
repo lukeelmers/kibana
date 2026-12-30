@@ -21,16 +21,16 @@
  * The repository (or distributable) root is found by walking up from this file.
  */
 
-var Fs = require('fs');
-var Path = require('path');
+const Fs = require('fs');
+const Path = require('path');
 
 function findRoot(start) {
-  var dir = start;
+  let dir = start;
   while (true) {
     if (Fs.existsSync(Path.join(dir, 'src', 'setup_node_env', 'dist.js'))) {
       return dir;
     }
-    var parent = Path.dirname(dir);
+    const parent = Path.dirname(dir);
     if (parent === dir) {
       throw new Error('could not find the Kibana root (src/setup_node_env) above ' + start);
     }
@@ -38,14 +38,16 @@ function findRoot(start) {
   }
 }
 
-var entry = process.argv[2];
+const entry = process.argv[2];
 if (!entry) {
   process.stderr.write('usage: run_entry.js <entry>\n');
   process.exit(1);
 }
 
-var root = findRoot(Fs.realpathSync(__dirname));
-var devSetup = Path.join(root, 'src', 'setup_node_env', 'index.js');
+const root = findRoot(Fs.realpathSync(__dirname));
+const devSetup = Path.join(root, 'src', 'setup_node_env', 'index.js');
+// The paths are only known at runtime: this file bootstraps whichever plugin entry it is given.
+/* eslint-disable import/no-dynamic-require */
 if (Fs.existsSync(devSetup)) {
   require(devSetup);
 } else {
@@ -53,3 +55,4 @@ if (Fs.existsSync(devSetup)) {
 }
 
 require(entry);
+/* eslint-enable import/no-dynamic-require */

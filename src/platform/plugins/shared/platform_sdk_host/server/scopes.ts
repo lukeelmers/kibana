@@ -78,7 +78,7 @@ export class ScopeStore {
     }
   }
 
-  get size() {
+  public get size() {
     return this.open.size;
   }
 }

@@ -14,6 +14,7 @@
     "@kbn/licensing-plugin",
     "@kbn/licensing-types",
     "@kbn/logging",
+    "@kbn/std",
   ],
   "exclude": [
     "target/**/*",

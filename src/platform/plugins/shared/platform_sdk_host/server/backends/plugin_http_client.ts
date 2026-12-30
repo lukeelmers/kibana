@@ -15,6 +15,7 @@ import {
   type PluginOperationId,
   type PluginOperationTypes,
 } from '@kbn/platform-sdk';
+import { timeoutSignal } from '@kbn/std';
 
 /** HTTP + JSON client of the plugin API (`spec/plugin.openapi.yaml`). */
 export class PluginHttpClient {
@@ -29,10 +30,27 @@ export class PluginHttpClient {
     body: PluginOperationTypes[K]['request'],
     { token, signal, timeoutMs }: { token?: string; signal?: AbortSignal; timeoutMs?: number } = {}
   ): Promise<PluginOperationTypes[K]['response']> {
+    if (!timeoutMs) {
+      return this.send(operationId, body, token, signal);
+    }
+    const deadline = timeoutSignal(timeoutMs);
+    try {
+      return await this.send(operationId, body, token, signal, deadline, timeoutMs);
+    } finally {
+      deadline.dispose();
+    }
+  }
+
+  private async send<K extends PluginOperationId>(
+    operationId: K,
+    body: PluginOperationTypes[K]['request'],
+    token?: string,
+    signal?: AbortSignal,
+    deadline?: AbortSignal,
+    timeoutMs?: number
+  ): Promise<PluginOperationTypes[K]['response']> {
     const operation = PLUGIN_OPERATIONS[operationId];
-    const signals = [signal, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined].filter(
-      (s): s is AbortSignal => s !== undefined
-    );
+    const signals = [signal, deadline].filter((s): s is AbortSignal => s !== undefined);
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${operation.path}`, {
@@ -47,6 +65,9 @@ export class PluginHttpClient {
     } catch (error) {
       if (signal?.aborted) {
         throw new PlatformSdkError('aborted', `${operationId} was aborted`);
+      }
+      if (deadline?.aborted) {
+        throw new PlatformSdkError('timeout', `plugin did not answer ${operationId} in ${timeoutMs}ms`);
       }
       throw new PlatformSdkError(
         'unavailable',
@@ -64,7 +85,10 @@ export class PluginHttpClient {
       if (isErrorEnvelope(parsed)) {
         throw fromErrorEnvelope(parsed);
       }
-      throw new PlatformSdkError('internal_error', `plugin returned ${response.status} for ${operationId}`);
+      throw new PlatformSdkError(
+        'internal_error',
+        `plugin returned ${response.status} for ${operationId}`
+      );
     }
     return parsed as PluginOperationTypes[K]['response'];
   }

@@ -9,57 +9,15 @@
 
 import {
   PlatformSdkError,
-  fromErrorEnvelope,
   jsonRoundTrip,
-  toErrorEnvelope,
-  type HostOperationId,
-  type HostOperationTypes,
   type HttpRoutesInvokeRequest,
   type HttpRoutesInvokeResponse,
   type PluginDefinition,
 } from '@kbn/platform-sdk';
-import { PluginRuntime, type HostCallOptions, type HostTransport } from '@kbn/platform-sdk-node';
+import { PluginRuntime } from '@kbn/platform-sdk-node';
 import type { HostApiDispatcher } from '../host_api/dispatcher';
 import { Readiness, type BackendContext, type PluginBackend } from './types';
-
-/**
- * Runs an error through the envelope and back, so in-process callers see exactly the error a remote
- * caller would see (code, message, status), and nothing else.
- */
-async function asOverTheWire<T>(fn: () => Promise<T>, what: string): Promise<T> {
-  let result: T;
-  try {
-    result = await fn();
-  } catch (error) {
-    throw fromErrorEnvelope(jsonRoundTrip(toErrorEnvelope(error), `${what} error`));
-  }
-  return jsonRoundTrip(result, `${what} response`);
-}
-
-/**
- * Host transport for the in-process runtime: calls the dispatcher directly, with every message
- * checked and copied through JSON.
- */
-class InProcessHostTransport implements HostTransport {
-  constructor(private readonly dispatcher: HostApiDispatcher) {}
-
-  call<K extends HostOperationId>(
-    operationId: K,
-    body: HostOperationTypes[K]['request'],
-    { token, signal }: HostCallOptions
-  ): Promise<HostOperationTypes[K]['response']> {
-    return asOverTheWire(
-      () =>
-        this.dispatcher.dispatch(
-          operationId,
-          jsonRoundTrip(body, `${operationId} request`),
-          token,
-          signal
-        ),
-      operationId
-    );
-  }
-}
+import { InProcessHostTransport, asOverTheWire } from './in_process_transport';
 
 /**
  * `in_process` placement. The plugin's handlers run in Kibana's process, but every message in both

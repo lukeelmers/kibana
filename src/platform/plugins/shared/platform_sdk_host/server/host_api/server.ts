@@ -42,7 +42,7 @@ export class HostApiServer {
     private readonly options: { host: string; port: number; publicUrl?: string; dev: boolean }
   ) {}
 
-  get url() {
+  public get url() {
     if (!this.baseUrl) {
       throw new Error('host API server is not started');
     }

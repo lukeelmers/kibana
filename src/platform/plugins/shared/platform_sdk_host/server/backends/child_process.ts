@@ -63,7 +63,7 @@ export class ChildProcessBackend implements PluginBackend {
   constructor(private readonly context: BackendContext, private readonly options: ChildProcessOptions) {}
 
   /** OS process id of the current child, for diagnostics and tests. */
-  get pid() {
+  public get pid() {
     return this.child?.pid;
   }
 
