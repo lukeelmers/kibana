@@ -3083,6 +3083,9 @@ importers:
       '@kbn/platform-sdk':
         specifier: workspace:*
         version: link:src/platform/packages/shared/kbn-platform-sdk
+      '@kbn/platform-sdk-host-plugin':
+        specifier: workspace:*
+        version: link:src/platform/plugins/shared/platform_sdk_host
       '@kbn/platform-sdk-node':
         specifier: workspace:*
         version: link:src/platform/packages/shared/kbn-platform-sdk-node
@@ -8949,6 +8952,8 @@ importers:
   src/platform/plugins/shared/newsfeed: {}
 
   src/platform/plugins/shared/no_data_page: {}
+
+  src/platform/plugins/shared/platform_sdk_host: {}
 
   src/platform/plugins/shared/presentation_util: {}
 

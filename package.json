@@ -1050,6 +1050,7 @@
     "@kbn/palettes-components": "workspace:*",
     "@kbn/panel-loader": "workspace:*",
     "@kbn/platform-sdk": "workspace:*",
+    "@kbn/platform-sdk-host-plugin": "workspace:*",
     "@kbn/platform-sdk-node": "workspace:*",
     "@kbn/plugin-initialize-example-plugin": "workspace:*",
     "@kbn/portable-dashboards-example": "workspace:*",

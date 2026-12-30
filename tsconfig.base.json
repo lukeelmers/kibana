@@ -2137,6 +2137,8 @@
       "@kbn/picomatcher/*": ["./packages/kbn-picomatcher/*"],
       "@kbn/platform-sdk": ["./src/platform/packages/shared/kbn-platform-sdk"],
       "@kbn/platform-sdk/*": ["./src/platform/packages/shared/kbn-platform-sdk/*"],
+      "@kbn/platform-sdk-host-plugin": ["./src/platform/plugins/shared/platform_sdk_host"],
+      "@kbn/platform-sdk-host-plugin/*": ["./src/platform/plugins/shared/platform_sdk_host/*"],
       "@kbn/platform-sdk-node": ["./src/platform/packages/shared/kbn-platform-sdk-node"],
       "@kbn/platform-sdk-node/*": ["./src/platform/packages/shared/kbn-platform-sdk-node/*"],
       "@kbn/plugin-check": ["./packages/kbn-plugin-check"],

@@ -694,6 +694,8 @@ src/platform/packages/shared/kbn-otel-semantic-conventions @elastic/streams-ui
 src/platform/packages/shared/kbn-oxfmt @elastic/kibana-operations
 src/platform/packages/shared/kbn-palettes @elastic/kibana-dashboards
 src/platform/packages/shared/kbn-palettes-components @elastic/kibana-dashboards
+src/platform/packages/shared/kbn-platform-sdk @elastic/kibana-core
+src/platform/packages/shared/kbn-platform-sdk-node @elastic/kibana-core
 src/platform/packages/shared/kbn-profiler @elastic/observability-ui
 src/platform/packages/shared/kbn-profiling-utils @elastic/obs-signals-logs-team
 src/platform/packages/shared/kbn-react-fiber @elastic/appex-sharedux
@@ -946,6 +948,7 @@ src/platform/plugins/shared/management @elastic/kibana-management
 src/platform/plugins/shared/navigation @elastic/appex-sharedux
 src/platform/plugins/shared/newsfeed @elastic/kibana-core
 src/platform/plugins/shared/no_data_page @elastic/appex-sharedux
+src/platform/plugins/shared/platform_sdk_host @elastic/kibana-core
 src/platform/plugins/shared/presentation_util @elastic/kibana-dashboards
 src/platform/plugins/shared/saved_objects @elastic/appex-sharedux
 src/platform/plugins/shared/saved_objects_finder @elastic/kibana-discover

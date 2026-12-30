@@ -1161,6 +1161,7 @@ packages:
   - 'src/platform/plugins/shared/navigation'
   - 'src/platform/plugins/shared/newsfeed'
   - 'src/platform/plugins/shared/no_data_page'
+  - 'src/platform/plugins/shared/platform_sdk_host'
   - 'src/platform/plugins/shared/presentation_util'
   - 'src/platform/plugins/shared/saved_objects'
   - 'src/platform/plugins/shared/saved_objects_finder'

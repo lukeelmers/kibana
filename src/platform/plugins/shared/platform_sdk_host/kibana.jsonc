@@ -1,0 +1,20 @@
+{
+  "type": "plugin",
+  "id": "@kbn/platform-sdk-host-plugin",
+  "owner": [
+    "@elastic/kibana-core"
+  ],
+  "group": "platform",
+  "visibility": "shared",
+  "plugin": {
+    "id": "platformSdkHost",
+    "browser": false,
+    "server": true,
+    "configPath": [
+      "platformSdkHost"
+    ],
+    "optionalPlugins": [
+      "licensing"
+    ]
+  }
+}
