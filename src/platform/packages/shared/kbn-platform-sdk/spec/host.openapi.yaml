@@ -1,0 +1,292 @@
+openapi: 3.0.3
+info:
+  title: Kibana platform SDK, host API (plugin calls host)
+  version: '1'
+  description: |
+    Served by Kibana (the platformSdkHost plugin) on a dedicated listener, separate from Kibana's
+    public HTTP server. In protocol 1 the listener binds to 127.0.0.1 on an ephemeral port and its
+    base URL is given to the plugin in the `KBN_SDK_HOST_URL` environment variable and in the
+    `host.url` field of `plugin_init`.
+
+    Rules for every operation:
+    - Request and response bodies are JSON (`application/json`). No other content types.
+    - Every authenticated call carries `Authorization: Bearer <token>`. The token is a compact JWS
+      (HS256) signed with the plugin's shared secret. Claims: `pluginId`, `scopeId` (scope tokens
+      only), `principal`, `space`, `requestId`, `iat`, `exp` (see `SdkTokenClaims`).
+    - Scope tokens are minted by the host for each callback and must be passed back unchanged on
+      host calls made while serving that callback. Plugin tokens (no `scopeId`) are minted by the
+      plugin for unscoped calls; keep `exp - iat` at 60 seconds or less.
+    - The host resolves `scopeId` to the original Kibana request. Requests and user credentials never
+      leave Kibana. A call that names a closed scope fails with `410 scope_closed`.
+    - Module operations live at `/v1/{module}@{major}/{operation}`. The host only serves operations
+      of modules listed in the plugin manifest's `needs`, at the major the plugin needs. Others fail
+      with `403 forbidden`.
+    - Every non-2xx response body is an `ErrorEnvelope`.
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port:
+        default: '0'
+        description: Ephemeral port chosen by the host.
+security:
+  - sdkToken: []
+paths:
+  /v1/host:
+    get:
+      operationId: host_getDescriptor
+      summary: Describe the host (protocol versions, modules and majors served).
+      responses:
+        '200':
+          description: Host descriptor.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HostDescriptor' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/logging@1/write:
+    post:
+      operationId: logging_v1_write
+      summary: Write log records through Kibana's logger (used when stdout is not captured).
+      description: Accepts a scope token or a plugin token. Records are logged under `plugins.<pluginId>[.<logger>]`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [records]
+              properties:
+                records:
+                  type: array
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/LogRecord' }
+      responses:
+        '200':
+          description: Records accepted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: integer }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/elasticsearch@1/request:
+    post:
+      operationId: elasticsearch_v1_request
+      summary: Execute an Elasticsearch request as the current user or the internal user (proxy mode).
+      description: |
+        `as: currentUser` requires a scope token; the host runs the request with the cluster client
+        scoped to the original Kibana request. `as: internalUser` accepts a scope or plugin token.
+
+        Any HTTP response from Elasticsearch, including 4xx and 5xx, is returned with status 200 in
+        `ElasticsearchResponse`, so the plugin sees exactly what Elasticsearch answered. Transport
+        failures are returned as an error envelope (`502 upstream_error`, `504 timeout`). Request
+        headers from the plugin are not forwarded.
+
+        Direct mode (specified, not implemented): when a scope's `elasticsearch.mode` is `direct`, the
+        plugin calls Elasticsearch itself with the credential from the scope envelope and does not use
+        this operation for that scope.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ElasticsearchRequest' }
+      responses:
+        '200':
+          description: The Elasticsearch response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ElasticsearchResponse' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/licensing@1/getLicense:
+    post:
+      operationId: licensing_v1_getLicense
+      summary: Get the current license.
+      description: |
+        Unscoped. Inside a callback, prefer the license snapshot in the scope envelope. Fails with
+        `403 not_available` when the licensing plugin is disabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: The license.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [license]
+                properties:
+                  license: { $ref: '#/components/schemas/LicenseSnapshot' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/identity@1/getCurrentUser:
+    post:
+      operationId: identity_v1_getCurrentUser
+      summary: Get the current user of a scope.
+      description: Requires a scope token. `user` is null when security is disabled or the route allows unauthenticated access.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200':
+          description: The current user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/CurrentUser' }]
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    sdkToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWS (HS256), claims SdkTokenClaims
+  responses:
+    Error:
+      description: Structured error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - bad_request
+                - unauthorized
+                - forbidden
+                - not_found
+                - not_available
+                - scope_closed
+                - aborted
+                - timeout
+                - incompatible
+                - unavailable
+                - upstream_error
+                - internal_error
+            message: { type: string }
+            statusCode: { type: integer }
+            details: { type: object, additionalProperties: true }
+            stack: { type: string, description: Development mode only. }
+    HostDescriptor:
+      type: object
+      required: [protocol, modules, info]
+      properties:
+        protocol:
+          type: array
+          items: { type: integer }
+          example: [1]
+        modules:
+          type: object
+          description: Module name to the majors served, newest first.
+          additionalProperties:
+            type: array
+            items: { type: integer }
+          example: { logging: [1], config: [1], http.routes: [1], elasticsearch: [1] }
+        info: { $ref: '#/components/schemas/HostInfo' }
+    HostInfo:
+      type: object
+      required: [kibanaVersion, buildFlavor, dev]
+      properties:
+        kibanaVersion: { type: string }
+        buildFlavor: { type: string, enum: [traditional, serverless] }
+        dev: { type: boolean }
+    LogRecord:
+      type: object
+      required: ['@timestamp', level, message]
+      properties:
+        '@timestamp': { type: string, format: date-time }
+        level: { type: string, enum: [trace, debug, info, warn, error, fatal] }
+        message: { type: string }
+        logger: { type: string, description: Context below the plugin, dot separated. }
+        meta: { type: object, additionalProperties: true }
+        scopeId: { type: string }
+    ElasticsearchRequest:
+      type: object
+      required: [as, method, path]
+      properties:
+        as: { type: string, enum: [currentUser, internalUser] }
+        method: { type: string, enum: [GET, POST, PUT, DELETE, HEAD, PATCH] }
+        path: { type: string, pattern: '^/', example: /_ingest/pipeline/_simulate }
+        querystring:
+          type: object
+          additionalProperties:
+            oneOf: [{ type: string }, { type: number }, { type: boolean }]
+        body:
+          description: JSON request body.
+        bulkBody:
+          type: array
+          description: Body for NDJSON endpoints, 1 item per line. Mutually exclusive with body.
+          items: {}
+    ElasticsearchResponse:
+      type: object
+      required: [statusCode, headers]
+      properties:
+        statusCode: { type: integer }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        body:
+          description: Parsed JSON body, or a string when the body is not JSON.
+    LicenseSnapshot:
+      type: object
+      required: [isAvailable, isActive, signature]
+      properties:
+        isAvailable: { type: boolean }
+        isActive: { type: boolean }
+        type: { type: string, enum: [basic, standard, gold, platinum, enterprise, trial] }
+        status: { type: string, enum: [active, invalid, expired] }
+        uid: { type: string }
+        expiryDateInMillis: { type: integer }
+        signature: { type: string }
+    CurrentUser:
+      type: object
+      required:
+        - username
+        - roles
+        - enabled
+        - authentication_realm
+        - lookup_realm
+        - authentication_provider
+        - authentication_type
+        - elastic_cloud_user
+      properties:
+        username: { type: string }
+        roles: { type: array, items: { type: string } }
+        full_name: { type: string, nullable: true }
+        email: { type: string, nullable: true }
+        enabled: { type: boolean }
+        profile_uid: { type: string }
+        authentication_realm: { $ref: '#/components/schemas/Realm' }
+        lookup_realm: { $ref: '#/components/schemas/Realm' }
+        authentication_provider: { $ref: '#/components/schemas/Realm' }
+        authentication_type: { type: string }
+        api_key:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        elastic_cloud_user: { type: boolean }
+    Realm:
+      type: object
+      required: [name, type]
+      properties:
+        name: { type: string }
+        type: { type: string }

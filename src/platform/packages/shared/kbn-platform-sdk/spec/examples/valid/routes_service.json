@@ -1,0 +1,61 @@
+{
+  "id": "inventoryService",
+  "version": "1.4.2",
+  "protocol": 1,
+  "needs": {
+    "logging": 1,
+    "config": 1,
+    "http.routes": 1,
+    "elasticsearch": 1,
+    "identity": 1,
+    "licensing": 1
+  },
+  "config": {
+    "type": "object",
+    "properties": { "index": { "type": "string", "default": "inventory" } },
+    "additionalProperties": false
+  },
+  "contributes": {
+    "routes": [
+      {
+        "id": "listItems",
+        "method": "get",
+        "path": "/api/inventory/items",
+        "access": "public",
+        "versions": ["2023-10-31"],
+        "security": { "authz": { "requiredPrivileges": ["read_inventory"] } },
+        "options": { "timeout": { "idleSocket": 30000 }, "summary": "List inventory items" },
+        "schemas": {
+          "query": {
+            "type": "object",
+            "properties": { "size": { "type": "integer", "minimum": 1, "maximum": 100 } }
+          }
+        }
+      },
+      {
+        "id": "whoami",
+        "method": "get",
+        "path": "/internal/inventory/whoami",
+        "access": "internal",
+        "security": {
+          "authz": { "enabled": false, "reason": "Only returns the current user" },
+          "authc": { "enabled": true }
+        }
+      },
+      {
+        "id": "upsertItem",
+        "method": "put",
+        "path": "/api/inventory/items/{id}",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              { "allRequired": ["write_inventory", { "anyOf": ["admin", "editor"] }] }
+            ]
+          }
+        },
+        "options": { "body": { "maxBytes": 1048576 } }
+      }
+    ]
+  },
+  "extensions": { "contributes": ["home.TutorialEntry"] }
+}

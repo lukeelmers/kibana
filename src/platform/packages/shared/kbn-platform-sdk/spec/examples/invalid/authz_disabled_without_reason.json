@@ -1,0 +1,9 @@
+{
+  "id": "bad",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": { "http.routes": 1 },
+  "contributes": {
+    "routes": [{ "id": "r", "method": "get", "path": "/api/bad", "security": { "authz": { "enabled": false } } }]
+  }
+}

@@ -1,0 +1,84 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the "Elastic License
+ * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+ * Public License v 1"; you may not use this file except in compliance with, at
+ * your election, the "Elastic License 2.0", the "GNU Affero General Public
+ * License v3.0 only", or the "Server Side Public License, v 1".
+ */
+
+import type { Client } from '@elastic/elasticsearch';
+
+/**
+ * elasticsearch@1
+ *
+ * The wire contract is 1 generic operation, `elasticsearch_v1_request`: the plugin describes an
+ * Elasticsearch HTTP request and the host executes it with the scoped (current user) or internal
+ * cluster client. This is `proxy` mode. The user's credentials never leave Kibana.
+ *
+ * `direct` mode is specified and not implemented: Kibana would grant the plugin a short-lived
+ * Elasticsearch credential for the scope and the plugin would call Elasticsearch itself.
+ *
+ * Language runtimes expose their usual client on top of the operation. The Node runtime gives an
+ * `@elastic/elasticsearch` client whose connection sends every request through the host, so
+ * existing call sites such as `client.ingest.simulate(...)` stay unchanged.
+ */
+
+/** Who the request runs as. `currentUser` requires a scope. */
+export type ElasticsearchPrincipal = 'currentUser' | 'internalUser';
+
+/** Tells the plugin how to reach Elasticsearch in a scope. */
+export type ElasticsearchAccess =
+  | { mode: 'proxy' }
+  | {
+      /** Specified, not implemented in protocol 1. */
+      mode: 'direct';
+      /** Elasticsearch URL the plugin may call. */
+      url: string;
+      /** Value of the `Authorization` header to send (e.g. `ApiKey <base64>`), valid for the scope. */
+      authorization: string;
+      /** Epoch millis after which the credential is invalid. */
+      expiresAt: number;
+    };
+
+/** Body of `POST /v1/elasticsearch@1/request`. */
+export interface ElasticsearchRequest {
+  as: ElasticsearchPrincipal;
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD' | 'PATCH';
+  /** Path including the leading slash, e.g. `/_ingest/pipeline/_simulate`. */
+  path: string;
+  /** Query parameters. Values are strings, numbers or booleans. */
+  querystring?: Record<string, string | number | boolean>;
+  /** JSON request body. */
+  body?: unknown;
+  /** Request body for NDJSON endpoints (e.g. `_bulk`, `_msearch`): 1 JSON value per line. */
+  bulkBody?: unknown[];
+}
+
+/**
+ * Response of `elasticsearch_v1_request`. Any HTTP response from Elasticsearch, including 4xx and 5xx,
+ * is returned here with HTTP status 200 so the plugin sees exactly what Elasticsearch answered.
+ * Transport failures (no connection, timeout) are returned as an error envelope with code
+ * `upstream_error` or `timeout`.
+ */
+export interface ElasticsearchResponse {
+  statusCode: number;
+  /** Selected response headers (`content-type`, `warning`, `x-elastic-product`). */
+  headers: Record<string, string>;
+  /** Parsed JSON body, or a string when the body is not JSON. Absent for HEAD. */
+  body?: unknown;
+}
+
+/**
+ * The typed client the TypeScript binding exposes. It is the official JS client minus the members
+ * that manage connections, which the host owns.
+ */
+export type ElasticsearchClient = Omit<
+  Client,
+  'connectionPool' | 'serializer' | 'extend' | 'close' | 'diagnostic' | 'child'
+>;
+
+export interface ElasticsearchModule {
+  /** The raw operation. */
+  request(request: ElasticsearchRequest): Promise<ElasticsearchResponse>;
+}

@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elastic.co/kibana/platform-sdk/manifest/1.json",
+  "title": "Kibana platform SDK plugin manifest (protocol 1)",
+  "description": "Static, plain-data description of a plugin. Kibana registers everything in it at setup without running plugin code. Cross-field rules not expressible here (unique route ids, unique method+path, each contribution kind requires its owning module in needs) are documented in the README and enforced by validateManifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "protocol", "needs", "contributes"],
+  "properties": {
+    "id": {
+      "description": "Plugin id, camelCase, unique in the deployment.",
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9]*$"
+    },
+    "version": {
+      "description": "Version of the plugin build (semver), independent of the Kibana version.",
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
+    },
+    "protocol": {
+      "description": "Wire protocol version.",
+      "const": 1
+    },
+    "needs": {
+      "description": "Modules the plugin uses, mapped to the major version it was built against. The host only serves host calls for these modules.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-zA-Z0-9]*(?:\\.[a-z][a-zA-Z0-9]*)*$" },
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
+    "config": {
+      "description": "JSON Schema of the plugin configuration.",
+      "type": "object"
+    },
+    "contributes": {
+      "description": "Contributions as data. Each kind is owned by a module (routes: http.routes).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "routes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/route" }
+        }
+      }
+    },
+    "extensions": {
+      "description": "Registry extension contributions (field from the Registry Extensions design). Specified only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contributes"],
+      "properties": {
+        "contributes": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+  "$defs": {
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "method", "path", "security"],
+      "properties": {
+        "id": {
+          "description": "Stable id used to dispatch the callback. Unique within the plugin.",
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.:-]+$"
+        },
+        "method": { "enum": ["get", "post", "put", "patch", "delete"] },
+        "path": { "type": "string", "pattern": "^/" },
+        "access": { "enum": ["public", "internal"] },
+        "security": { "$ref": "#/$defs/routeSecurity" },
+        "versions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" }
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "timeout": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "payload": { "type": "integer", "minimum": 1 },
+                "idleSocket": { "type": "integer", "minimum": 1 }
+              }
+            },
+            "body": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "maxBytes": { "type": "integer", "minimum": 1 } }
+            },
+            "xsrfRequired": { "type": "boolean" },
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "summary": { "type": "string" },
+            "description": { "type": "string" }
+          }
+        },
+        "schemas": {
+          "description": "JSON Schemas for documentation (e.g. OpenAPI generation). Not enforced by the host in protocol 1.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "params": { "type": "object" },
+            "query": { "type": "object" },
+            "body": { "type": "object" },
+            "response": { "type": "object" }
+          }
+        }
+      }
+    },
+    "privilege": { "type": "string", "minLength": 1 },
+    "privilegeSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "anyRequired": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/privilege" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["allOf"],
+                "properties": { "allOf": { "type": "array", "items": { "$ref": "#/$defs/privilege" } } }
+              }
+            ]
+          }
+        },
+        "allRequired": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/privilege" },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["anyOf"],
+                "properties": { "anyOf": { "type": "array", "items": { "$ref": "#/$defs/privilege" } } }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "routeSecurity": {
+      "description": "Same shape as Kibana's RouteSecurity.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["authz"],
+      "properties": {
+        "authz": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["requiredPrivileges"],
+              "properties": {
+                "requiredPrivileges": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "oneOf": [{ "$ref": "#/$defs/privilege" }, { "$ref": "#/$defs/privilegeSet" }]
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "reason"],
+              "properties": {
+                "enabled": { "const": false },
+                "reason": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "authc": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled"],
+              "properties": { "enabled": { "const": true } }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["enabled", "reason"],
+              "properties": {
+                "enabled": { "enum": ["minimal", "optional", false] },
+                "reason": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

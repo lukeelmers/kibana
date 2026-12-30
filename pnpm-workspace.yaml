@@ -907,6 +907,8 @@ packages:
   - 'src/platform/packages/shared/kbn-oxfmt'
   - 'src/platform/packages/shared/kbn-palettes'
   - 'src/platform/packages/shared/kbn-palettes-components'
+  - 'src/platform/packages/shared/kbn-platform-sdk'
+  - 'src/platform/packages/shared/kbn-platform-sdk-node'
   - 'src/platform/packages/shared/kbn-profiler'
   - 'src/platform/packages/shared/kbn-profiling-utils'
   - 'src/platform/packages/shared/kbn-react-fiber'
