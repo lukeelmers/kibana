@@ -7,9 +7,6 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { PluginInitializerContext } from '@kbn/core/public';
-import type { RemoteAppsPublicConfig } from './plugin';
 import { RemoteAppsPlugin } from './plugin';
 
-export const plugin = (initializerContext: PluginInitializerContext<RemoteAppsPublicConfig>) =>
-  new RemoteAppsPlugin(initializerContext);
+export const plugin = () => new RemoteAppsPlugin();

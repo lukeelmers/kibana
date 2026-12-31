@@ -11,77 +11,122 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { i18n } from '@kbn/i18n';
 import type { AppMountParameters, AppUnmount, CoreStart } from '@kbn/core/public';
-import type { HostDescriptor, RemoteApp, RemoteAppManifest } from '@kbn/platform-sdk-browser';
-import { satisfies } from '@kbn/platform-sdk-browser';
+import type {
+  HostDescriptor,
+  RemoteApp,
+  RemoteAppHistory,
+  RemoteAppManifest,
+} from '@kbn/platform-sdk-browser';
+import { negotiate } from '@kbn/platform-sdk-browser';
 import { getBundleFilePath } from '../common';
 import { createPlatformSdk } from './create_sdk';
+import { HOST_PROTOCOLS, HOST_SDK_MODULES } from './host_modules';
 import { loadRemoteApp } from './load_remote_app';
+import { getSharedVersions } from './shared_versions';
 import { IncompatibleRemoteApp, RemoteAppFailure } from './remote_app_error';
 
 export interface MountRemoteAppOptions {
   manifest: RemoteAppManifest;
-  host: HostDescriptor;
+  buildId: string;
   coreStart: CoreStart;
   params: AppMountParameters;
   allowIncompatible: boolean;
   /** Injectable for tests. */
-  load?: (id: string, url: string) => Promise<RemoteApp>;
+  load?: (id: string, url: string, integrity: string) => Promise<RemoteApp<never>>;
+  /** Injectable for tests. */
+  getHost?: () => HostDescriptor;
 }
 
-const renderInHost = (coreStart: CoreStart, element: HTMLElement, node: React.ReactNode) => {
-  const root = createRoot(element);
-  root.render(coreStart.rendering.addContext(node));
-  return () => root.unmount();
-};
+export const getHostDescriptor = (): HostDescriptor => ({
+  protocol: [...HOST_PROTOCOLS],
+  modules: Object.fromEntries(
+    Object.entries(HOST_SDK_MODULES).map(([name, versions]) => [name, [...versions]])
+  ),
+  shared: getSharedVersions(),
+});
+
+const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 
 /**
- * Checks compatibility, loads the remote's bundle on first use and mounts it
- * with an SDK built from core. Every failure ends in an error page inside the
- * app rather than a broken Kibana.
+ * Checks compatibility, loads the remote's bundle on first use and mounts it with an SDK built
+ * from core for this mount only. Every step runs inside 1 guard: any failure (including a throw
+ * from negotiation or the SDK factory, a mount that throws after rendering, or a mount that does
+ * not return an unmount function) revokes the SDK, clears the element and renders an error page
+ * inside the app rather than breaking Kibana.
  */
 export async function mountRemoteApp({
   manifest,
-  host,
+  buildId,
   coreStart,
   params,
   allowIncompatible,
   load = loadRemoteApp,
+  getHost = getHostDescriptor,
 }: MountRemoteAppOptions): Promise<AppUnmount> {
-  const compatibility = satisfies(manifest, host);
-  if (!compatibility.compatible) {
-    if (!allowIncompatible) {
-      return renderInHost(
-        coreStart,
-        params.element,
-        <IncompatibleRemoteApp manifest={manifest} compatibility={compatibility} />
-      );
+  const { element } = params;
+  let revoke = () => {};
+
+  const renderPage = (node: React.ReactNode): AppUnmount => {
+    revoke();
+    element.replaceChildren();
+    coreStart.chrome.setBreadcrumbs([{ text: manifest.contributes.app.title }]);
+    const root = createRoot(element);
+    root.render(coreStart.rendering.addContext(node));
+    return () => root.unmount();
+  };
+
+  try {
+    const negotiation = negotiate(manifest, getHost());
+    if (!negotiation.ok) {
+      if (!allowIncompatible) {
+        return renderPage(
+          <IncompatibleRemoteApp manifest={manifest} reasons={negotiation.reasons} />
+        );
+      }
+      coreStart.notifications.toasts.addWarning({
+        title: i18n.translate('remoteApps.allowIncompatible.toast', {
+          defaultMessage: '{title} is not compatible with this Kibana and was loaded anyway',
+          values: { title: manifest.title },
+        }),
+        text: negotiation.reasons.join('\n'),
+      });
     }
-    coreStart.notifications.toasts.addWarning({
-      title: i18n.translate('remoteApps.allowIncompatible.toast', {
-        defaultMessage: '{title} is not compatible with this Kibana and was loaded anyway',
-        values: { title: manifest.title },
-      }),
+
+    const { entry, files } = manifest.bundle;
+    // the server base path without the space prefix, so every space shares 1 cached copy
+    const url = `${coreStart.http.basePath.serverBasePath}${getBundleFilePath(
+      manifest,
+      buildId,
+      entry
+    )}`;
+    const app = await load(manifest.id, url, files[entry]);
+
+    const sdk = createPlatformSdk(
+      {
+        core: coreStart,
+        remoteId: manifest.id,
+        appBasePath: params.appBasePath,
+        uiSettings: manifest.uiSettings ?? [],
+      },
+      negotiation.modules
+    );
+    revoke = sdk.revoke;
+
+    const unmount: unknown = await app.mount(sdk.sdk as never, {
+      element,
+      history: params.history as unknown as RemoteAppHistory,
     });
-  }
-
-  const showFailure = (error: Error) =>
-    renderInHost(coreStart, params.element, <RemoteAppFailure manifest={manifest} error={error} />);
-
-  let app: RemoteApp;
-  try {
-    const url = coreStart.http.basePath.prepend(getBundleFilePath(manifest, manifest.bundle.entry));
-    app = await load(manifest.id, url);
+    if (typeof unmount !== 'function') {
+      throw new Error(`mount() of remote app "${manifest.id}" did not return an unmount function`);
+    }
+    return () => {
+      try {
+        unmount();
+      } finally {
+        sdk.revoke();
+      }
+    };
   } catch (error) {
-    return showFailure(error);
-  }
-
-  const sdk = createPlatformSdk(
-    { core: coreStart, appBasePath: params.appBasePath },
-    manifest.sdk.requires
-  );
-  try {
-    return await app.mount(sdk, { element: params.element, history: params.history });
-  } catch (error) {
-    return showFailure(error);
+    return renderPage(<RemoteAppFailure manifest={manifest} error={toError(error)} />);
   }
 }

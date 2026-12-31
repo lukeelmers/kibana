@@ -629,7 +629,8 @@ export const restrictedImportsOverrides: OxlintOverride[] = [
           patterns: [
             {
               group: ['@kbn/*', '!@kbn/platform-sdk-browser'],
-              message: 'Remote apps may only import @kbn/platform-sdk-browser from @kbn/*.',
+              message:
+                'Remote apps may only import @kbn/platform-sdk-browser (preferably /remote) from @kbn/*.',
             },
           ],
         },

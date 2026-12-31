@@ -7,199 +7,271 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import validSemver from 'semver/functions/valid';
 import validRange from 'semver/ranges/valid';
+import minVersion from 'semver/ranges/min-version';
+import manifestSchemaJson from '../spec/manifest.schema.json';
+import type { ModuleVersion } from './versions';
 
-export const APP_CATEGORIES = [
-  'kibana',
-  'enterpriseSearch',
-  'observability',
-  'security',
-  'management',
-] as const;
+export type AppCategory =
+  | 'kibana'
+  | 'enterpriseSearch'
+  | 'observability'
+  | 'security'
+  | 'management';
+export type AppVisibleIn =
+  | 'globalSearch'
+  | 'classicSideNav'
+  | 'projectSideNav'
+  | 'home'
+  | 'kibanaOverview';
 
-export const APP_VISIBLE_IN = [
-  'globalSearch',
-  'classicSideNav',
-  'projectSideNav',
-  'home',
-  'kibanaOverview',
-] as const;
-
-/** The `manifest.json` a remote app build emits next to its bundle. */
+/**
+ * The `manifest.json` a remote app build emits next to its files. Plain JSON data;
+ * `spec/manifest.schema.json` is its normative schema.
+ */
 export interface RemoteAppManifest {
-  /** Unique id of the remote. The bundle must call `defineRemoteApp` with this id. */
+  /** Remote id, camelCase. The bundle must define itself with this id. */
   id: string;
-  /** Version of the remote (semver). Used to key immutable caching of its files. */
+  /** Version of the remote build (semver). */
   version: string;
+  /** Entry contract version. Always 1 for this SDK. */
+  protocol: 1;
   title: string;
-  sdk: {
-    /** SDK module name to the integer major version the remote was written against. */
-    requires: Record<string, number>;
-  };
-  /** Shared singleton package name to the semver range the remote was built against. */
+  /** SDK modules the remote uses, with the version (`"<major>.<minor>"`) it was built against. */
+  needs: Record<string, ModuleVersion>;
+  /** Shared singleton package name to the semver range the remote was tested against. */
   shared: Record<string, string>;
-  /** Data used to register the Kibana application before any remote code is loaded. */
-  app: {
-    id: string;
-    title: string;
-    euiIconType?: string;
-    category?: (typeof APP_CATEGORIES)[number];
-    order?: number;
-    visibleIn?: Array<(typeof APP_VISIBLE_IN)[number]>;
+  /** Advanced settings keys the remote reads. */
+  uiSettings?: string[];
+  contributes: {
+    /** Data used to register the Kibana application before any remote code is loaded. */
+    app: {
+      id: string;
+      title: string;
+      euiIconType?: string;
+      category?: AppCategory;
+      order?: number;
+      visibleIn?: AppVisibleIn[];
+    };
   };
   bundle: {
-    /** Path of the entry script, relative to the manifest. */
+    /** File name of the entry script. A key of `files`. */
     entry: string;
+    /** File name (in the remote's directory) to its sha512 subresource integrity value. */
+    files: Record<string, string>;
   };
 }
 
-export type ManifestValidationResult =
-  | { valid: true; manifest: RemoteAppManifest }
-  | { valid: false; errors: string[] };
+/**
+ * Validates a manifest. Returns a list of human-readable problems, empty when valid. Never
+ * throws for any input.
+ *
+ * It applies `spec/manifest.schema.json` itself (with the small interpreter below, because Kibana
+ * forbids code generation at runtime, which rules out Ajv), then the cross-field rules JSON Schema
+ * cannot express. `integration_tests/spec.test.ts` checks that Ajv and this function agree on
+ * every example in `spec/examples/`. This is the same approach as the server platform SDK.
+ */
+export function validateManifest(input: unknown): string[] {
+  try {
+    const problems = checkSchema(manifestSchema, input, 'manifest');
+    if (problems.length > 0) {
+      return problems;
+    }
+    return checkCrossFieldRules(input as RemoteAppManifest);
+  } catch (error) {
+    // e.g. a cyclic object or a throwing getter passed from JavaScript; JSON input cannot do this
+    return [`manifest could not be checked: ${error instanceof Error ? error.message : error}`];
+  }
+}
 
-const ID_PATTERN = '^[a-zA-Z][a-zA-Z0-9_-]*$';
-const idRegExp = new RegExp(ID_PATTERN);
+/** Type guard form of {@link validateManifest}. */
+export function isValidManifest(input: unknown): input is RemoteAppManifest {
+  return validateManifest(input).length === 0;
+}
+
+function checkCrossFieldRules(manifest: RemoteAppManifest): string[] {
+  const problems: string[] = [];
+  const { entry, files } = manifest.bundle;
+  if (!Object.hasOwn(files, entry)) {
+    problems.push(`"manifest.bundle.entry" must be a key of "manifest.bundle.files"`);
+  }
+  if (!entry.endsWith('.js')) {
+    problems.push(`"manifest.bundle.entry" must be a .js file`);
+  }
+  for (const [name, range] of Object.entries(manifest.shared)) {
+    let lowerBound: string | undefined;
+    try {
+      lowerBound = validRange(range) === null ? undefined : minVersion(range)?.version;
+    } catch {
+      lowerBound = undefined;
+    }
+    if (lowerBound === undefined) {
+      problems.push(`"manifest.shared.${name}" must be a valid semver range`);
+    } else if (lowerBound === '0.0.0') {
+      problems.push(`"manifest.shared.${name}" must have a lower bound (0.0.0 satisfies it)`);
+    }
+  }
+  return problems;
+}
 
 /**
- * JSON schema (draft 2020-12) for `manifest.json`. Kept next to
- * {@link validateManifest} so tooling in any language can check a manifest the
- * same way the host does. Additional properties are allowed so newer remotes
- * can add fields without breaking older hosts.
+ * The subset of JSON Schema 2020-12 that `manifest.schema.json` uses. An unknown keyword throws,
+ * so a schema change that needs more fails the tests instead of being ignored.
  */
-export const remoteAppManifestJsonSchema = {
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
-  title: 'Kibana remote app manifest',
-  type: 'object',
-  required: ['id', 'version', 'title', 'sdk', 'shared', 'app', 'bundle'],
-  properties: {
-    id: { type: 'string', pattern: ID_PATTERN },
-    version: { type: 'string', description: 'semver version' },
-    title: { type: 'string', minLength: 1 },
-    sdk: {
-      type: 'object',
-      required: ['requires'],
-      properties: {
-        requires: {
-          type: 'object',
-          additionalProperties: { type: 'integer', minimum: 1 },
-        },
-      },
-    },
-    shared: {
-      type: 'object',
-      additionalProperties: { type: 'string', description: 'semver range' },
-    },
-    app: {
-      type: 'object',
-      required: ['id', 'title'],
-      properties: {
-        id: { type: 'string', pattern: ID_PATTERN },
-        title: { type: 'string', minLength: 1 },
-        euiIconType: { type: 'string' },
-        category: { enum: [...APP_CATEGORIES] },
-        order: { type: 'number' },
-        visibleIn: { type: 'array', items: { enum: [...APP_VISIBLE_IN] } },
-      },
-    },
-    bundle: {
-      type: 'object',
-      required: ['entry'],
-      properties: {
-        entry: { type: 'string', pattern: '^(?!/)(?!.*\\.\\.).+\\.js$' },
-      },
-    },
-  },
-} as const;
+interface SchemaNode {
+  $ref?: string;
+  type?: 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean';
+  properties?: Record<string, SchemaNode>;
+  required?: string[];
+  additionalProperties?: boolean | SchemaNode;
+  propertyNames?: SchemaNode;
+  minProperties?: number;
+  items?: SchemaNode;
+  uniqueItems?: boolean;
+  pattern?: string;
+  minLength?: number;
+  enum?: unknown[];
+  const?: unknown;
+}
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+const manifestSchema = manifestSchemaJson as unknown as SchemaNode & {
+  $defs: Record<string, SchemaNode>;
+};
 
-const isNonEmptyString = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0;
+const ANNOTATIONS = new Set(['$schema', '$id', '$defs', 'title', 'description']);
+const KEYWORDS = new Set([
+  '$ref',
+  'type',
+  'properties',
+  'required',
+  'additionalProperties',
+  'propertyNames',
+  'minProperties',
+  'items',
+  'uniqueItems',
+  'pattern',
+  'minLength',
+  'enum',
+  'const',
+]);
 
-/** Validates parsed `manifest.json` content. Mirrors {@link remoteAppManifestJsonSchema}. */
-export function validateManifest(input: unknown): ManifestValidationResult {
-  const errors: string[] = [];
-
-  if (!isObject(input)) {
-    return { valid: false, errors: ['manifest must be a JSON object'] };
+const patterns = new Map<string, RegExp>();
+const toRegExp = (pattern: string) => {
+  let regExp = patterns.get(pattern);
+  if (!regExp) {
+    regExp = new RegExp(pattern, 'u');
+    patterns.set(pattern, regExp);
   }
-  const { id, version, title, sdk, shared, app, bundle } = input;
+  return regExp;
+};
 
-  if (typeof id !== 'string' || !idRegExp.test(id)) {
-    errors.push(`id must match ${ID_PATTERN}`);
-  }
-  if (typeof version !== 'string' || !validSemver(version)) {
-    errors.push('version must be a valid semver version');
-  }
-  if (!isNonEmptyString(title)) {
-    errors.push('title must be a non-empty string');
-  }
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-  if (!isObject(sdk) || !isObject(sdk.requires)) {
-    errors.push('sdk.requires must be an object');
-  } else {
-    for (const [name, major] of Object.entries(sdk.requires)) {
-      if (!Number.isInteger(major) || (major as number) < 1) {
-        errors.push(`sdk.requires.${name} must be a positive integer major version`);
-      }
+function resolveRef(ref: string): SchemaNode {
+  const prefix = '#/$defs/';
+  const defs = manifestSchema.$defs;
+  const name = ref.slice(prefix.length);
+  if (!ref.startsWith(prefix) || !Object.hasOwn(defs, name)) {
+    throw new Error(`manifest schema: unsupported $ref ${ref}`);
+  }
+  return defs[name];
+}
+
+function checkSchema(schema: SchemaNode, value: unknown, at: string): string[] {
+  for (const keyword of Object.keys(schema)) {
+    if (!KEYWORDS.has(keyword) && !ANNOTATIONS.has(keyword)) {
+      throw new Error(`manifest schema: unsupported keyword "${keyword}" at ${at}`);
     }
   }
-
-  if (!isObject(shared)) {
-    errors.push('shared must be an object');
-  } else {
-    for (const [name, range] of Object.entries(shared)) {
-      if (typeof range !== 'string' || validRange(range) === null) {
-        errors.push(`shared.${name} must be a valid semver range`);
-      }
-    }
+  if (schema.$ref) {
+    return checkSchema(resolveRef(schema.$ref), value, at);
+  }
+  if (schema.const !== undefined && value !== schema.const) {
+    return [`"${at}" must be ${JSON.stringify(schema.const)}`];
+  }
+  if (schema.enum && !schema.enum.includes(value)) {
+    return [`"${at}" must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`];
   }
 
-  if (!isObject(app)) {
-    errors.push('app must be an object');
-  } else {
-    if (typeof app.id !== 'string' || !idRegExp.test(app.id)) {
-      errors.push(`app.id must match ${ID_PATTERN}`);
-    }
-    if (!isNonEmptyString(app.title)) {
-      errors.push('app.title must be a non-empty string');
-    }
-    if (app.euiIconType !== undefined && typeof app.euiIconType !== 'string') {
-      errors.push('app.euiIconType must be a string');
-    }
-    if (
-      app.category !== undefined &&
-      !APP_CATEGORIES.includes(app.category as (typeof APP_CATEGORIES)[number])
-    ) {
-      errors.push(`app.category must be one of ${APP_CATEGORIES.join(', ')}`);
-    }
-    if (app.order !== undefined && typeof app.order !== 'number') {
-      errors.push('app.order must be a number');
-    }
-    if (
-      app.visibleIn !== undefined &&
-      (!Array.isArray(app.visibleIn) ||
-        app.visibleIn.some(
-          (location) => !APP_VISIBLE_IN.includes(location as (typeof APP_VISIBLE_IN)[number])
-        ))
-    ) {
-      errors.push(`app.visibleIn must only contain ${APP_VISIBLE_IN.join(', ')}`);
+  switch (schema.type) {
+    case 'object':
+      return isRecord(value) ? checkObject(schema, value, at) : [`"${at}" must be an object`];
+    case 'array':
+      return Array.isArray(value) ? checkArray(schema, value, at) : [`"${at}" must be an array`];
+    case 'string':
+      return typeof value === 'string'
+        ? checkString(schema, value, at)
+        : [`"${at}" must be a string`];
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value)
+        ? []
+        : [`"${at}" must be an integer`];
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value)
+        ? []
+        : [`"${at}" must be a number`];
+    case 'boolean':
+      return typeof value === 'boolean' ? [] : [`"${at}" must be a boolean`];
+    default:
+      // No `type`: like JSON Schema, keywords apply to the values they are about.
+      if (typeof value === 'string') return checkString(schema, value, at);
+      if (Array.isArray(value)) return checkArray(schema, value, at);
+      if (isRecord(value)) return checkObject(schema, value, at);
+      return [];
+  }
+}
+
+function checkObject(schema: SchemaNode, value: Record<string, unknown>, at: string): string[] {
+  const problems: string[] = [];
+  const keys = Object.keys(value);
+  for (const name of schema.required ?? []) {
+    if (!Object.hasOwn(value, name)) {
+      problems.push(`"${at}.${name}" is required`);
     }
   }
+  if (schema.minProperties !== undefined && keys.length < schema.minProperties) {
+    problems.push(`"${at}" must have at least ${schema.minProperties} properties`);
+  }
+  for (const key of keys) {
+    const child = `${at}.${key}`;
+    if (schema.propertyNames) {
+      problems.push(...checkSchema(schema.propertyNames, key, `${child} (name)`));
+    }
+    if (schema.properties && Object.hasOwn(schema.properties, key)) {
+      problems.push(...checkSchema(schema.properties[key], value[key], child));
+    } else if (schema.additionalProperties === false) {
+      problems.push(`unknown field "${child}"`);
+    } else if (isRecord(schema.additionalProperties)) {
+      problems.push(...checkSchema(schema.additionalProperties, value[key], child));
+    }
+  }
+  return problems;
+}
 
-  if (!isObject(bundle) || !isNonEmptyString(bundle.entry)) {
-    errors.push('bundle.entry must be a non-empty string');
-  } else if (
-    bundle.entry.startsWith('/') ||
-    bundle.entry.includes('..') ||
-    !bundle.entry.endsWith('.js')
+function checkArray(schema: SchemaNode, value: unknown[], at: string): string[] {
+  const problems: string[] = [];
+  if (
+    schema.uniqueItems &&
+    new Set(value.map((item) => JSON.stringify(item))).size !== value.length
   ) {
-    errors.push('bundle.entry must be a relative path to a .js file inside the bundle directory');
+    problems.push(`"${at}" must not contain duplicates`);
   }
+  if (schema.items) {
+    value.forEach((item, index) =>
+      problems.push(...checkSchema(schema.items!, item, `${at}[${index}]`))
+    );
+  }
+  return problems;
+}
 
-  return errors.length > 0
-    ? { valid: false, errors }
-    : { valid: true, manifest: input as unknown as RemoteAppManifest };
+function checkString(schema: SchemaNode, value: string, at: string): string[] {
+  if (schema.minLength !== undefined && value.length < schema.minLength) {
+    return [`"${at}" must not be empty`];
+  }
+  if (schema.pattern !== undefined && !toRegExp(schema.pattern).test(value)) {
+    return [`"${at}" must match ${schema.pattern}`];
+  }
+  return [];
 }

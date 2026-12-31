@@ -1,0 +1,26 @@
+{
+  "id": "helloRemote",
+  "version": "1.0.0",
+  "protocol": 1,
+  "title": "Hello remote",
+  "needs": {
+    "http": "1.0",
+    "notifications": "1.0"
+  },
+  "shared": {
+    "react": "^18.2.0",
+    "@elastic/eui": ">=123.6.0 <125"
+  },
+  "contributes": {
+    "app": {
+      "id": "helloRemote",
+      "title": "Hello remote"
+    }
+  },
+  "bundle": {
+    "entry": "bundle.js",
+    "files": {
+      "bundle.js": "sha256-LXEWQrcmsEQBYnyp+6wy9chTD7GQPMTbAiWHF5IaSIE="
+    }
+  }
+}

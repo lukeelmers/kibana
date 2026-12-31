@@ -57,4 +57,14 @@ export const kbnUiOverrides: OxlintOverride[] = [
       ],
     },
   },
+  /**
+   * Remote apps (examples/remote_apps) may only import `@kbn/platform-sdk-browser` from `@kbn/*`
+   * (see restricted_imports.mts), so they cannot use `@kbn/ui-callout`.
+   */
+  {
+    files: ['examples/remote_apps/**/*.{ts,tsx}'],
+    rules: {
+      '@kbn/kbn-ui/prefer_kbn_ui_callout': 'off',
+    },
+  },
 ];

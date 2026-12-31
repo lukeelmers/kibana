@@ -7,15 +7,8 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { RemoteAppManifest } from './manifest';
-
-export const createManifest = (overrides: Partial<RemoteAppManifest> = {}): RemoteAppManifest => ({
-  id: 'helloRemote',
-  version: '1.0.0',
-  title: 'Hello remote',
-  sdk: { requires: { http: 1, notifications: 1 } },
-  shared: { react: '^18.2.0', '@elastic/eui': '^124.1.0' },
-  app: { id: 'helloRemote', title: 'Hello remote' },
-  bundle: { entry: 'bundle.js' },
-  ...overrides,
-});
+// What a remote app needs: `defineRemoteApp`, the module types and the error class. No runtime
+// dependencies, so a remote bundles only a few hundred bytes of this package.
+export * from './src/modules';
+export * from './src/remote_app';
+export * from './src/errors';

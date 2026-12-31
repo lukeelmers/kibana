@@ -10,9 +10,9 @@
 import React, { useMemo } from 'react';
 import { Route, Router, Switch, useHistory, useLocation } from 'react-router-dom';
 import { EuiPageTemplate } from '@elastic/eui';
-import type { PlatformSdk, RemoteAppMountParams } from '@kbn/platform-sdk-browser';
+import type { RemoteAppMountParams } from '@kbn/platform-sdk-browser/remote';
 import { createTranslate } from './messages';
-import { RemoteContext } from './context';
+import { RemoteContext, type Sdk } from './context';
 import { StatusView } from './status_view';
 import { ThemeView } from './theme_view';
 
@@ -54,13 +54,7 @@ const Layout = () => {
   );
 };
 
-export const App = ({
-  sdk,
-  history,
-}: {
-  sdk: PlatformSdk;
-  history: RemoteAppMountParams['history'];
-}) => {
+export const App = ({ sdk, history }: { sdk: Sdk; history: RemoteAppMountParams['history'] }) => {
   const value = useMemo(() => ({ sdk, t: createTranslate(sdk.i18n.locale) }), [sdk]);
   return (
     <RemoteContext.Provider value={value}>

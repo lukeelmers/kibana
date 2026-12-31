@@ -7,36 +7,65 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import { isDeepStrictEqual } from 'util';
 import { schema } from '@kbn/config-schema';
 import type { CoreSetup, Plugin, PluginInitializerContext } from '@kbn/core/server';
 import type { RemoteAppsRegistry } from '../common';
 import { REGISTRY_UI_SETTING } from '../common';
 import type { RemoteAppsConfig } from './config';
-import { readRemoteApps } from './read_remote_apps';
+import { loadRemoteApps } from './load_remote_apps';
 import { registerBundleRoute } from './bundle_route';
-import { getSharedVersions } from './shared_versions';
+
+/**
+ * A schema that accepts only `value`. Core validates every write against the setting's schema
+ * and drops stored values that fail it when settings are read, so the registered value is the
+ * only one that can ever be read back.
+ */
+export const onlyValue = (value: RemoteAppsRegistry) =>
+  schema.any({
+    validate: (candidate) =>
+      isDeepStrictEqual(candidate, value)
+        ? undefined
+        : `${REGISTRY_UI_SETTING} is set by the Kibana server and cannot be changed`,
+  });
 
 export class RemoteAppsPlugin implements Plugin {
   constructor(private readonly context: PluginInitializerContext<RemoteAppsConfig>) {}
 
   public setup(core: CoreSetup) {
-    const { paths } = this.context.config.get();
-    const apps = readRemoteApps(paths, this.context.logger.get());
+    const { paths, allowIncompatible } = this.context.config.get();
+    // With no remotes configured the plugin does nothing at all: no route, no setting.
+    if (paths.length === 0) {
+      return {};
+    }
+
+    const logger = this.context.logger.get();
+    const apps = loadRemoteApps(paths, logger);
+    if (apps.length === 0) {
+      return {};
+    }
+    if (allowIncompatible.length > 0) {
+      logger.warn(
+        `remoteApps.allowIncompatible is set: [${allowIncompatible.join(
+          ', '
+        )}] will be mounted even if they are not compatible with this Kibana`
+      );
+    }
 
     registerBundleRoute(core.http.createRouter(), apps, {
       immutableCaching: this.context.env.mode.prod,
     });
 
     const registry: RemoteAppsRegistry = {
-      sharedVersions: getSharedVersions(),
-      manifests: apps.map((app) => app.manifest),
+      remotes: apps.map(({ manifest, buildId }) => ({ manifest, buildId })),
+      allowIncompatible,
     };
     core.uiSettings.register({
       [REGISTRY_UI_SETTING]: {
         readonly: true,
         readonlyMode: 'strict',
         value: registry,
-        schema: schema.object({}, { unknowns: 'allow' }),
+        schema: onlyValue(registry),
       },
     });
 

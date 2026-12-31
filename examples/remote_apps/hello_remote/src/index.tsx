@@ -8,11 +8,13 @@
  */
 
 import React from 'react';
-import { defineRemoteApp } from '@kbn/platform-sdk-browser';
+import { defineRemoteApp } from '@kbn/platform-sdk-browser/remote';
 import manifest from '../manifest.base.json';
 import { App } from './app';
 
-defineRemoteApp(manifest.id, {
+// `defineRemoteApp` must run synchronously while the bundle is evaluated. Passing the manifest
+// types the `sdk` argument with exactly the modules declared in `needs`.
+defineRemoteApp(manifest, {
   mount(sdk, { element, history }) {
     return sdk.rendering.render(<App sdk={sdk} history={history} />, element);
   },

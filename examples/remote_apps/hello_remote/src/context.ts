@@ -8,11 +8,15 @@
  */
 
 import { createContext, useContext } from 'react';
-import type { PlatformSdk } from '@kbn/platform-sdk-browser';
+import type { PlatformSdkFor } from '@kbn/platform-sdk-browser/remote';
+import type manifest from '../manifest.base.json';
 import type { createTranslate } from './messages';
 
+/** The SDK object for the modules this remote declares in its manifest, typed as present. */
+export type Sdk = PlatformSdkFor<(typeof manifest)['needs']>;
+
 interface RemoteContextValue {
-  sdk: PlatformSdk;
+  sdk: Sdk;
   t: ReturnType<typeof createTranslate>;
 }
 

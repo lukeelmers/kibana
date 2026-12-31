@@ -1,0 +1,20 @@
+{
+  "id": "helloRemote",
+  "version": "1.0.0",
+  "protocol": 1,
+  "title": "Hello remote",
+  "needs": {},
+  "shared": {},
+  "contributes": {
+    "app": {
+      "id": "helloRemote",
+      "title": "Hello remote"
+    }
+  },
+  "bundle": {
+    "entry": "bundle.js",
+    "files": {
+      "bundle.js": "sha384-psw+sXnX7oiwGbzLw+R/Z7pVdy6go4FAfeHhCh9DbJcI5WhjW5EDVx5tJ6ptNAx1"
+    }
+  }
+}

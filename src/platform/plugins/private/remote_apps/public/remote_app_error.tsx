@@ -10,32 +10,14 @@
 import React from 'react';
 import { EuiCode, EuiEmptyPrompt, EuiText } from '@elastic/eui';
 import { i18n } from '@kbn/i18n';
-import type { CompatibilityResult, RemoteAppManifest } from '@kbn/platform-sdk-browser';
-
-const describeSdkMismatch = ({ module, required, provided }: CompatibilityResult['sdk'][number]) =>
-  i18n.translate('remoteApps.incompatible.sdkModule', {
-    defaultMessage:
-      'SDK module {module}@{required} is required; this Kibana provides {provided, select, none {no version of it} other {{provided}}}.',
-    values: {
-      module,
-      required,
-      provided: provided.length ? provided.map((major) => `${module}@${major}`).join(', ') : 'none',
-    },
-  });
-
-const describeSharedMismatch = ({ name, range, provided }: CompatibilityResult['shared'][number]) =>
-  i18n.translate('remoteApps.incompatible.sharedDependency', {
-    defaultMessage:
-      'Shared dependency {name} {range} is required; this Kibana provides {provided, select, none {no version of it} other {{provided}}}.',
-    values: { name, range, provided: provided ?? 'none' },
-  });
+import type { RemoteAppManifest } from '@kbn/platform-sdk-browser';
 
 export const IncompatibleRemoteApp = ({
   manifest,
-  compatibility,
+  reasons,
 }: {
   manifest: RemoteAppManifest;
-  compatibility: CompatibilityResult;
+  reasons: string[];
 }) => (
   <EuiEmptyPrompt
     iconType="warning"
@@ -53,22 +35,20 @@ export const IncompatibleRemoteApp = ({
       <EuiText size="s" textAlign="left">
         <p>
           {i18n.translate('remoteApps.incompatible.description', {
-            defaultMessage: 'Version {version} of {id} needs:',
+            defaultMessage: 'Version {version} of {id}:',
             values: { version: manifest.version, id: manifest.id },
           })}
         </p>
         <ul>
-          {compatibility.sdk.map((mismatch) => (
-            <li key={`sdk-${mismatch.module}`}>{describeSdkMismatch(mismatch)}</li>
-          ))}
-          {compatibility.shared.map((mismatch) => (
-            <li key={`shared-${mismatch.name}`}>{describeSharedMismatch(mismatch)}</li>
+          {reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
           ))}
         </ul>
         <p>
           {i18n.translate('remoteApps.incompatible.override', {
-            defaultMessage: 'To load it anyway for testing, set {setting} in kibana.yml.',
-            values: { setting: 'remoteApps.allowIncompatible: true' },
+            defaultMessage:
+              'An administrator can load it anyway by adding its id to {setting} in kibana.yml.',
+            values: { setting: 'remoteApps.allowIncompatible' },
           })}
         </p>
       </EuiText>

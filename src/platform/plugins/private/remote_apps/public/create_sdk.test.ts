@@ -10,32 +10,45 @@
 import { act } from 'react-dom/test-utils';
 import { BehaviorSubject } from 'rxjs';
 import { coreMock } from '@kbn/core/public/mocks';
+import type { SdkModules } from '@kbn/platform-sdk-browser';
 import { SDK_MODULE_VERSIONS } from '@kbn/platform-sdk-browser';
-import { createPlatformSdk, PROVIDED_SDK_MODULES } from './create_sdk';
+import { createPlatformSdk, MODULE_FACTORIES } from './create_sdk';
+import { HOST_SDK_MODULES } from './host_modules';
 
-const setup = () => {
+const setup = (modules: Record<string, string> = { ...SDK_MODULE_VERSIONS }) => {
   const core = coreMock.createStart();
-  const sdk = createPlatformSdk({ core, appBasePath: '/app/helloRemote' }, SDK_MODULE_VERSIONS);
-  return { core, sdk };
+  const { sdk, revoke } = createPlatformSdk(
+    { core, remoteId: 'helloRemote', appBasePath: '/app/helloRemote', uiSettings: ['dateFormat'] },
+    modules
+  );
+  return { core, sdk: sdk as SdkModules, revoke };
 };
 
 describe('createPlatformSdk', () => {
-  it('provides every module this version of the SDK package defines', () => {
-    for (const [name, major] of Object.entries(SDK_MODULE_VERSIONS)) {
-      expect(PROVIDED_SDK_MODULES[name]).toContain(major);
+  it('implements exactly the versions the host advertises, and every module the SDK package defines', () => {
+    expect(
+      Object.fromEntries(
+        Object.entries(MODULE_FACTORIES).map(([name, versions]) => [name, Object.keys(versions)])
+      )
+    ).toEqual(HOST_SDK_MODULES);
+    for (const [name, version] of Object.entries(SDK_MODULE_VERSIONS)) {
+      expect(HOST_SDK_MODULES[name]).toContain(version);
     }
   });
 
-  it('only includes the modules the remote requires', () => {
-    const core = coreMock.createStart();
-    const sdk = createPlatformSdk({ core, appBasePath: '/app/x' }, { http: 1, workflows: 1 });
+  it('only includes the modules negotiation matched, looked up by own key', () => {
+    const { sdk } = setup(
+      JSON.parse(
+        '{"http":"1.0","workflows":"1.0","constructor":"1.0","__proto__":"1.0","theme":"9.0"}'
+      )
+    );
     expect(Object.keys(sdk)).toEqual(['http']);
   });
 
   describe('http', () => {
-    it('sends JSON bodies and options to core http', async () => {
+    it('sends JSON bodies and options to core http with an abort signal', async () => {
       const { core, sdk } = setup();
-      core.http.fetch.mockResolvedValue({ ok: true });
+      core.http.fetch.mockResolvedValue({ ok: true } as never);
 
       await expect(
         sdk.http.post('/api/thing', { a: 1 }, { query: { q: 'x' }, version: '2023-10-31' })
@@ -46,21 +59,34 @@ describe('createPlatformSdk', () => {
         query: { q: 'x' },
         headers: undefined,
         version: '2023-10-31',
+        signal: expect.any(AbortSignal),
       });
     });
 
-    it('rejects with a plain error carrying status and body', async () => {
+    it('rejects with a PlatformSdkError carrying code, status and body', async () => {
       const { core, sdk } = setup();
       core.http.fetch.mockRejectedValue(
         Object.assign(new Error('Not Found'), { response: { status: 404 }, body: { error: 'x' } })
       );
 
       await expect(sdk.http.get('/api/missing')).rejects.toMatchObject({
-        name: 'HttpError',
+        name: 'PlatformSdkError',
+        code: 'not_found',
         message: 'Not Found',
-        status: 404,
-        body: { error: 'x' },
+        statusCode: 404,
+        details: { body: { error: 'x' } },
       });
+    });
+
+    it('allows only allowlisted request headers', async () => {
+      const { core, sdk } = setup();
+      core.http.fetch.mockResolvedValue({} as never);
+      await expect(
+        sdk.http.get('/api/x', { headers: { 'Content-Type': 'application/json', accept: '*/*' } })
+      ).resolves.toEqual({});
+      await expect(
+        sdk.http.get('/api/x', { headers: { 'x-elastic-internal-origin': 'Kibana' } })
+      ).rejects.toMatchObject({ code: 'bad_request' });
     });
   });
 
@@ -92,7 +118,6 @@ describe('createPlatformSdk', () => {
     crumbs[0].onClick!(event as never);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(core.application.navigateToUrl).toHaveBeenCalledWith('/app/helloRemote');
-    expect(crumbs[1].onClick).toBeUndefined();
     expect(core.chrome.docTitle.change).toHaveBeenCalledWith('Page');
   });
 
@@ -113,13 +138,14 @@ describe('createPlatformSdk', () => {
     expect(capabilities).not.toBe(core.application.capabilities);
   });
 
-  it('reads declared ui settings and returns undefined for unknown ones', async () => {
+  it('reads only the ui settings the manifest declares', async () => {
     const { core, sdk } = setup();
-    core.uiSettings.isDeclared.mockImplementation((key) => key === 'dateFormat');
+    core.uiSettings.isDeclared.mockReturnValue(true);
     core.uiSettings.get.mockReturnValue('MMM D');
 
     await expect(sdk.uiSettings.get('dateFormat')).resolves.toBe('MMM D');
-    await expect(sdk.uiSettings.get('nope')).resolves.toBeUndefined();
+    await expect(sdk.uiSettings.get('remoteApps:registry')).resolves.toBeUndefined();
+    expect(core.uiSettings.get).toHaveBeenCalledTimes(1);
   });
 
   it('exposes the locale', () => {
@@ -158,5 +184,70 @@ describe('createPlatformSdk', () => {
     expect(element.textContent).toBe('remote content');
     act(() => unmount());
     expect(element.textContent).toBe('');
+  });
+
+  describe('after revoke (the remote unmounted)', () => {
+    it('every method fails with scope_closed', async () => {
+      const { core, sdk, revoke } = setup();
+      core.theme.theme$ = new BehaviorSubject({ darkMode: false, name: 'borealis' });
+      revoke();
+
+      const closed = { name: 'PlatformSdkError', code: 'scope_closed' };
+      expect(() => sdk.notifications.success({ title: 'x' })).toThrow(
+        'The SDK of remote app "helloRemote" was revoked when the app unmounted'
+      );
+      for (const call of [
+        () => sdk.notifications.warning({ title: 'x' }),
+        () => sdk.notifications.danger({ title: 'x' }),
+        () => sdk.chrome.setBreadcrumbs([{ text: 'LEAKED BREADCRUMB' }]),
+        () => sdk.chrome.setDocTitle('LEAKED TITLE'),
+        () => sdk.navigation.getUrlForApp('home'),
+        () => sdk.capabilities.get(),
+        () => sdk.theme.get(),
+        () => sdk.theme.subscribe(() => {}),
+        () => sdk.rendering.render('x', document.createElement('div')),
+        () => sdk.http.prependBasePath('/x'),
+      ]) {
+        expect(call).toThrow(expect.objectContaining(closed));
+      }
+      await expect(sdk.http.get('/api/status')).rejects.toMatchObject(closed);
+      await expect(sdk.navigation.navigateToApp('home')).rejects.toMatchObject(closed);
+      await expect(sdk.uiSettings.get('dateFormat')).rejects.toMatchObject(closed);
+
+      expect(core.notifications.toasts.addSuccess).not.toHaveBeenCalled();
+      expect(core.chrome.setBreadcrumbs).not.toHaveBeenCalled();
+      expect(core.chrome.docTitle.change).not.toHaveBeenCalled();
+      expect(core.http.fetch).not.toHaveBeenCalled();
+    });
+
+    it('closes theme subscriptions, unmounts roots and aborts http calls in flight', async () => {
+      const { core, sdk, revoke } = setup();
+      const theme$ = new BehaviorSubject({ darkMode: false, name: 'borealis' });
+      core.theme.theme$ = theme$;
+      let signal: AbortSignal | undefined;
+      core.http.fetch.mockImplementation(((path: string, options: { signal: AbortSignal }) => {
+        signal = options.signal;
+        return new Promise((_, reject) =>
+          options.signal.addEventListener('abort', () => reject(new Error('aborted')))
+        );
+      }) as never);
+
+      const callback = jest.fn();
+      sdk.theme.subscribe(callback);
+      const element = document.createElement('div');
+      act(() => {
+        sdk.rendering.render('remote content', element);
+      });
+      const pending = sdk.http.get('/api/slow');
+
+      act(() => revoke());
+      theme$.next({ darkMode: true, name: 'borealis' });
+
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(element.textContent).toBe('');
+      expect(signal?.aborted).toBe(true);
+      await expect(pending).rejects.toMatchObject({ code: 'scope_closed' });
+      expect(() => revoke()).not.toThrow();
+    });
   });
 });

@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://elastic.co/kibana/platform-sdk-browser/manifest/1.json",
+  "title": "Kibana remote app manifest (protocol 1)",
+  "description": "Static, plain-data description of a remote app: a UI bundle built outside Kibana and mounted by the remoteApps plugin. Kibana registers the app from this document without running remote code. Cross-field rules that JSON Schema cannot express are listed in the package README (Manifest) and enforced by validateManifest: bundle.entry is a key of bundle.files and ends in .js, and every shared range is a valid semver range with a lower bound (a range that 0.0.0 satisfies, such as * or <19, is refused).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "protocol", "title", "needs", "shared", "contributes", "bundle"],
+  "properties": {
+    "id": {
+      "description": "Remote id, camelCase, unique in the deployment. The bundle must define itself with this id.",
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9]*$"
+    },
+    "version": {
+      "description": "Version of the remote build (semver), independent of the Kibana version.",
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+    },
+    "protocol": {
+      "description": "Version of the entry contract (window.__kbnRemoteApps__, mount parameters, manifest shape).",
+      "const": 1
+    },
+    "title": {
+      "description": "Human readable name, used in error pages.",
+      "type": "string",
+      "minLength": 1
+    },
+    "needs": {
+      "description": "SDK modules the remote uses, mapped to the version it was built against (\"<major>.<minor>\"). A host satisfies a need when it serves the same major with an equal or higher minor. The remote gets exactly these modules.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-zA-Z0-9]*(?:\\.[a-z][a-zA-Z0-9]*)*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/moduleVersion"
+      }
+    },
+    "shared": {
+      "description": "Shared singleton packages the remote takes from the host page, mapped to the semver range it was tested against. Range syntax is checked by validateManifest (cross-field rule).",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "uiSettings": {
+      "description": "Advanced settings keys the remote reads through uiSettings. Other keys read as undefined.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z][a-zA-Z0-9_.-]*(?::[a-zA-Z0-9_.-]+)*$"
+      }
+    },
+    "contributes": {
+      "description": "Things the remote contributes, as data.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["app"],
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/app"
+        }
+      }
+    },
+    "bundle": {
+      "description": "The files Kibana serves for this remote. Only files listed here are served.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entry", "files"],
+      "properties": {
+        "entry": {
+          "description": "File name of the entry script. Must be a key of files.",
+          "$ref": "#/$defs/fileName"
+        },
+        "files": {
+          "description": "File name to its subresource integrity hash (sha512). Kibana verifies every file when it loads the remote.",
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/fileName"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/integrity"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "moduleVersion": {
+      "description": "\"<major>.<minor>\", major at least 1.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]*\\.(0|[1-9][0-9]*)$"
+    },
+    "fileName": {
+      "description": "A plain file name in the remote's directory: no path separators, no leading dot, no \"..\", and one of the served extensions.",
+      "type": "string",
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.(?:js|css|map|woff2|png)$"
+    },
+    "integrity": {
+      "description": "Subresource integrity value, sha512 only (Kibana's hash policy allows sha256, sha3-256 and sha512; SRI supports sha256, sha384 and sha512).",
+      "type": "string",
+      "pattern": "^sha512-[A-Za-z0-9+/]{86}==$"
+    },
+    "app": {
+      "description": "Data used to register the Kibana application before any remote code is loaded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "euiIconType": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9]*$"
+        },
+        "category": {
+          "enum": ["kibana", "enterpriseSearch", "observability", "security", "management"]
+        },
+        "order": {
+          "type": "integer"
+        },
+        "visibleIn": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["globalSearch", "classicSideNav", "projectSideNav", "home", "kibanaOverview"]
+          }
+        }
+      }
+    }
+  }
+}

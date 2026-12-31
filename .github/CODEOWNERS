@@ -1576,6 +1576,9 @@ src/platform/packages/private/kbn-code-owners/teams.jsonc @elastic/kibana-operat
 
 src/platform/plugins/private/ftr_apis/server/routes/task_manager @elastic/response-ops
 
+# Remote app example: built outside the Kibana build, so it has no kibana.jsonc
+/examples/remote_apps/ @elastic/kibana-core
+
 x-pack/platform/test/serverless/api_integration/test_suites/platform_security @elastic/kibana-security
 
 # Saved object fixtures
