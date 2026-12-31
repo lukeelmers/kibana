@@ -11,7 +11,8 @@ import type {
   Logger,
   SavedObjectsClientContract,
 } from '@kbn/core/server';
-import { SavedObjectsErrorHelpers, SavedObjectsUtils } from '@kbn/core/server';
+import { SavedObjectsErrorHelpers } from '@kbn/core-saved-objects-server';
+import { SavedObjectsUtils } from '@kbn/core-saved-objects-utils-server';
 import { hasSameEsql } from '@kbn/streams-schema';
 import {
   createSourceRequestSchema,

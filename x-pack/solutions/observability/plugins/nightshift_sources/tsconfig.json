@@ -3,14 +3,13 @@
   "compilerOptions": {
     "outDir": "target/types"
   },
-  "include": ["common/**/*", "server/**/*", "public/**/*", "test/scout/**/*"],
+  "include": ["common/**/*", "server/**/*", "public/**/*", "test/scout/**/*", "test/scout_platform_sdk_child_process/**/*"],
   "exclude": ["target/**/*"],
   "kbn_references": [
     "@kbn/config-schema",
     "@kbn/core",
     "@kbn/core-elasticsearch-server-utils",
     "@kbn/core-plugins-server",
-    "@kbn/cps-server-utils",
     "@kbn/es-errors",
     "@kbn/features-plugin",
     "@kbn/i18n",
@@ -22,6 +21,11 @@
     "@kbn/task-manager-plugin",
     "@kbn/zod",
     "@kbn/server-route-repository-utils",
-    "@kbn/core-spaces-common"
+    "@kbn/core-spaces-common",
+    "@kbn/core-saved-objects-server",
+    "@kbn/core-saved-objects-utils-server",
+    "@kbn/platform-sdk",
+    "@kbn/platform-sdk-node",
+    "@kbn/platform-sdk-host-plugin"
   ]
 }
