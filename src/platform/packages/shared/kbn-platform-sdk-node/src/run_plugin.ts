@@ -43,6 +43,8 @@ export interface RunPluginOptions {
   env?: NodeJS.ProcessEnv;
   /** Print the readiness line and install signal handlers. Defaults to `true`. */
   standalone?: boolean;
+  /** Defaults to `process.argv`. With `--print-manifest`, prints the manifest and exits. */
+  argv?: readonly string[];
 }
 
 export interface RunningPlugin {
@@ -91,6 +93,9 @@ function sendJson(res: Http.ServerResponse, statusCode: number, body: unknown) {
   res.end(payload);
 }
 
+/** Prints the manifest as JSON on stdout and exits, for release builds. */
+export const PRINT_MANIFEST_FLAG = '--print-manifest';
+
 /**
  * Process entry for a plugin running out of process. Starts the callback server
  * (`spec/plugin.openapi.yaml`), prints the readiness line, and handles shutdown:
@@ -99,8 +104,14 @@ function sendJson(res: Http.ServerResponse, statusCode: number, body: unknown) {
  */
 export async function runPlugin(
   definition: PluginDefinition<any>,
-  { env = process.env, standalone = true }: RunPluginOptions = {}
+  { env = process.env, standalone = true, argv = process.argv }: RunPluginOptions = {}
 ): Promise<RunningPlugin> {
+  if (standalone && argv.includes(PRINT_MANIFEST_FLAG)) {
+    // Release builds write the artifact's manifest file with this (the file Kibana reads at start
+    // through `manifestPath`): `node <entry> --print-manifest > manifest.json`.
+    process.stdout.write(`${JSON.stringify(definition.manifest, null, 2)}\n`);
+    process.exit(0);
+  }
   const secret = env[SDK_ENV.secret];
   if (!secret || secret.length < 32) {
     throw new Error(`${SDK_ENV.secret} is required (at least 32 characters)`);

@@ -69,6 +69,12 @@ export interface Scope {
   readonly id: string;
   /** `request` for route callbacks, `background` for lifecycle, event and task callbacks. */
   readonly kind: ScopeKind;
+  /**
+   * Module versions negotiated with the Kibana that opened this scope (from its init), e.g.
+   * `{ "savedObjects.client": "2.0" }`. A plugin built for 2 majors of a module picks the
+   * operations of the negotiated major; calling another major's operation is refused.
+   */
+  readonly modules: Readonly<Record<string, string>>;
   /** Aborts when the end user request is aborted, the deadline passes, or the scope closes. */
   readonly signal: AbortSignal;
   /** Epoch milliseconds after which the host has given up on this callback. */

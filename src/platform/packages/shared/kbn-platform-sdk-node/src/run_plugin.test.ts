@@ -198,4 +198,20 @@ describe('runPlugin (HTTP callback server)', () => {
     expect(response.status).toBe(404);
     expect((await response.json()).error.code).toBe('not_found');
   });
+
+  it('prints the manifest and exits with --print-manifest, before asking for a secret', async () => {
+    const write = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const exit = jest.spyOn(process, 'exit').mockImplementation(((code: number) => {
+      throw new Error(`exit ${code}`);
+    }) as never);
+    try {
+      await expect(
+        runPlugin(definition, { env: {}, argv: ['node', 'entry.js', '--print-manifest'] })
+      ).rejects.toThrow('exit 0');
+      expect(JSON.parse(String(write.mock.calls[0][0]))).toEqual(definition.manifest);
+    } finally {
+      write.mockRestore();
+      exit.mockRestore();
+    }
+  });
 });
