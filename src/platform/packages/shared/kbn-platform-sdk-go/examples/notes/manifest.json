@@ -1,0 +1,334 @@
+{
+  "id": "goNotes",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "logging": "1.0",
+    "http.routes": "1.1",
+    "savedObjects.types": "1.0",
+    "savedObjects.client": "1.0",
+    "tasks": "1.0",
+    "telemetry": "1.0",
+    "featureFlags": "1.0"
+  },
+  "permissions": [
+    "savedObjects.internalUser"
+  ],
+  "contributes": {
+    "savedObjectTypes": [
+      {
+        "name": "go-notes-note",
+        "namespaceType": "single",
+        "hidden": false,
+        "management": {
+          "importableAndExportable": true
+        },
+        "mappings": {
+          "dynamic": false,
+          "properties": {
+            "title": {
+              "type": "text"
+            },
+            "body": {
+              "type": "text"
+            },
+            "pinned": {
+              "type": "boolean"
+            },
+            "archived": {
+              "type": "boolean"
+            }
+          }
+        },
+        "modelVersions": {
+          "1": {
+            "changes": [],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          },
+          "2": {
+            "changes": [
+              {
+                "type": "mappings_addition",
+                "addedMappings": {
+                  "archived": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            ],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "body": {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  "pinned": {
+                    "type": "boolean"
+                  },
+                  "archived": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "tasks": [
+      {
+        "type": "goNotes:archive",
+        "title": "Archive stale notes",
+        "description": "Marks notes that were not updated for a while as archived.",
+        "timeout": "2m",
+        "maxAttempts": 3,
+        "cost": "tiny",
+        "priority": "deferrable"
+      }
+    ],
+    "telemetryEvents": [
+      {
+        "eventType": "go_notes_archive_run",
+        "schema": {
+          "archived": {
+            "type": "long",
+            "_meta": {
+              "description": "Notes archived by this run"
+            }
+          },
+          "runs": {
+            "type": "long",
+            "_meta": {
+              "description": "Runs of the archive task so far"
+            }
+          }
+        }
+      }
+    ],
+    "featureFlags": [
+      {
+        "key": "goNotes.archive.enabled",
+        "type": "boolean",
+        "fallback": true
+      }
+    ],
+    "routes": [
+      {
+        "id": "create",
+        "method": "post",
+        "path": "/api/goNotes/notes",
+        "access": "public",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "The saved objects client authorizes as the current user"
+          }
+        },
+        "hostValidation": true,
+        "schemas": {
+          "body": {
+            "type": "object",
+            "required": [
+              "title"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "body": {
+                "type": "string",
+                "maxLength": 10000
+              },
+              "pinned": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "list",
+        "method": "get",
+        "path": "/api/goNotes/notes",
+        "access": "public",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "The saved objects client authorizes as the current user"
+          }
+        },
+        "hostValidation": true,
+        "schemas": {
+          "query": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "search": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "page": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]{0,3}$"
+              },
+              "archived": {
+                "enum": [
+                  "true",
+                  "false"
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "get",
+        "method": "get",
+        "path": "/api/goNotes/notes/{id}",
+        "access": "public",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "The saved objects client authorizes as the current user"
+          }
+        },
+        "hostValidation": true,
+        "schemas": {
+          "params": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "update",
+        "method": "put",
+        "path": "/api/goNotes/notes/{id}",
+        "access": "public",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "The saved objects client authorizes as the current user"
+          }
+        },
+        "hostValidation": true,
+        "schemas": {
+          "params": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            }
+          },
+          "body": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "body": {
+                "type": "string",
+                "maxLength": 10000
+              },
+              "pinned": {
+                "type": "boolean"
+              },
+              "archived": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "delete",
+        "method": "delete",
+        "path": "/api/goNotes/notes/{id}",
+        "access": "public",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "The saved objects client authorizes as the current user"
+          }
+        },
+        "hostValidation": true,
+        "schemas": {
+          "params": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "runArchive",
+        "method": "post",
+        "path": "/api/goNotes/archive/_run",
+        "access": "public",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "Only schedules the plugin's own task; the run uses the plugin's internal user"
+          }
+        }
+      }
+    ]
+  }
+}
