@@ -11,40 +11,63 @@
 /*
  * Platform SDK plugin conformance check. Runs a running plugin service through the protocol rules
  * that matter across Kibana versions, against a mock host that answers host calls with the spec's
- * wire examples. Needs only Node 18+ and the spec folder: no Kibana checkout, no dependencies, any
- * plugin language. See the README, "Conformance kit".
+ * wire examples and checks their credentials. Needs Node 18+ and the spec folder; the manifest
+ * check also needs a bootstrapped Kibana checkout (see below). Any plugin language. See the README,
+ * "Conformance kit".
  *
- *   node check_plugin.mjs --url http://127.0.0.1:5711 --secret <secret> \
+ *   KBN_SDK_SECRET=<secret> node check_plugin.mjs --url http://127.0.0.1:5711 \
  *     --manifest <released manifest.json> --spec <kbn-platform-sdk>/spec [--host-version 9.8.0] \
- *     [--skip-routes <id,id>]
+ *     [--skip-routes <id,id>] [--allow-5xx <id,id>] [--validator <validate_manifest.js>] \
+ *     [--skip-manifest-validation]
  *
- * Every declared route is invoked once with an empty request (`--skip-routes` lists routes whose
- * handler must not run, e.g. destructive ones; their past-deadline check still runs, since a
- * conforming plugin answers it without running the handler).
- * Prints 1 line per check (PASS or FAIL, name, detail) and exits 0 when every check passes, 1 when
- * one fails, 2 on bad arguments. Re-run it against each Kibana version line the release must support
- * by passing that line's spec folder (the host matrix).
+ * The secret comes from `KBN_SDK_SECRET` (or `--secret`, which other local users can see in `ps`).
+ * The manifest is validated with `validate_manifest.js` next to this script (schema, cross-field
+ * rules and R10, as Kibana admits a manifest it does not ship), run with the Node found on PATH
+ * from the Kibana checkout. Without a Kibana checkout the check FAILs unless
+ * `--skip-manifest-validation` says it was validated another way.
+ * Every declared route is invoked once with an empty request and a superuser principal, against
+ * the mock host. A route that answers 5xx FAILs unless `--allow-5xx` lists it (e.g. a route that
+ * needs data the mock host does not have). `--skip-routes` lists routes whose handler must not
+ * run (destructive ones, or ones with side effects outside host calls); their past-deadline and
+ * authentication checks still run, since a conforming plugin answers those without the handler.
+ * Prints 1 line per check (PASS, FAIL or SKIP, name, detail) and exits 0 when no check FAILs, 1
+ * when one does, 2 on bad arguments. Re-run it against each Kibana version line the release must
+ * support by passing that line's spec folder (the host matrix).
  */
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const FLAGS = new Set(['skip-manifest-validation']);
 const args = {};
-for (let i = 2; i < process.argv.length; i += 2) {
-  args[process.argv[i].replace(/^--/, '')] = process.argv[i + 1];
+for (let i = 2; i < process.argv.length; i++) {
+  const name = process.argv[i].replace(/^--/, '');
+  if (FLAGS.has(name)) {
+    args[name] = true;
+  } else {
+    args[name] = process.argv[++i];
+  }
 }
+args.secret ??= process.env.KBN_SDK_SECRET;
 for (const required of ['url', 'secret', 'manifest', 'spec']) {
   if (!args[required]) {
     process.stderr.write(
-      'usage: check_plugin.mjs --url <plugin url> --secret <secret> --manifest <manifest.json> ' +
-        '--spec <spec folder> [--host-version <x.y.z>] [--skip-routes <id,id>]\n'
+      'usage: KBN_SDK_SECRET=<secret> check_plugin.mjs --url <plugin url> ' +
+        '--manifest <manifest.json> --spec <spec folder> [--host-version <x.y.z>] ' +
+        '[--skip-routes <id,id>] [--allow-5xx <id,id>] [--validator <path>] ' +
+        '[--skip-manifest-validation]\n'
     );
     process.exit(2);
   }
 }
 
-/** JSON with object keys sorted at every level: the manifest identity the host hashes. */
+/**
+ * RFC 8785 (JCS) canonical JSON: object keys sorted by UTF-16 code units at every level, no
+ * whitespace, ECMAScript number and string serialization. The manifest identity the host hashes.
+ */
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value && typeof value === 'object') {
@@ -67,6 +90,44 @@ const report = (ok, name, detail = '') => {
   if (!ok) failures++;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ` - ${detail}` : ''}`);
 };
+const skip = (name, detail) => console.log(`SKIP ${name} - ${detail}`);
+
+// 0. The kit's own canonical JSON against the spec's RFC 8785 vectors, then the manifest itself.
+const vectorsPath = path.join(args.spec, 'examples/canonical_json/vectors.json');
+if (fs.existsSync(vectorsPath)) {
+  const { vectors } = JSON.parse(fs.readFileSync(vectorsPath, 'utf8'));
+  const wrong = vectors.filter((v) => canonicalJson(JSON.parse(v.input)) !== v.canonical);
+  report(
+    wrong.length === 0,
+    'canonical JSON matches the RFC 8785 vectors',
+    wrong.map((v) => v.name).join(', ')
+  );
+}
+const validator =
+  args.validator ?? path.join(path.dirname(fileURLToPath(import.meta.url)), 'validate_manifest.js');
+if (args['skip-manifest-validation']) {
+  skip('the manifest is valid', '--skip-manifest-validation');
+} else {
+  const run = fs.existsSync(validator)
+    ? spawnSync(process.execPath, [validator, path.resolve(args.manifest)], { encoding: 'utf8' })
+    : undefined;
+  if (run?.status === 0) {
+    report(true, 'the manifest is valid (schema, cross-field rules, R10)');
+  } else if (run?.status === 1) {
+    report(
+      false,
+      'the manifest is valid (schema, cross-field rules, R10)',
+      run.stdout.trim().split('\n').join('; ')
+    );
+  } else {
+    report(
+      false,
+      'the manifest is valid (schema, cross-field rules, R10)',
+      `could not run ${validator} (${run ? (run.stderr || run.error?.message || `exit ${run.status}`).trim().split('\n')[0] : 'not found'}); ` +
+        'run the kit from a bootstrapped Kibana checkout, or pass --skip-manifest-validation'
+    );
+  }
+}
 
 // Mock host: operation paths from host.openapi.yaml, responses from spec/examples/wire.
 const hostYaml = fs.readFileSync(path.join(args.spec, 'host.openapi.yaml'), 'utf8');
@@ -84,10 +145,36 @@ for (const file of fs.readdirSync(path.join(args.spec, 'examples/wire'))) {
   wireExamples[example.operationId] = example;
 }
 const hostCalls = [];
+/** Scope tokens the kit issued, and the majors it negotiated (the manifest `needs`). */
+const issuedTokens = new Set();
+const negotiatedMajors = {};
+const hostCallProblems = [];
 const mockHost = http.createServer((req, res) => {
   req.resume();
   const operationId = operationAt[req.url];
   hostCalls.push(operationId ?? req.url);
+  const refuse = (status, code, problem) => {
+    hostCallProblems.push(`${req.method} ${req.url}: ${problem}`);
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code, message: code, statusCode: status } }));
+  };
+  if (req.headers.authorization !== `Bearer ${args.secret}`) {
+    return refuse(401, 'unauthorized', 'no or wrong authorization: Bearer <secret>');
+  }
+  if (!issuedTokens.has(req.headers['kbn-sdk-scope'])) {
+    return refuse(401, 'unauthorized', 'kbn-sdk-scope is not the token of a callback scope');
+  }
+  const module = req.url.match(/^\/v1\/([^/@]+)@(\d+)\//);
+  if (module) {
+    const major =
+      negotiatedMajors[module[1]] ?? (['logging', 'config'].includes(module[1]) ? '1' : undefined);
+    if (major === undefined) {
+      return refuse(403, 'forbidden', `module ${module[1]} is not in the manifest needs`);
+    }
+    if (module[2] !== major) {
+      return refuse(404, 'not_found', `major ${module[2]} of ${module[1]}, negotiated ${major}`);
+    }
+  }
   const example = operationId && wireExamples[operationId];
   res.writeHead(example ? example.response.status : 404, { 'content-type': 'application/json' });
   res.end(
@@ -99,7 +186,9 @@ const mockHost = http.createServer((req, res) => {
 await new Promise((resolve) => mockHost.listen(0, '127.0.0.1', resolve));
 const hostUrl = `http://127.0.0.1:${mockHost.address().port}`;
 
-const skipRoutes = new Set((args['skip-routes'] ?? '').split(',').filter(Boolean));
+const list = (value) => new Set((value ?? '').split(',').filter(Boolean));
+const skipRoutes = list(args['skip-routes']);
+const allow5xx = list(args['allow-5xx']);
 
 /** 1 request to the plugin. A connection failure is status 0, so the check fails and the run goes on. */
 async function call(method, route, body, headers = auth) {
@@ -126,7 +215,14 @@ async function call(method, route, body, headers = auth) {
 }
 
 const instanceId = `conformance-${process.pid}`;
+const issue = (token) => {
+  issuedTokens.add(token);
+  return token;
+};
 const servedModules = { ...manifest.needs };
+for (const [name, version] of Object.entries(servedModules)) {
+  negotiatedMajors[name] = String(version).split('.')[0];
+}
 const init = (overrides = {}) => ({
   pluginId: manifest.id,
   protocol: 1,
@@ -146,11 +242,11 @@ const init = (overrides = {}) => ({
   stdoutCaptured: false,
   ...overrides,
 });
-const envelope = (deadlineOffsetMs) => ({
-  host: { url: hostUrl, protocol: 1, instanceId, futureHostField: 1 },
+const envelope = (deadlineOffsetMs, fromInstance = instanceId) => ({
+  host: { url: hostUrl, protocol: 1, instanceId: fromInstance, futureHostField: 1 },
   scope: {
     id: `scp_${crypto.randomBytes(8).toString('hex')}`,
-    token: crypto.randomBytes(32).toString('base64url'),
+    token: issue(crypto.randomBytes(32).toString('base64url')),
     kind: 'request',
     deadline: Date.now() + deadlineOffsetMs,
     principal: { username: 'conformance', roles: ['superuser'] },
@@ -163,7 +259,7 @@ const envelope = (deadlineOffsetMs) => ({
   futureTopLevelField: true,
 });
 
-// 1. Discovery and identity: the process must be the artifact whose manifest Kibana loads.
+// 1. Discovery and identity: the process must serve the manifest Kibana loads.
 const health = await call('GET', '/v1/health', undefined, {});
 report(
   health.status === 200 && health.body?.pluginId === manifest.id && health.body?.protocol === 1,
@@ -179,6 +275,38 @@ const wrongSecret = await call('POST', '/v1/init', init(), {
   authorization: `Bearer ${'w'.repeat(43)}`,
 });
 report(wrongSecret.status === 401, 'init with a wrong secret is 401', `${wrongSecret.status}`);
+// Every authenticated operation of plugin.openapi.yaml, with a wrong and without a secret.
+const pluginYaml = fs.readFileSync(path.join(args.spec, 'plugin.openapi.yaml'), 'utf8');
+const pluginOperations = [];
+let operationPath;
+for (const line of pluginYaml.split('\n')) {
+  const pathLine = line.match(/^ {2}(\/v1\/[^:]+):\s*$/);
+  if (pathLine) operationPath = pathLine[1];
+  const methodLine = line.match(/^ {4}(get|post|put|delete):\s*$/);
+  if (methodLine && operationPath)
+    pluginOperations.push({
+      method: methodLine[1].toUpperCase(),
+      path: operationPath,
+      open: false,
+    });
+  if (/^ {6}security: \[\]\s*$/.test(line) && pluginOperations.length > 0)
+    pluginOperations.at(-1).open = true;
+}
+for (const operation of pluginOperations.filter((o) => !o.open)) {
+  const body = operation.method === 'GET' ? undefined : envelope(30_000);
+  const results = [];
+  for (const headers of [
+    { 'content-type': 'application/json', authorization: `Bearer ${'w'.repeat(43)}` },
+    { 'content-type': 'application/json' },
+  ]) {
+    results.push((await call(operation.method, operation.path, body, headers)).status);
+  }
+  report(
+    results.every((status) => status === 401),
+    `${operation.method} ${operation.path} with a wrong or no secret is 401`,
+    results.join(', ')
+  );
+}
 
 // 2. Negotiation, as an older and a newer host would do it.
 const firstRoute = manifest.contributes?.routes?.[0];
@@ -296,10 +424,33 @@ for (const route of manifest.contributes?.routes ?? []) {
     live.status === 200
       ? Number.isInteger(live.body?.response?.statusCode)
       : typeof live.body?.error?.code === 'string';
+  const status = live.status === 200 ? live.body.response.statusCode : live.status;
+  const serverError = !Number.isInteger(status) || status >= 500;
   report(
-    wellFormed && live.status !== 503,
-    `route ${route.id}: answers an envelope with unknown fields (mock host)`,
+    wellFormed && (!serverError || allow5xx.has(route.id)),
+    `route ${route.id}: answers an envelope with unknown fields without a 5xx (mock host)${
+      allow5xx.has(route.id) ? ' (5xx allowed)' : ''
+    }`,
     `${live.status} ${live.body?.response?.statusCode ?? live.body?.error?.code}`
+  );
+}
+if (firstRoute) {
+  const stranger = await call('POST', '/v1/http.routes@1/invoke', {
+    ...envelope(30_000, `${instanceId}-not-initialized`),
+    routeId: firstRoute.id,
+    request: {
+      method: firstRoute.method,
+      path: firstRoute.path,
+      params: {},
+      query: {},
+      body: null,
+      headers: {},
+    },
+  });
+  report(
+    stranger.status === 503 && stranger.body?.error?.code === 'unavailable',
+    'a callback from a Kibana instance that did not init this process is 503 unavailable',
+    `${stranger.status} ${stranger.body?.error?.code}`
   );
 }
 const unknownRoute = await call('POST', '/v1/http.routes@1/invoke', {
@@ -313,6 +464,13 @@ report(
   `${unknownRoute.status}`
 );
 
+report(
+  hostCallProblems.length === 0,
+  'host calls carry the secret, the callback scope token and the negotiated major',
+  hostCallProblems.length > 0
+    ? [...new Set(hostCallProblems)].join('; ')
+    : `${hostCalls.length} calls`
+);
 console.log(`host calls made to the mock host: ${[...new Set(hostCalls)].join(', ') || 'none'}`);
 mockHost.close();
 process.exit(failures === 0 ? 0 : 1);
