@@ -1,6 +1,6 @@
 {
   "id": "goNotes",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "protocol": 1,
   "needs": {
     "logging": "1.0",
@@ -114,7 +114,8 @@
         "timeout": "2m",
         "maxAttempts": 3,
         "cost": "tiny",
-        "priority": "deferrable"
+        "priority": "deferrable",
+        "stateSchemaVersion": 2
       }
     ],
     "telemetryEvents": [

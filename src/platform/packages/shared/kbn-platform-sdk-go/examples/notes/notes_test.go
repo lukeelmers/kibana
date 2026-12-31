@@ -218,6 +218,9 @@ func TestRateLimitedSurfacesAs429(t *testing.T) {
 	if res.StatusCode != 429 || attrs["code"] != "rate_limited" || attrs["retryAfterMs"] != float64(1500) {
 		t.Fatalf("list: %+v", res)
 	}
+	if got := res.Headers["retry-after"]; len(got) != 1 || got[0] != "2" {
+		t.Fatalf("retry-after %v", got)
+	}
 }
 
 func TestListBuildsFind(t *testing.T) {
@@ -266,10 +269,14 @@ func TestStartSchedulesTask(t *testing.T) {
 	}
 }
 
-func (h *harness) runTask(state string) (int, map[string]any) {
+// runTask runs the archive task with state stored at stateVersion (0: unversioned).
+func (h *harness) runTask(state string, stateVersion int) (int, map[string]any) {
 	task := map[string]any{"id": archiveTaskID, "type": archiveTaskType}
 	req := h.envelope("background", task)
 	req["task"] = map[string]any{"id": archiveTaskID, "type": archiveTaskType, "params": map[string]any{}, "state": json.RawMessage(state), "attempts": 1}
+	if stateVersion != 0 {
+		req["task"].(map[string]any)["stateSchemaVersion"] = stateVersion
+	}
 	status, out := h.post("/v1/tasks@1/run", req)
 	var res map[string]any
 	_ = json.Unmarshal([]byte(out), &res)
@@ -285,12 +292,13 @@ func TestArchiveRoundTripsState(t *testing.T) {
 	})
 	h.host.on("/v1/savedObjects.client@1/update", func(map[string]any) (int, string) { return 200, `{"result":` + soObject + `}` })
 
-	status, res := h.runTask(`{"runs":4,"archivedTotal":7}`)
-	if status != 200 {
+	status, res := h.runTask(`{"runs":4,"archived":{"total":7,"last":3}}`, 2)
+	if status != 200 || res["stateSchemaVersion"] != float64(2) {
 		t.Fatalf("run: %d %v", status, res)
 	}
 	state := res["state"].(map[string]any)
-	if state["runs"] != float64(5) || state["archivedTotal"] != float64(8) || state["lastArchived"] != float64(1) {
+	archived := state["archived"].(map[string]any)
+	if state["runs"] != float64(5) || archived["total"] != float64(8) || archived["last"] != float64(1) {
 		t.Fatalf("state: %v", state)
 	}
 	find := h.host.callsTo("/v1/savedObjects.client@1/find")[0]
@@ -307,10 +315,27 @@ func TestArchiveRoundTripsState(t *testing.T) {
 	}
 }
 
+// State stored by releases before 1.1.0 (unversioned, or version 1) is migrated to version 2.
+func TestArchiveMigratesOlderState(t *testing.T) {
+	h := newHarness(t, `{}`)
+	h.host.on("/v1/featureFlags@1/getValue", func(map[string]any) (int, string) { return 200, `{"value":false}` })
+	for _, version := range []int{0, 1} {
+		status, res := h.runTask(`{"runs":4,"archivedTotal":7,"lastArchived":2,"skipped":1}`, version)
+		if status != 200 || res["stateSchemaVersion"] != float64(2) {
+			t.Fatalf("version %d: %d %v", version, status, res)
+		}
+		state := res["state"].(map[string]any)
+		archived := state["archived"].(map[string]any)
+		if state["runs"] != float64(5) || state["skipped"] != float64(2) || archived["total"] != float64(7) || state["archivedTotal"] != nil {
+			t.Fatalf("version %d: state %v", version, state)
+		}
+	}
+}
+
 func TestArchiveHonorsFlag(t *testing.T) {
 	h := newHarness(t, `{}`)
 	h.host.on("/v1/featureFlags@1/getValue", func(map[string]any) (int, string) { return 200, `{"value":false}` })
-	status, res := h.runTask(`{}`)
+	status, res := h.runTask(`{}`, 2)
 	if status != 200 || res["state"].(map[string]any)["skipped"] != float64(1) {
 		t.Fatalf("run: %d %v", status, res)
 	}
@@ -324,7 +349,7 @@ func TestArchiveFailsOnHostError(t *testing.T) {
 	h.host.on("/v1/featureFlags@1/getValue", func(map[string]any) (int, string) {
 		return 503, `{"error":{"code":"unavailable","message":"flags down","statusCode":503}}`
 	})
-	if status, res := h.runTask(`{}`); status != 500 {
+	if status, res := h.runTask(`{}`, 2); status != 500 {
 		t.Fatalf("run: %d %v", status, res)
 	}
 }

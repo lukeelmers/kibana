@@ -24,13 +24,42 @@ const (
 	archiveBatch    = 100
 )
 
-// archiveState round-trips through Task Manager between runs.
+// archiveState round-trips through Task Manager between runs. The task type declares
+// stateSchemaVersion 2 (this shape); Kibana stores the version with the state and passes the stored
+// one to each run, so the run migrates older state itself (migrateArchiveState).
 type archiveState struct {
+	Runs      int    `json:"runs"`
+	Skipped   int    `json:"skipped"` // runs that found the flag off
+	LastRunAt string `json:"lastRunAt,omitempty"`
+	Archived  struct {
+		Total int `json:"total"`
+		Last  int `json:"last"`
+	} `json:"archived"`
+}
+
+// archiveStateV1 is the state of releases before 1.1.0, stored without a version.
+type archiveStateV1 struct {
 	Runs          int    `json:"runs"`
 	ArchivedTotal int    `json:"archivedTotal"`
 	LastRunAt     string `json:"lastRunAt,omitempty"`
 	LastArchived  int    `json:"lastArchived"`
-	Skipped       int    `json:"skipped"` // runs that found the flag off
+	Skipped       int    `json:"skipped"`
+}
+
+// migrateArchiveState reads the run's state at whatever version it was stored (0: unversioned,
+// which is version 1).
+func migrateArchiveState(run *platformsdk.TaskRun) (archiveState, error) {
+	var state archiveState
+	if run.StateSchemaVersion() >= 2 {
+		return state, run.DecodeState(&state)
+	}
+	var v1 archiveStateV1
+	if err := run.DecodeState(&v1); err != nil {
+		return state, err
+	}
+	state.Runs, state.Skipped, state.LastRunAt = v1.Runs, v1.Skipped, v1.LastRunAt
+	state.Archived.Total, state.Archived.Last = v1.ArchivedTotal, v1.LastArchived
+	return state, nil
 }
 
 // start schedules the archive task. Every Kibana calls start, so it must be idempotent; ensureScheduled
@@ -52,13 +81,13 @@ func (p *notesPlugin) start(ctx context.Context, scope *platformsdk.Scope) error
 // archive marks notes that were not updated for staleAfter as archived, in every space. Runs are at
 // least once; archiving twice is harmless.
 func (p *notesPlugin) archive(ctx context.Context, run *platformsdk.TaskRun, scope *platformsdk.Scope) (*platformsdk.TaskResult, error) {
-	var state archiveState
-	if err := run.DecodeState(&state); err != nil {
+	state, err := migrateArchiveState(run)
+	if err != nil {
 		return nil, err
 	}
 	state.Runs++
 	state.LastRunAt = time.Now().UTC().Format(time.RFC3339)
-	state.LastArchived = 0
+	state.Archived.Last = 0
 
 	enabled, err := scope.BoolFlag(ctx, archiveFlag)
 	if err != nil {
@@ -103,13 +132,13 @@ func (p *notesPlugin) archive(ctx context.Context, run *platformsdk.TaskRun, sco
 		if err != nil {
 			return nil, err
 		}
-		state.LastArchived++
+		state.Archived.Last++
 	}
-	state.ArchivedTotal += state.LastArchived
+	state.Archived.Total += state.Archived.Last
 
-	if err := scope.ReportEvent(ctx, archiveEvent, map[string]any{"archived": state.LastArchived, "runs": state.Runs}); err != nil {
+	if err := scope.ReportEvent(ctx, archiveEvent, map[string]any{"archived": state.Archived.Last, "runs": state.Runs}); err != nil {
 		scope.Log.Warn("telemetry event refused", map[string]any{"error": err.Error()})
 	}
-	scope.Log.Info("archive run finished", map[string]any{"archived": state.LastArchived, "remaining": res.Total - state.LastArchived})
+	scope.Log.Info("archive run finished", map[string]any{"archived": state.Archived.Last, "remaining": res.Total - state.Archived.Last})
 	return &platformsdk.TaskResult{State: state}, nil
 }

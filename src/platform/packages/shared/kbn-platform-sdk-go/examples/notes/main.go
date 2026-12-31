@@ -21,18 +21,36 @@ package main
 
 import (
 	_ "embed"
+	"flag"
 	"fmt"
 	"os"
 
 	"github.com/elastic/kibana/src/platform/packages/shared/kbn-platform-sdk-go/platformsdk"
 )
 
-// The manifest Kibana registers (manifestPath) is this same file.
+// This release's manifest. The release ships it next to the binary (`notes -print-manifest >
+// manifest.json`) and Kibana reads it from the remote's manifestPath, then checks by hash that the
+// process serves the same one.
 //
 //go:embed manifest.json
 var manifestJSON []byte
 
 func main() {
+	printManifest := flag.Bool("print-manifest", false, "print the manifest (the release's manifest file) and exit")
+	printHash := flag.Bool("print-manifest-hash", false, "print the manifest identity (sha256 of its canonical JSON) and exit")
+	flag.Parse()
+	if *printManifest {
+		_, _ = os.Stdout.Write(manifestJSON)
+		return
+	}
+	if *printHash {
+		hash, err := platformsdk.ManifestHash(manifestJSON)
+		if err != nil {
+			fail(err)
+		}
+		fmt.Println(hash)
+		return
+	}
 	manifest, err := platformsdk.ParseManifest(manifestJSON)
 	if err != nil {
 		fail(err)

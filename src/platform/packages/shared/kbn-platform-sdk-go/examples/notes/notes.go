@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -60,7 +61,7 @@ type note struct {
 }
 
 type noteView struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
 	note
 	CreatedAt string `json:"createdAt,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
@@ -176,10 +177,12 @@ func failure(err error) (*platformsdk.Response, error) {
 	}
 	var sdkErr *platformsdk.Error
 	if errors.As(err, &sdkErr) && sdkErr.Code == platformsdk.CodeRateLimited {
-		// retry-after is not on Kibana's response header allowlist, so the delay goes in attributes.
-		return platformsdk.ErrorResponse(429, sdkErr.Message, map[string]any{
+		res := platformsdk.ErrorResponse(429, sdkErr.Message, map[string]any{
 			"code": "rate_limited", "retryAfterMs": sdkErr.RetryAfter.Milliseconds(),
-		}), nil
+		})
+		// retry-after is on Kibana's response header allowlist: whole seconds, rounded up.
+		res.Headers = platformsdk.Values{"retry-after": {strconv.Itoa(int(math.Ceil(sdkErr.RetryAfter.Seconds())))}}
+		return res, nil
 	}
 	return nil, err
 }
