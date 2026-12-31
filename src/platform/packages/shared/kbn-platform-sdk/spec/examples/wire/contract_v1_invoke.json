@@ -1,0 +1,68 @@
+{
+  "operationId": "contract_v1_invoke",
+  "document": "plugin",
+  "description": "args and result are JSON; schemas in the manifest are documentation only.",
+  "request": {
+    "host": {
+      "url": "http://127.0.0.1:54121",
+      "protocol": 1,
+      "instanceId": "5b2de169-2785-441d-9b6e-4d1c2f0e0a71"
+    },
+    "scope": {
+      "id": "scp_7f3a9c2e",
+      "token": "q8V0nC2yJ4sWb7tLxR1mE5aK9uZ3hD6fG0pT2iN8oYc",
+      "kind": "request",
+      "deadline": 1767139200000,
+      "principal": {
+        "username": "elastic",
+        "roles": [
+          "superuser"
+        ],
+        "profile_uid": "u_1"
+      },
+      "space": "default",
+      "requestId": "b6a3e7c0-6c55-4a4b-8f1c-0a6a1c2d3e4f",
+      "locale": "en",
+      "license": {
+        "isAvailable": true,
+        "isActive": true,
+        "type": "platinum",
+        "status": "active",
+        "uid": "f1c4e1d2",
+        "signature": "a1b2c3"
+      },
+      "elasticsearch": {
+        "mode": "proxy"
+      }
+    },
+    "method": "listSources",
+    "args": [
+      {
+        "enabled": true
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": [
+        {
+          "id": "github",
+          "name": "GitHub"
+        }
+      ]
+    }
+  },
+  "errors": [
+    {
+      "status": 404,
+      "body": {
+        "error": {
+          "code": "not_found",
+          "message": "contract method nope is not declared",
+          "statusCode": 404
+        }
+      }
+    }
+  ]
+}

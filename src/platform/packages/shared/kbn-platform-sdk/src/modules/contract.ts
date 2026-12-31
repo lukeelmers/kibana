@@ -37,6 +37,8 @@ export interface ContractMethodDeclaration {
   name: string;
   /** `request`: the shell must pass the consumer's request. `background`: no request. */
   scope: 'request' | 'background';
+  /** JSON Schemas of `args` (an array) and of the result. Documentation only: never validated. */
+  schemas?: { args?: Record<string, unknown>; result?: Record<string, unknown> };
 }
 
 /** Entry of `manifest.contributes.contractEvents`. Owned by `contract`. */

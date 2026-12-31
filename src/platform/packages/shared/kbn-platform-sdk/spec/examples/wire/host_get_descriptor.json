@@ -1,0 +1,66 @@
+{
+  "operationId": "host_getDescriptor",
+  "document": "host",
+  "description": "GET, no body.",
+  "response": {
+    "status": 200,
+    "body": {
+      "protocol": [
+        1
+      ],
+      "modules": {
+        "logging": [
+          "1.0"
+        ],
+        "config": [
+          "1.0"
+        ],
+        "http.routes": [
+          "1.1"
+        ],
+        "elasticsearch": [
+          "1.2"
+        ],
+        "licensing": [
+          "1.0"
+        ],
+        "identity": [
+          "1.0"
+        ],
+        "savedObjects.client": [
+          "1.1"
+        ],
+        "tasks": [
+          "1.0"
+        ],
+        "telemetry": [
+          "1.0"
+        ],
+        "featureFlags": [
+          "1.0"
+        ],
+        "contract": [
+          "1.0"
+        ]
+      },
+      "info": {
+        "kibanaVersion": "9.4.0",
+        "buildFlavor": "traditional",
+        "dev": false,
+        "instanceId": "5b2de169-2785-441d-9b6e-4d1c2f0e0a71"
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 401,
+      "body": {
+        "error": {
+          "code": "unauthorized",
+          "message": "unauthorized",
+          "statusCode": 401
+        }
+      }
+    }
+  ]
+}

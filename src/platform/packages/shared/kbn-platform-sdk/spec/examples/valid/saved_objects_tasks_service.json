@@ -125,7 +125,11 @@
     "contractMethods": [
       {
         "name": "list",
-        "scope": "request"
+        "scope": "request",
+        "schemas": {
+          "args": { "type": "array", "maxItems": 0 },
+          "result": { "type": "array", "items": { "type": "object" } }
+        }
       },
       {
         "name": "removeTask",

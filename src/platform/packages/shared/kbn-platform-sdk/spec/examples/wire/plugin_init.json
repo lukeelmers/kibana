@@ -1,0 +1,62 @@
+{
+  "operationId": "plugin_init",
+  "document": "plugin",
+  "description": "Sent once per Kibana instance (instanceId), before any other callback.",
+  "request": {
+    "pluginId": "nightshiftSources",
+    "protocol": 1,
+    "modules": {
+      "logging": "1.0",
+      "http.routes": "1.0",
+      "elasticsearch": "1.2",
+      "savedObjects.client": "1.0",
+      "tasks": "1.0",
+      "telemetry": "1.0"
+    },
+    "config": {
+      "syncInterval": "1h"
+    },
+    "host": {
+      "protocol": [
+        1
+      ],
+      "modules": {
+        "logging": [
+          "1.0"
+        ],
+        "elasticsearch": [
+          "1.2"
+        ],
+        "tasks": [
+          "1.0"
+        ]
+      },
+      "info": {
+        "kibanaVersion": "9.4.0",
+        "buildFlavor": "traditional",
+        "dev": false,
+        "instanceId": "5b2de169-2785-441d-9b6e-4d1c2f0e0a71"
+      }
+    },
+    "logLevel": "info",
+    "stdoutCaptured": true
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "errors": [
+    {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "incompatible",
+          "message": "init is for plugin grokdebugger, this process serves nightshiftSources",
+          "statusCode": 503
+        }
+      }
+    }
+  ]
+}

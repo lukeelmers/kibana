@@ -1,0 +1,81 @@
+{
+  "operationId": "tasks_v1_run",
+  "document": "plugin",
+  "description": "A task scope; return { state, runAt? }. State at most 1 MiB.",
+  "request": {
+    "host": {
+      "url": "http://127.0.0.1:54121",
+      "protocol": 1,
+      "instanceId": "5b2de169-2785-441d-9b6e-4d1c2f0e0a71"
+    },
+    "scope": {
+      "id": "scp_1c0d4e88",
+      "token": "q8V0nC2yJ4sWb7tLxR1mE5aK9uZ3hD6fG0pT2iN8oYc",
+      "kind": "background",
+      "deadline": 1767139500000,
+      "principal": null,
+      "locale": "en",
+      "license": {
+        "isAvailable": true,
+        "isActive": true,
+        "type": "platinum",
+        "status": "active",
+        "uid": "f1c4e1d2",
+        "signature": "a1b2c3"
+      },
+      "elasticsearch": {
+        "mode": "proxy"
+      },
+      "task": {
+        "id": "nightshift:sync-default",
+        "type": "nightshift:sync",
+        "hasCredentials": true
+      }
+    },
+    "task": {
+      "id": "nightshift:sync-default",
+      "type": "nightshift:sync",
+      "params": {
+        "space": "default"
+      },
+      "state": {
+        "cursor": "c41"
+      },
+      "attempts": 1,
+      "runAt": "2026-12-30T10:00:00.000Z",
+      "scheduledAt": "2026-12-30T09:00:00.000Z",
+      "startedAt": "2026-12-30T10:00:01.000Z",
+      "retryAt": null,
+      "schedule": {
+        "interval": "1h"
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "state": {
+        "cursor": "c42"
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "unavailable",
+          "message": "plugin nightshiftSources is reconnecting",
+          "statusCode": 503,
+          "details": {
+            "delivered": false,
+            "state": "reconnecting"
+          }
+        }
+      },
+      "headers": {
+        "retry-after": "1"
+      }
+    }
+  ]
+}

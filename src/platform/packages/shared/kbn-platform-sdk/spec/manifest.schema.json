@@ -814,6 +814,19 @@
             "request",
             "background"
           ]
+        },
+        "schemas": {
+          "description": "JSON Schemas of the arguments (an array) and of the result. Documentation only: Kibana does not validate contract calls.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "args": {
+              "type": "object"
+            },
+            "result": {
+              "type": "object"
+            }
+          }
         }
       }
     },

@@ -1,0 +1,63 @@
+{
+  "operationId": "savedObjects_client_v1_get",
+  "document": "host",
+  "description": "Own type as the end user. A failed lookup is an outcome in `error`, still 200.",
+  "request": {
+    "as": "currentUser",
+    "type": "nightshift-source",
+    "id": "github"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "id": "github",
+        "type": "nightshift-source",
+        "attributes": {
+          "name": "GitHub",
+          "enabled": true
+        },
+        "references": [],
+        "version": "WzEsMV0=",
+        "namespaces": [
+          "default"
+        ],
+        "created_at": "2026-12-30T10:00:00.000Z",
+        "updated_at": "2026-12-30T10:00:00.000Z"
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 200,
+      "body": {
+        "error": {
+          "code": "notFound",
+          "statusCode": 404,
+          "error": "Not Found",
+          "message": "Saved object [nightshift-source/missing] not found"
+        }
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "savedObjects: type dashboard is not accessible to this plugin (declare it in savedObjectTypeAccess.read)",
+          "statusCode": 403
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "bad_request",
+          "message": "savedObjects: unknown field \"rootSearchFields\"",
+          "statusCode": 400
+        }
+      }
+    }
+  ]
+}

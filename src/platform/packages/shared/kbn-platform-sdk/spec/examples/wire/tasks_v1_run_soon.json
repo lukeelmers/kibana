@@ -1,0 +1,15 @@
+{
+  "operationId": "tasks_v1_runSoon",
+  "document": "host",
+  "description": "",
+  "request": {
+    "id": "nightshift:sync-default"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "nightshift:sync-default"
+    }
+  },
+  "errors": []
+}

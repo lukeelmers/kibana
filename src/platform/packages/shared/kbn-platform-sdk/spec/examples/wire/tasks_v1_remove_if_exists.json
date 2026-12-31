@@ -1,0 +1,15 @@
+{
+  "operationId": "tasks_v1_removeIfExists",
+  "document": "host",
+  "description": "",
+  "request": {
+    "id": "sync-default"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "errors": []
+}

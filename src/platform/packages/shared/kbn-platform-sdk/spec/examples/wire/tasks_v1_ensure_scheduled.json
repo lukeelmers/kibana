@@ -1,0 +1,51 @@
+{
+  "operationId": "tasks_v1_ensureScheduled",
+  "document": "host",
+  "description": "The id is mapped into the plugin namespace; the stored id comes back. credentials: request needs the tasks.userCredentials permission.",
+  "request": {
+    "id": "sync-default",
+    "type": "nightshift:sync",
+    "schedule": {
+      "interval": "1h"
+    },
+    "params": {
+      "space": "default"
+    },
+    "credentials": "request"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "task": {
+        "id": "nightshift:sync-default",
+        "type": "nightshift:sync",
+        "runAt": "2026-12-30T10:00:00.000Z",
+        "schedule": {
+          "interval": "1h"
+        }
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "tasks: credentials \"request\" needs the tasks.userCredentials permission",
+          "statusCode": 403
+        }
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "not_available",
+          "message": "tasks: credentials \"request\" needs a request scope",
+          "statusCode": 403
+        }
+      }
+    }
+  ]
+}

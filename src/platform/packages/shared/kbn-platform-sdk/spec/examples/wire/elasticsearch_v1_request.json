@@ -1,0 +1,104 @@
+{
+  "operationId": "elasticsearch_v1_request",
+  "document": "host",
+  "description": "elasticsearch 1.2: search across all linked projects as the end user.",
+  "request": {
+    "as": "currentUser",
+    "method": "POST",
+    "path": "/nightshift-*/_search",
+    "querystring": {
+      "size": 10
+    },
+    "body": {
+      "query": {
+        "match_all": {}
+      }
+    },
+    "projectRouting": {
+      "mode": "expression",
+      "value": "_alias:*"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "statusCode": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "took": 3,
+        "timed_out": false,
+        "hits": {
+          "total": {
+            "value": 0,
+            "relation": "eq"
+          },
+          "hits": []
+        }
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "elasticsearch: /_security/api_key is a restricted endpoint; it needs the elasticsearch.security permission",
+          "statusCode": 403
+        }
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "elasticsearch: projectRouting needs elasticsearch 1.2 in the manifest needs",
+          "statusCode": 403
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "bad_request",
+          "message": "elasticsearch: unknown field \"headers\"",
+          "statusCode": 400
+        }
+      }
+    },
+    {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "bad_request",
+          "message": "elasticsearch: path must not contain \".\" or \"..\" segments",
+          "statusCode": 400
+        }
+      }
+    },
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "not_available",
+          "message": "elasticsearch: as currentUser needs a request scope",
+          "statusCode": 403
+        }
+      }
+    },
+    {
+      "status": 502,
+      "body": {
+        "error": {
+          "code": "upstream_error",
+          "message": "connect ECONNREFUSED 127.0.0.1:9200",
+          "statusCode": 502
+        }
+      }
+    }
+  ]
+}

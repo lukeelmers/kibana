@@ -1,0 +1,27 @@
+{
+  "operationId": "featureFlags_v1_getValue",
+  "document": "host",
+  "description": "Only flags declared in the manifest.",
+  "request": {
+    "key": "nightshift.fastSync"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "key": "nightshift.fastSync",
+      "value": false
+    }
+  },
+  "errors": [
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "featureFlags: flag other.flag is not declared in the manifest",
+          "statusCode": 403
+        }
+      }
+    }
+  ]
+}

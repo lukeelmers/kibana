@@ -35,6 +35,19 @@ info:
     - Every host call is aborted when its scope closes; its response is then `499 aborted` or the
       connection is closed.
 
+    Quotas: each plugin has at most `platformSdkHost.hostApi.perPlugin.maxInFlight` (100) host calls
+    in flight and a token bucket of `ratePerSecond` (1000) calls per second with `burst` (2000). Over
+    either: `429 rate_limited` with `retry-after` (seconds) and `details.retryAfterMs`. Nothing is
+    queued. The listener has 512 connections in all (connections are not attributed to a plugin
+    before their first request is authenticated): keep a bounded keep-alive pool (the Node runtime
+    keeps up to 64 per Kibana).
+
+    Module minors: a field or operation added by a module minor is only served to plugins whose
+    manifest `needs` that minor or a later one, even when the host serves it: `403 forbidden`
+    otherwise (e.g. `as: taskUser` needs `elasticsearch: "1.1"`).
+
+    Redirects: the host never answers 3xx, and clients must not follow redirects.
+
     Retries: host calls are not retried by the SDK. `elasticsearch_v1_request` may have side effects.
     `unavailable`, `upstream_error` and `rate_limited` are the only codes where a retry can succeed,
     and only while the scope is open.
@@ -82,8 +95,12 @@ paths:
       operationId: logging_v1_write
       summary: Write log records through Kibana's logger.
       description: |
-        For plugins whose stdout Kibana does not read (url placement). Records are logged under the
-        plugin's Kibana logger, plus `logger` segments. Invalid records are skipped and not counted.
+        For plugins whose stdout Kibana does not read (url placement, see `stdoutCaptured` in init).
+        Records are logged under the plugin's Kibana logger, plus `logger` segments, with the
+        record's own `@timestamp` kept as `platform_sdk.timestamp`. Kibana sets
+        `platform_sdk.scope_id` to the scope of the call; a record that names another scope (queued
+        earlier) keeps it as `platform_sdk.reported_scope_id`. Invalid records are skipped and not
+        counted.
       x-kbn-scope: any
       requestBody:
         required: true
@@ -121,6 +138,16 @@ paths:
         - `as: taskUser` (elasticsearch 1.1) needs a background scope opened for a task run whose
           instance has credentials (`scope.task.hasCredentials`, see tasks). The host runs the request
           with the API key Task Manager keeps for the task. In any other scope: `403 not_available`.
+        - `projectRouting` and `secondaryAuth` (elasticsearch 1.2): see `ElasticsearchRequest`.
+        - Security-sensitive endpoints need the `elasticsearch.security` permission (elasticsearch
+          1.2) with every `as`: `_security/**` and `_xpack/security/**` (except
+          `_security/_authenticate`, `_security/user/_has_privileges`, `_security/user/_privileges`),
+          `_snapshot/**`, `_slm/**`, writes to `_cluster/settings`, `_cluster/voting_config_exclusions`
+          and `_license/**`, `_nodes/**/reload_secure_settings`, `_nodes/**/shutdown`,
+          `_fleet/secret/**`, `_connector/_secret/**`. They mint or read credentials, change who can do
+          what, or can destroy or exfiltrate data beyond the plugin's own. Matching is on the decoded,
+          case-folded path; `.` and `..` segments are `400 bad_request`. Otherwise `403 forbidden`.
+        - Unknown fields are `400 bad_request`.
 
         Any HTTP response from Elasticsearch, including 4xx and 5xx, is returned with status 200 in
         `ElasticsearchResponse`, so the plugin sees exactly what Elasticsearch answered. Transport
@@ -186,10 +213,7 @@ paths:
                 type: object
                 required: [user]
                 properties:
-                  user:
-                    type: object
-                    nullable: true
-                    allOf: [{ $ref: '#/components/schemas/CurrentUser' }]
+                  user: { $ref: '#/components/schemas/CurrentUser' }
         default: { $ref: '#/components/responses/Error' }
   /v1/savedObjects.client@1/get:
     post:
@@ -200,9 +224,11 @@ paths:
       x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
       description: |
         Common rules of savedObjects.client (see SavedObjectsActor): `as: currentUser` uses Kibana's
-        scoped client for the request scope's user; `as: internalUser` uses an internal repository
+        scoped client for the request scope's user, confined to the plugin's own types plus those it
+        declares in `savedObjectTypeAccess` (1.1); `as: internalUser` uses an internal repository
         limited to the plugin's declared types. Saved objects outcomes (not found, conflict, refused
-        by the security extension) are data: status 200 with `error`.
+        by the security extension) are data: status 200 with `error`; only their `code` is stable.
+        Unknown top-level fields are `400 bad_request`.
       requestBody:
         required: true
         content:
@@ -397,6 +423,12 @@ paths:
     post:
       operationId: savedObjects_client_v1_find
       summary: Find saved objects (paging, search, KQL filter as a string, point in time).
+      description: |
+        `filter` is a KQL string that addresses attributes as `<type>.attributes.<field>` (e.g.
+        `nightshift-source.attributes.enabled: true`), and may only name types in `type`; another
+        type is an outcome `badRequest` (`This type <type> is not allowed`). `pit.id` must be a point
+        in time this plugin opened. Outcome messages are core's and may change; only `code` is
+        stable.
       x-kbn-scope: any
       x-kbn-scope-when: { as: currentUser, scope: request }
       x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
@@ -446,7 +478,7 @@ paths:
   /v1/savedObjects.client@1/closePointInTime:
     post:
       operationId: savedObjects_client_v1_closePointInTime
-      summary: Close a point in time.
+      summary: Close a point in time this plugin opened (another id is `403 forbidden`).
       x-kbn-scope: any
       x-kbn-scope-when: { as: currentUser, scope: request }
       x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
@@ -475,10 +507,12 @@ paths:
       operationId: tasks_v1_ensureScheduled
       summary: Schedule a task of a declared type unless a task with this id exists (then update its schedule).
       description: |
-        `type` must be a task type of the plugin's manifest (`403 forbidden` otherwise).
-        `credentials: request` needs a request scope: Task Manager creates an API key for the end
-        user of that scope, and the task's runs get `as: taskUser`. Errors from Task Manager are
-        `bad_request` (invalid task) or `internal_error`.
+        `type` must be a task type of the plugin's manifest (`403 forbidden` otherwise), and an
+        existing task with the (namespaced, see `id`) id must be of the plugin's types.
+        `credentials: request` needs a request scope and the `tasks.userCredentials` permission
+        (operator-allowed for remotes): Task Manager creates an API key for the end user of that
+        scope, and the task's runs get `as: taskUser`. Errors from Task Manager are `bad_request`
+        (invalid task) or `internal_error`.
       x-kbn-scope: any
       x-kbn-scope-when: { credentials: request, scope: request }
       requestBody:
@@ -549,9 +583,10 @@ paths:
       operationId: telemetry_v1_reportEvent
       summary: Report 1 EBT event of a type declared in `contributes.telemetryEvents`.
       description: |
-        Other event types: `403 forbidden`. Kibana's analytics client queues the event; in
-        development mode it validates `data` against the declared schema and an invalid payload is
-        `400 bad_request`.
+        Other event types: `403 forbidden`. The host validates `data` against the declared schema in
+        every mode (required unless `_meta.optional`, no undeclared fields, types per
+        manifest.schema.json `ebtValue`) and refuses more than 64 KiB of JSON: `400 bad_request`.
+        Kibana's analytics client then queues the event.
       x-kbn-scope: any
       requestBody:
         required: true
@@ -575,7 +610,9 @@ paths:
     post:
       operationId: featureFlags_v1_getValue
       summary: Evaluate a flag declared in `contributes.featureFlags`, with its declared fallback.
-      description: Undeclared flags are refused with `403 forbidden`.
+      description: |
+        Undeclared flags are refused with `403 forbidden`. A flag key belongs to 1 SDK plugin, and
+        plugins without a Kibana shell may only declare keys in their namespace.
       x-kbn-scope: any
       requestBody:
         required: true
@@ -604,10 +641,12 @@ paths:
       operationId: contract_v1_emit
       summary: Emit an event declared in `contributes.contractEvents` to the plugin's Kibana shell.
       description: |
-        The host awaits the shell's handler before answering, so the shell's listeners have run when
-        the call returns. In a request scope the handler also gets the scope's Kibana request. A
-        plugin without a shell (or a shell without a handler) gets `{ ok: true }` and nothing
-        happens. Undeclared events: `403 forbidden`. A failing handler: `500 internal_error`.
+        The host awaits the shell's handler before answering, at most 5 s, so the shell's listeners
+        have usually run when the call returns. In a request scope the handler also gets the scope's
+        Kibana request. A plugin without a shell (or a shell without a handler) gets `{ ok: true }`
+        and nothing happens. Undeclared events: `403 forbidden`. A failing handler: `500
+        internal_error`; a slow one: `504 timeout` (it keeps running). Emit after your own write
+        committed: delivery is at most once and a failed emit does not undo the write.
       x-kbn-scope: any
       requestBody:
         required: true
@@ -662,13 +701,20 @@ components:
       required: [id]
       additionalProperties: false
       properties:
-        id: { type: string }
+        id: { type: string, description: 'Mapped into the plugin namespace like `TasksEnsureScheduledRequest.id`.' }
     TasksEnsureScheduledRequest:
       type: object
       required: [id, type]
       additionalProperties: false
       properties:
-        id: { type: string }
+        id:
+          type: string
+          description: |
+            Any id. Task ids live in the plugin's namespace: an id that starts with 1 of the plugin's
+            prefixes (`<id>`, kebab, snake or lower case of the plugin id, followed by `:`, `-`, `_`
+            or `.`) is used as is, unless another SDK plugin with a longer id owns it; any other id is
+            stored as `<pluginId>:<id>`. The response and later runs carry the stored id, and passing
+            it again maps to itself. So no plugin can claim or block another's task ids.
         type: { type: string, description: A task type of the plugin's manifest. }
         params: { type: object, additionalProperties: true }
         state: { type: object, additionalProperties: true }
@@ -678,16 +724,25 @@ components:
         credentials:
           type: string
           enum: [none, request]
-          description: '`request` needs a request scope; Task Manager creates an API key for its user. Default `none`.'
+          description: |
+            `request` needs a request scope and the `tasks.userCredentials` permission: Task Manager
+            creates an API key for the scope's user, and every run gets a task scope with a delegated
+            user (`as: taskUser`). The key keeps the user's privileges after the session ends, and
+            after the user is deleted, until the task is removed or the key invalidated. Kibana logs
+            each such scheduling. Default `none` (runs get a plain background scope).
         regenerateApiKey: { type: boolean, description: 'With `credentials: request`, replace the key of an existing task.' }
     SavedObjectsActor:
       type: string
       enum: [currentUser, internalUser]
       description: |
         `currentUser`: Kibana's scoped client for the request scope's end user (request scopes only).
-        Hidden types are included only when they are the plugin's own. `internalUser`: an internal
-        repository limited to the plugin's declared types; needs the `savedObjects.internalUser`
-        permission; any scope. Other types: `403 forbidden`.
+        Only the plugin's own types, plus (savedObjects.client 1.1) the types the manifest lists in
+        `savedObjectTypeAccess.read` (read operations: get, bulkGet, find, points in time; needs
+        `savedObjects.readTypes`) and `savedObjectTypeAccess.write` (every operation; needs
+        `savedObjects.writeTypes`). The user's own privileges still apply. Hidden types are included
+        only when they are among those. `internalUser`: an internal repository limited to the
+        plugin's own declared types; needs the `savedObjects.internalUser` permission; any scope.
+        Other types: `403 forbidden`.
     SavedObjectsRefresh:
       oneOf: [{ type: boolean }, { type: string, enum: [wait_for] }]
     SavedObjectReference:
@@ -1019,7 +1074,11 @@ components:
         signature: { type: string, description: Changes whenever the license changes. }
     Principal:
       type: object
-      description: The end user of a request scope, as plain data. Never a credential.
+      nullable: true
+      description: |
+        The end user of a request scope, as plain data. Never a credential. null in background
+        scopes and on routes without authentication. (Nullable on the component itself: in OpenAPI
+        3.0 `nullable` next to `allOf` or `$ref` does not admit null.)
       required: [username]
       properties:
         username: { type: string }
@@ -1030,17 +1089,37 @@ components:
       description: |
         Where to call back while serving this callback. The plugin keeps no host address between
         callbacks: several Kibanas may call the same plugin, and a Kibana may restart on a new port.
-      required: [url, protocol]
+      required: [url, protocol, instanceId]
       properties:
         url: { type: string, description: Base URL of the host API., example: 'http://127.0.0.1:43123' }
         protocol: { type: integer, example: 1 }
+        instanceId:
+          type: string
+          description: |
+            Server UUID of the Kibana that sent the callback (equals `host.info.instanceId` of its
+            init). Several Kibanas may share 1 plugin process: key per-Kibana state (dev mode, log
+            level, negotiated modules) by it, never by "the last init".
+          example: 5b2de169-2785-441b-ae8c-186a1936b17d
     ScopeEnvelope:
       type: object
       description: |
         The scope a callback runs in. A scope is opened by the host for exactly 1 callback and
         closes when the first of these happens: the callback returns, the end user request is
         aborted, `deadline` passes. Host calls made in a closed scope fail with `410 scope_closed`.
-        Request scopes carry the end user; background scopes (lifecycle, events) have no user.
+        3 kinds, by what the host can do for them:
+        - request (`kind: request`): 1 Kibana request. Carries the end user (`principal`); `as:
+          currentUser` works and uses that user's credentials, which stay in Kibana.
+        - background (`kind: background`, no `task.hasCredentials`): lifecycle, events, tasks without
+          credentials. No user at all: `currentUser` and identity calls are `403 not_available`.
+        - task with a delegated user (`kind: background`, `task.hasCredentials: true`): a run of a task
+          scheduled with `credentials: request`. Still no `principal`, but `as: taskUser` acts as the
+          user who scheduled it, through an API key Task Manager keeps. That key outlives the user's
+          session (and the user, until it is invalidated): this is how Task Manager works for
+          in-process plugins too, made explicit here by the `tasks.userCredentials` permission.
+        Envelope fields (`principal`, `space`, `task`) are hints for the plugin and never authorization
+        input: all authority comes from host calls, which Kibana checks against its own scope table.
+        A scope id is unique while open: a runtime refuses a callback whose scope id is already open
+        with `400 bad_request`.
       required: [id, token, kind, deadline, principal, locale, elasticsearch]
       properties:
         id: { type: string, description: Correlation id. Not a credential; safe to log., example: 4f1c2a9be07d3a51 }
@@ -1051,12 +1130,13 @@ components:
             `kbn-sdk-scope` header of every host call made for this callback. Never log it.
           pattern: '^[A-Za-z0-9_-]{43}$'
         kind: { type: string, enum: [request, background] }
-        deadline: { type: integer, description: Epoch milliseconds. Abort work at this time. }
-        principal:
-          description: The end user, or null (background scope, route without authentication).
-          nullable: true
-          type: object
-          allOf: [{ $ref: '#/components/schemas/Principal' }]
+        deadline:
+          type: integer
+          description: |
+            Epoch milliseconds. Abort work at this time. A runtime checks it before running the
+            handler and before every host call: past it, answer `504 timeout` and make no host
+            call. Absolute time: Kibana and the plugin need synchronized clocks (NTP).
+        principal: { $ref: '#/components/schemas/Principal' }
         space: { type: string, description: Space id. Request scopes only. }
         requestId: { type: string, description: 'Kibana request id, for log correlation. Request scopes only.' }
         locale: { type: string, description: Locale Kibana renders messages in., example: en }
@@ -1074,7 +1154,7 @@ components:
         type: { type: string }
         hasCredentials:
           type: boolean
-          description: 'Task Manager keeps an API key for the task, so `as: taskUser` works in this scope.'
+          description: 'Task Manager keeps an API key for the task, so `as: taskUser` works in this scope (a task with a delegated user, see `ScopeEnvelope`).'
     ElasticsearchAccess:
       oneOf:
         - type: object
@@ -1099,7 +1179,7 @@ components:
         as:
           type: string
           enum: [currentUser, internalUser, taskUser]
-          description: '`taskUser` since elasticsearch 1.1.'
+          description: '`taskUser` since elasticsearch 1.1. Refused (`403 forbidden`) when the manifest needs a lower minor.'
         method: { type: string, enum: [GET, POST, PUT, DELETE, HEAD, PATCH] }
         path: { type: string, pattern: '^/', example: /_ingest/pipeline/_simulate }
         querystring:
@@ -1113,6 +1193,32 @@ components:
           type: array
           description: Body of NDJSON endpoints (`_bulk`, `_msearch`), 1 JSON value per line. Not together with `body`.
           items: {}
+        projectRouting:
+          description: |
+            elasticsearch 1.2. Cross-project search routing for `currentUser` and `taskUser`, as core's
+            `asScoped(request, { projectRouting })`: `space` routes to the active space's project
+            routing expression, `expression` passes `value` verbatim (e.g. `_alias:*` for every linked
+            project). Effective on CPS-enabled serverless projects only. Not with `internalUser`
+            (always origin only).
+          oneOf:
+            - type: object
+              required: [mode]
+              additionalProperties: false
+              properties:
+                mode: { type: string, enum: [space] }
+            - type: object
+              required: [mode, value]
+              additionalProperties: false
+              properties:
+                mode: { type: string, enum: [expression] }
+                value: { type: string, minLength: 1, maxLength: 1024 }
+        secondaryAuth:
+          type: boolean
+          description: |
+            elasticsearch 1.2. Run as Kibana's internal user with the scope's user (`currentUser`) or
+            the task's API key (`taskUser`) as secondary authorization, as core's
+            `asSecondaryAuthUser` (e.g. `_metering/stats` on serverless). Needs
+            `elasticsearch.internalUser`. Not with `internalUser`.
     ElasticsearchResponse:
       type: object
       required: [statusCode, headers]
@@ -1126,6 +1232,7 @@ components:
           description: Parsed JSON body, or a string when the body is not JSON. Absent for HEAD.
     CurrentUser:
       type: object
+      nullable: true
       required:
         - username
         - roles

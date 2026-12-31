@@ -1,0 +1,53 @@
+{
+  "operationId": "logging_v1_write",
+  "document": "host",
+  "description": "Records written under the plugin logger; Kibana adds platform_sdk.scope_id (verified) and keeps the plugin-reported one as reported_scope_id.",
+  "request": {
+    "records": [
+      {
+        "@timestamp": "2026-12-30T10:00:00.000Z",
+        "level": "info",
+        "message": "sync started",
+        "logger": "sync",
+        "meta": {
+          "source": "github"
+        },
+        "scopeId": "scp_1c0d4e88"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "accepted": 1
+    }
+  },
+  "errors": [
+    {
+      "status": 410,
+      "body": {
+        "error": {
+          "code": "scope_closed",
+          "message": "scope closed",
+          "statusCode": 410
+        }
+      }
+    },
+    {
+      "status": 429,
+      "body": {
+        "error": {
+          "code": "rate_limited",
+          "message": "plugin nightshiftSources is over its host API quota",
+          "statusCode": 429,
+          "details": {
+            "retryAfterMs": 120
+          }
+        }
+      },
+      "headers": {
+        "retry-after": "1"
+      }
+    }
+  ]
+}

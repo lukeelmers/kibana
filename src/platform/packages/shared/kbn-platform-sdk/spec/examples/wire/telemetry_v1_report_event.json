@@ -1,0 +1,30 @@
+{
+  "operationId": "telemetry_v1_reportEvent",
+  "document": "host",
+  "description": "data is validated against the declared EBT schema; at most 64 KiB.",
+  "request": {
+    "eventType": "nightshift_sync_completed",
+    "data": {
+      "source": "github",
+      "documents": 42
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "errors": [
+    {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "bad_request",
+          "message": "telemetry: data does not match the schema of nightshift_sync_completed: /documents must be integer",
+          "statusCode": 400
+        }
+      }
+    }
+  ]
+}

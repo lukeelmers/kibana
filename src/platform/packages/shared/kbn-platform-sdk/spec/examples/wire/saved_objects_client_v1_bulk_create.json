@@ -1,0 +1,44 @@
+{
+  "operationId": "savedObjects_client_v1_bulkCreate",
+  "document": "host",
+  "description": "",
+  "request": {
+    "as": "internalUser",
+    "objects": [
+      {
+        "type": "nightshift-source",
+        "id": "jira",
+        "attributes": {
+          "name": "Jira",
+          "enabled": false
+        }
+      }
+    ],
+    "overwrite": false
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "saved_objects": [
+          {
+            "id": "jira",
+            "type": "nightshift-source",
+            "attributes": {
+              "name": "Jira",
+              "enabled": false
+            },
+            "references": [],
+            "version": "WzEsMV0=",
+            "namespaces": [
+              "default"
+            ],
+            "created_at": "2026-12-30T10:00:00.000Z",
+            "updated_at": "2026-12-30T10:00:00.000Z"
+          }
+        ]
+      }
+    }
+  },
+  "errors": []
+}
