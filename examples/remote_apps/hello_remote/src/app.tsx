@@ -21,15 +21,21 @@ const Layout = () => {
   const { pathname } = useLocation();
   const { t } = RemoteContext.use();
 
+  const onThemeView = pathname.startsWith('/theme');
   const tabs = [
-    { path: '/', label: t('statusTab') },
-    { path: '/theme', label: t('themeTab') },
-  ].map(({ path, label }) => ({
-    label,
-    isSelected: pathname === path,
-    onClick: () => history.push(path),
-    'data-test-subj': `helloRemoteTab-${path === '/' ? 'status' : 'theme'}`,
-  }));
+    {
+      label: t('statusTab'),
+      isSelected: !onThemeView,
+      onClick: () => history.push('/'),
+      'data-test-subj': 'helloRemoteTab-status',
+    },
+    {
+      label: t('themeTab'),
+      isSelected: onThemeView,
+      onClick: () => history.push('/theme'),
+      'data-test-subj': 'helloRemoteTab-theme',
+    },
+  ];
 
   return (
     <EuiPageTemplate restrictWidth={900} data-test-subj="helloRemoteApp">
