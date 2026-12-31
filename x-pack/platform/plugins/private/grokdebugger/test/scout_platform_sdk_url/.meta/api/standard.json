@@ -1,0 +1,73 @@
+{
+  "sha1": "",
+  "testChannels": [
+    "ci-on-commit"
+  ],
+  "tests": [
+    {
+      "id": "2f6d3b7f49e29be-c50e52f0f41d4d4",
+      "title": "POST api/grokdebugger/simulate (url placement) simulates a valid pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_url/api/tests/simulate_api.spec.ts",
+        "line": 33,
+        "column": 32
+      }
+    },
+    {
+      "id": "2f6d3b7f49e29be-9186fe63799b0dc",
+      "title": "POST api/grokdebugger/simulate (url placement) returns an error response for an invalid pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_url/api/tests/simulate_api.spec.ts",
+        "line": 47,
+        "column": 10
+      }
+    },
+    {
+      "id": "2f6d3b7f49e29be-701bacd1e6358b3",
+      "title": "POST api/grokdebugger/simulate (url placement) simulates with a valid custom pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_url/api/tests/simulate_api.spec.ts",
+        "line": 65,
+        "column": 21
+      }
+    },
+    {
+      "id": "2f6d3b7f49e29be-8258ebd332e5b14",
+      "title": "POST api/grokdebugger/simulate (url placement) rejects an invalid body with the same 400 as the in-process route",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_url/api/tests/simulate_api.spec.ts",
+        "line": 82,
+        "column": 20
+      }
+    },
+    {
+      "id": "2f6d3b7f49e29be-9bce22191495d30",
+      "title": "POST api/grokdebugger/simulate (url placement) returns the Elasticsearch error for an unknown grok pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_url/api/tests/simulate_api.spec.ts",
+        "line": 102,
+        "column": 25
+      }
+    }
+  ]
+}

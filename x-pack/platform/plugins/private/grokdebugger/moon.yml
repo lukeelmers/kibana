@@ -47,5 +47,6 @@ fileGroups:
     - server/**/*
     - test/scout/**/*
     - test/scout_platform_sdk_child_process/**/*
+    - test/scout_platform_sdk_url/**/*
     - '!target/**/*'
 tasks: {}
