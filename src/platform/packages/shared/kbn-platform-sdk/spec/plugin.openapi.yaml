@@ -223,6 +223,62 @@ paths:
                 properties:
                   response: { $ref: '#/components/schemas/SdkResponse' }
         default: { $ref: '#/components/responses/Error' }
+  /v1/tasks@1/run:
+    post:
+      operationId: tasks_v1_run
+      summary: Run 1 attempt of a task of a type declared in `contributes.tasks`, in a background scope.
+      description: |
+        Task Manager stays in Kibana: it claims the task, the host opens a background scope with
+        `scope.task` and calls this. The scope closes when the call returns, when Task Manager
+        cancels the run (timeout from the task type), or at `deadline`. Return the next `state`
+        (replaces the task's state; omitted keeps it) and optionally `runAt` for 1 off tasks.
+        A recurring task keeps its schedule. An error response fails the attempt; Task Manager retries
+        up to the declared `maxAttempts`. An unknown task type must be refused with `400 bad_request`.
+      x-kbn-scope: background
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TasksRunRequest' }
+      responses:
+        '200':
+          description: The attempt succeeded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: { type: object, additionalProperties: true }
+                  runAt: { type: string, format: date-time }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/contract@1/invoke:
+    post:
+      operationId: contract_v1_invoke
+      summary: Call a method declared in `contributes.contractMethods` for another Kibana plugin.
+      description: |
+        The compatibility layer for plugins that expose a setup/start contract to other plugins. The
+        plugin's Kibana shell keeps the TypeScript contract and forwards calls here. A method declared
+        with `scope: request` runs in a request scope for the consumer's Kibana request (that user's
+        permissions); `scope: background` runs in a background scope. `args` and `result` are JSON.
+        An error the method throws with an HTTP status (e.g. a Boom error) is returned as an error
+        envelope whose `details.status` carries the status, so the shell can rethrow it. Unknown
+        methods must be refused with `400 bad_request`.
+      x-kbn-scope: any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContractInvokeRequest' }
+      responses:
+        '200':
+          description: The method's result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { description: Any JSON value; absent for undefined. }
+        default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     pluginSecret:
@@ -374,6 +430,17 @@ components:
           description: License snapshot at dispatch. Present when the manifest needs licensing.
           allOf: [{ $ref: '#/components/schemas/LicenseSnapshot' }]
         elasticsearch: { $ref: '#/components/schemas/ElasticsearchAccess' }
+        task: { $ref: '#/components/schemas/TaskScope' }
+    TaskScope:
+      type: object
+      description: The task a background scope was opened for (tasks_v1_run only).
+      required: [id, type, hasCredentials]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        hasCredentials:
+          type: boolean
+          description: 'Task Manager keeps an API key for the task, so `as: taskUser` works in this scope.'
     ElasticsearchAccess:
       oneOf:
         - type: object
@@ -439,6 +506,24 @@ components:
     SdkEvent:
       oneOf:
         - { $ref: '#/components/schemas/LicensingChangedEvent' }
+        - { $ref: '#/components/schemas/FeatureFlagsChangedEvent' }
+    FeatureFlagValue:
+      oneOf: [{ type: boolean }, { type: string }, { type: number }]
+    FeatureFlagsChangedEvent:
+      type: object
+      description: |
+        Sent when a flag declared in `contributes.featureFlags` changes value. Owner module
+        featureFlags; requires needs.featureFlags. Best effort: read the value with
+        featureFlags_v1_getValue at start, and treat the event as a hint.
+      required: [type, data]
+      properties:
+        type: { type: string, enum: [featureFlags.changed] }
+        data:
+          type: object
+          required: [key, value]
+          properties:
+            key: { type: string }
+            value: { $ref: '#/components/schemas/FeatureFlagValue' }
     LicensingChangedEvent:
       type: object
       description: Sent when the license signature changes. Owner module licensing; requires needs.licensing.
@@ -450,6 +535,38 @@ components:
           required: [license]
           properties:
             license: { $ref: '#/components/schemas/LicenseSnapshot' }
+    TaskInstance:
+      type: object
+      required: [id, type, params, state, attempts]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        params: { type: object, additionalProperties: true }
+        state: { type: object, additionalProperties: true }
+        attempts: { type: integer }
+        runAt: { type: string, format: date-time }
+        scheduledAt: { type: string, format: date-time }
+        startedAt: { type: string, format: date-time, nullable: true }
+        retryAt: { type: string, format: date-time, nullable: true }
+        schedule:
+          type: object
+          properties:
+            interval: { type: string }
+    TasksRunRequest:
+      allOf:
+        - { $ref: '#/components/schemas/CallbackEnvelope' }
+        - type: object
+          required: [task]
+          properties:
+            task: { $ref: '#/components/schemas/TaskInstance' }
+    ContractInvokeRequest:
+      allOf:
+        - { $ref: '#/components/schemas/CallbackEnvelope' }
+        - type: object
+          required: [method, args]
+          properties:
+            method: { type: string }
+            args: { type: array, items: {} }
     HttpRoutesInvokeRequest:
       allOf:
         - { $ref: '#/components/schemas/CallbackEnvelope' }

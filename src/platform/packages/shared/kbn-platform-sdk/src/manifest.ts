@@ -9,7 +9,12 @@
 
 import manifestSchemaJson from '../spec/manifest.schema.json';
 import { ownerOf } from './catalog';
+import type { ContractEventDeclaration, ContractMethodDeclaration } from './modules/contract';
+import type { FeatureFlagDeclaration } from './modules/feature_flags';
 import type { JsonSchema, RouteDeclaration } from './modules/http_routes';
+import type { SavedObjectTypeDeclaration } from './modules/saved_objects';
+import type { TaskTypeDeclaration } from './modules/tasks';
+import type { TelemetryEventTypeDeclaration } from './modules/telemetry';
 import type { ModuleVersion } from './versions';
 
 /**
@@ -44,6 +49,18 @@ export interface PluginManifest {
 export interface PluginContributions {
   /** Owned by `http.routes`. */
   routes?: RouteDeclaration[];
+  /** Owned by `savedObjects.types`. Registered by the host at setup. */
+  savedObjectTypes?: SavedObjectTypeDeclaration[];
+  /** Owned by `tasks`. Registered with Task Manager by the host at setup. */
+  tasks?: TaskTypeDeclaration[];
+  /** Owned by `telemetry`. EBT event types, registered by the host at setup. */
+  telemetryEvents?: TelemetryEventTypeDeclaration[];
+  /** Owned by `featureFlags`. The flags the plugin reads. */
+  featureFlags?: FeatureFlagDeclaration[];
+  /** Owned by `contract`. Methods of the plugin's in-process contract served by callback. */
+  contractMethods?: ContractMethodDeclaration[];
+  /** Owned by `contract`. Events the plugin emits to its Kibana shell. */
+  contractEvents?: ContractEventDeclaration[];
 }
 
 /**
@@ -86,6 +103,60 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
     requireOwner('permissions', permission, `permissions: ${permission}`);
   }
 
+  const unique = (kind: string, values: string[]) => {
+    const seen = new Set<string>();
+    for (const value of values) {
+      if (seen.has(value)) problems.push(`duplicate ${kind} "${value}"`);
+      seen.add(value);
+    }
+  };
+  const contributes = manifest.contributes;
+  unique(
+    'saved object type',
+    (contributes.savedObjectTypes ?? []).map((type) => type.name)
+  );
+  unique(
+    'task type',
+    (contributes.tasks ?? []).map((task) => task.type)
+  );
+  unique(
+    'telemetry event type',
+    (contributes.telemetryEvents ?? []).map((e) => e.eventType)
+  );
+  unique(
+    'feature flag',
+    (contributes.featureFlags ?? []).map((flag) => flag.key)
+  );
+  unique(
+    'contract method',
+    (contributes.contractMethods ?? []).map((method) => method.name)
+  );
+  unique(
+    'contract event',
+    (contributes.contractEvents ?? []).map((event) => event.name)
+  );
+
+  for (const task of contributes.tasks ?? []) {
+    if (!task.type.startsWith(`${manifest.id}:`)) {
+      problems.push(`task type "${task.type}" must start with "${manifest.id}:"`);
+    }
+  }
+  for (const type of contributes.savedObjectTypes ?? []) {
+    const versions = Object.keys(type.modelVersions ?? {})
+      .map(Number)
+      .sort((a, b) => a - b);
+    if (versions.some((version, index) => version !== index + 1)) {
+      problems.push(
+        `model versions of saved object type "${type.name}" must be consecutive integers from 1`
+      );
+    }
+  }
+  for (const flag of contributes.featureFlags ?? []) {
+    if (typeof flag.fallback !== flag.type) {
+      problems.push(`fallback of feature flag "${flag.key}" must be a ${flag.type}`);
+    }
+  }
+
   const ids = new Set<string>();
   const endpoints = new Set<string>();
   for (const route of manifest.contributes.routes ?? []) {
@@ -108,7 +179,7 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
  */
 interface SchemaNode {
   $ref?: string;
-  type?: 'object' | 'array' | 'string' | 'integer' | 'boolean';
+  type?: 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean';
   properties?: Record<string, SchemaNode>;
   required?: string[];
   additionalProperties?: boolean | SchemaNode;
@@ -200,6 +271,10 @@ function checkSchema(schema: SchemaNode, value: unknown, at: string): string[] {
       return schema.minimum !== undefined && value < schema.minimum
         ? [`"${at}" must be >= ${schema.minimum}`]
         : [];
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value)
+        ? []
+        : [`"${at}" must be a number`];
     case 'boolean':
       return typeof value === 'boolean' ? [] : [`"${at}" must be a boolean`];
     default:

@@ -46,9 +46,9 @@ const route = (id: string, path = `/api/example/${id}`) => ({
 });
 
 describe('catalog', () => {
-  it('has 20 modules with unique names, 6 implemented, 2 implicit', () => {
+  it('has 21 modules with unique names, 12 implemented, 2 implicit', () => {
     const names = MODULE_CATALOG.map((e) => e.name);
-    expect(new Set(names).size).toBe(20);
+    expect(new Set(names).size).toBe(21);
     expect(MODULE_CATALOG.filter((e) => e.status === 'implemented').map((e) => e.name)).toEqual([
       'logging',
       'config',
@@ -56,6 +56,12 @@ describe('catalog', () => {
       'elasticsearch',
       'licensing',
       'identity',
+      'savedObjects.types',
+      'savedObjects.client',
+      'tasks',
+      'telemetry',
+      'featureFlags',
+      'contract',
     ]);
     expect(MODULE_CATALOG.filter((e) => e.implicit).map((e) => e.name)).toEqual([
       'logging',
@@ -78,8 +84,10 @@ describe('catalog', () => {
   });
 
   it('owns permissions and event types', () => {
-    expect(SDK_PERMISSIONS).toEqual(['elasticsearch.internalUser']);
-    expect(SDK_EVENT_TYPES).toEqual(['licensing.changed']);
+    expect(SDK_PERMISSIONS).toEqual(['elasticsearch.internalUser', 'savedObjects.internalUser']);
+    expect(SDK_EVENT_TYPES).toEqual(['licensing.changed', 'featureFlags.changed']);
+    expect(ownerOf('permissions', 'savedObjects.internalUser')).toBe('savedObjects.client');
+    expect(ownerOf('eventTypes', 'featureFlags.changed')).toBe('featureFlags');
     expect(ownerOf('permissions', 'elasticsearch.internalUser')).toBe('elasticsearch');
     expect(ownerOf('eventTypes', 'licensing.changed')).toBe('licensing');
   });
@@ -184,8 +192,8 @@ describe('validateManifest', () => {
       })
     ).toEqual([
       '"manifest.needs.elasticsearch" must be a string',
-      '"manifest.permissions[0]" must be one of "elasticsearch.internalUser"',
-      '"manifest.events[0]" must be one of "licensing.changed"',
+      '"manifest.permissions[0]" must be one of "elasticsearch.internalUser", "savedObjects.internalUser"',
+      '"manifest.events[0]" must be one of "licensing.changed", "featureFlags.changed"',
     ]);
   });
 

@@ -8,7 +8,7 @@
  */
 
 /**
- * elasticsearch@1
+ * elasticsearch@1 (1.1)
  *
  * The wire contract is 1 generic operation, `elasticsearch_v1_request`: the plugin describes an
  * Elasticsearch HTTP request and the host executes it with the scoped (current user) or internal
@@ -18,6 +18,9 @@
  * - `as: internalUser` needs the `elasticsearch.internalUser` permission in the manifest (and, for a
  *   plugin without a Kibana plugin shell, in the operator's allowlist). It runs as the Kibana system
  *   user, which is PoC-grade: the target design is a restricted credential owned by the plugin.
+ * - `as: taskUser` (1.1) needs a background scope opened for a task run whose instance has
+ *   credentials (`scope.task.hasCredentials`). It runs with the API key Task Manager keeps for the
+ *   task. Elsewhere it fails with `not_available`.
  *
  * `direct` mode is specified and not implemented: Kibana would grant the plugin a short-lived
  * Elasticsearch credential for the scope and the plugin would call Elasticsearch itself.
@@ -27,8 +30,11 @@
  * existing call sites such as `client.ingest.simulate(...)` stay unchanged.
  */
 
-/** Who the request runs as. `currentUser` requires a request scope. */
-export type ElasticsearchPrincipal = 'currentUser' | 'internalUser';
+/**
+ * Who the request runs as. `currentUser` requires a request scope, `taskUser` (1.1) a task scope
+ * with credentials.
+ */
+export type ElasticsearchPrincipal = 'currentUser' | 'internalUser' | 'taskUser';
 
 /** Tells the plugin how to reach Elasticsearch in a scope. */
 export type ElasticsearchAccess =
