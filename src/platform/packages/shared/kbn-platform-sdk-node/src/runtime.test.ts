@@ -295,6 +295,28 @@ describe('PluginRuntime', () => {
         code: 'unavailable',
       });
     });
+
+    it('answers unavailable to a Kibana instance that did not init this process', async () => {
+      const other = { ...invoke('echo', { name: 'x' }) };
+      other.host = { ...other.host, instanceId: 'another-kibana' };
+      await expect(runtime.handle('http_routes_v1_invoke', other)).rejects.toMatchObject({
+        code: 'unavailable',
+        message: expect.stringContaining('not initialized for this Kibana instance'),
+      });
+      // Once that Kibana inits, it is served; an envelope without an instance id (an older host)
+      // is served after any init.
+      await runtime.handle('plugin_init', {
+        ...initRequest,
+        host: {
+          ...initRequest.host,
+          info: { ...initRequest.host.info, instanceId: 'another-kibana' },
+        },
+      });
+      await expect(runtime.handle('http_routes_v1_invoke', other)).resolves.toBeDefined();
+      const legacy = invoke('echo', { name: 'x' });
+      delete (legacy.host as { instanceId?: string }).instanceId;
+      await expect(runtime.handle('http_routes_v1_invoke', legacy)).resolves.toBeDefined();
+    });
   });
 
   it('serves a route with config, principal, space and locale from the envelope', async () => {

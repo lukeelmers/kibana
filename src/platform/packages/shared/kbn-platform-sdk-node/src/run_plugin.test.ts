@@ -200,7 +200,13 @@ describe('runPlugin (HTTP callback server)', () => {
   });
 
   it('prints the manifest and exits with --print-manifest, before asking for a secret', async () => {
-    const write = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const write = jest.spyOn(process.stdout, 'write').mockImplementation(((
+      _text: string,
+      done?: () => void
+    ) => {
+      setImmediate(() => done?.());
+      return true;
+    }) as never);
     const exit = jest.spyOn(process, 'exit').mockImplementation(((code: number) => {
       throw new Error(`exit ${code}`);
     }) as never);

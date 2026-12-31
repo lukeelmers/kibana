@@ -109,7 +109,11 @@ export async function runPlugin(
   if (standalone && argv.includes(PRINT_MANIFEST_FLAG)) {
     // Release builds write the artifact's manifest file with this (the file Kibana reads at start
     // through `manifestPath`): `node <entry> --print-manifest > manifest.json`.
-    process.stdout.write(`${JSON.stringify(definition.manifest, null, 2)}\n`);
+    // Exit only once the text is flushed: writes to a pipe are asynchronous, so exiting right away
+    // would cut a manifest larger than the pipe buffer.
+    await new Promise<void>((resolve) =>
+      process.stdout.write(`${JSON.stringify(definition.manifest, null, 2)}\n`, () => resolve())
+    );
     process.exit(0);
   }
   const secret = env[SDK_ENV.secret];

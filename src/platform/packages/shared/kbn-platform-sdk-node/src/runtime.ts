@@ -331,9 +331,23 @@ export class PluginRuntime {
     this.logger.debug('plugin set up', { routes: declared.length });
   }
 
-  private requireImplementation() {
+  /**
+   * The implementation, for a callback whose envelope names Kibana instance `host.instanceId`.
+   * `503 unavailable` until that Kibana called init on this process, even when another Kibana
+   * did: a Kibana whose callback reaches a process it never initialized (a swapped or restarted
+   * service) then checks the process again before using it. An envelope without an instance id
+   * (an older host) is served once any init ran.
+   */
+  private requireImplementation(request: { host?: { instanceId?: unknown } } | undefined) {
     if (!this.implementation) {
       throw new PlatformSdkError('unavailable', 'plugin is not initialized');
+    }
+    const instanceId = request?.host?.instanceId;
+    if (typeof instanceId === 'string' && !this.hosts.has(instanceId)) {
+      throw new PlatformSdkError(
+        'unavailable',
+        'plugin is not initialized for this Kibana instance (init was not called from it)'
+      );
     }
     return this.implementation;
   }
@@ -343,7 +357,7 @@ export class PluginRuntime {
     request: PluginLifecycleRequest,
     signal?: AbortSignal
   ): Promise<PluginLifecycleResponse> {
-    this.requireImplementation();
+    this.requireImplementation(request);
     await this.withScope(request, 'background', signal, async (scope) => {
       await this.options.definition[phase]?.(scope);
     });
@@ -354,7 +368,7 @@ export class PluginRuntime {
     request: PluginEventsRequest,
     signal?: AbortSignal
   ): Promise<PluginEventsResponse> {
-    const implementation = this.requireImplementation();
+    const implementation = this.requireImplementation(request);
     const subscribed = this.manifestData.events ?? [];
     if (!Array.isArray(request?.events)) {
       throw new PlatformSdkError('bad_request', '"events" must be an array');
@@ -374,7 +388,7 @@ export class PluginRuntime {
     request: HttpRoutesInvokeRequest,
     signal?: AbortSignal
   ): Promise<HttpRoutesInvokeResponse> {
-    const implementation = this.requireImplementation();
+    const implementation = this.requireImplementation(request);
     const route = Object.hasOwn(implementation.routes ?? {}, request?.routeId)
       ? implementation.routes![request.routeId]
       : undefined;
@@ -405,7 +419,7 @@ export class PluginRuntime {
   }
 
   private async runTask(request: TasksRunRequest, signal?: AbortSignal): Promise<TasksRunResponse> {
-    const implementation = this.requireImplementation();
+    const implementation = this.requireImplementation(request);
     const type = request?.task?.type;
     const runner = Object.hasOwn(implementation.tasks ?? {}, type)
       ? implementation.tasks![type]
@@ -432,7 +446,7 @@ export class PluginRuntime {
     request: ContractInvokeRequest,
     signal?: AbortSignal
   ): Promise<ContractInvokeResponse> {
-    const implementation = this.requireImplementation();
+    const implementation = this.requireImplementation(request);
     const name = request?.method;
     const declaration = (this.manifestData.contributes.contractMethods ?? []).find(
       (method) => method.name === name
