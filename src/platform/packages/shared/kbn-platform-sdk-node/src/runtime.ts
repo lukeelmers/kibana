@@ -60,6 +60,9 @@ const VALIDATION_NAMESPACES = {
 /** How many closed scope ids to remember, to answer `scope_closed` instead of "unknown scope". */
 const CLOSED_SCOPE_MEMORY = 1000;
 
+/** The longest delay setTimeout accepts. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** With `logToHost`, a scope's queued records are sent early once this many are waiting. */
 const LOG_BATCH_SIZE = 50;
 
@@ -399,7 +402,8 @@ export class PluginRuntime {
       typeof host?.url !== 'string' ||
       typeof data?.id !== 'string' ||
       typeof data.token !== 'string' ||
-      data.kind !== kind
+      data.kind !== kind ||
+      !Number.isFinite(data.deadline)
     ) {
       throw new PlatformSdkError('bad_request', `the callback needs a ${kind} scope envelope`);
     }
@@ -416,7 +420,8 @@ export class PluginRuntime {
         pastDeadline = true;
         controller.abort();
       },
-      Math.max(0, data.deadline - Date.now())
+      // setTimeout overflows above 2^31-1 ms (Node warns and fires after 1 ms).
+      Math.min(MAX_TIMER_MS, Math.max(0, data.deadline - Date.now()))
     );
     const state: ScopeState = { hostUrl: host.url, token: data.token, controller, logs: [] };
     this.scopes.set(data.id, state);

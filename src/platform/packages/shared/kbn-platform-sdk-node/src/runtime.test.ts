@@ -424,6 +424,28 @@ describe('PluginRuntime', () => {
     ).rejects.toMatchObject({ code: 'timeout' });
   });
 
+  it('caps the deadline timer for a deadline far in the future', async () => {
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+    try {
+      const body = invoke('echo', { name: 'x' }, 100 * 365 * 24 * 3600 * 1000);
+      expect(await runtime.handle('http_routes_v1_invoke', body)).toMatchObject({
+        response: { statusCode: 200 },
+      });
+      const delays = setTimeoutSpy.mock.calls.map(([, ms]) => ms ?? 0);
+      expect(Math.max(...delays)).toBeLessThanOrEqual(2 ** 31 - 1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('refuses a scope envelope without a numeric deadline', async () => {
+    const body = invoke('echo', { name: 'x' });
+    (body.scope as { deadline: unknown }).deadline = 'later';
+    await expect(runtime.handle('http_routes_v1_invoke', body)).rejects.toMatchObject({
+      code: 'bad_request',
+    });
+  });
+
   it('refuses host calls for modules not in needs, without calling the host', async () => {
     await expect(runtime.handle('http_routes_v1_invoke', invoke('license'))).rejects.toMatchObject({
       code: 'forbidden',
