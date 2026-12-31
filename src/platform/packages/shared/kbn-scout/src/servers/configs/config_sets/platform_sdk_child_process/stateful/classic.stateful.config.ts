@@ -22,6 +22,7 @@ export const servers: ScoutServerConfig = {
     serverArgs: [
       ...defaultConfig.kbnTestServer.serverArgs,
       '--platformSdkHost.placement.grokdebugger=child_process',
+      '--platformSdkHost.placement.nightshiftSources=child_process',
     ],
   },
 };
