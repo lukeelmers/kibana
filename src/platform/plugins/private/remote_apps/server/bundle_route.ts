@@ -7,20 +7,19 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { readFile } from 'fs/promises';
-import { extname, resolve, sep } from 'path';
-import mime from 'mime-types';
 import { schema } from '@kbn/config-schema';
 import type { IRouter } from '@kbn/core/server';
 import { BUNDLE_ROUTE_PREFIX } from '../common';
-import type { LoadedRemoteApp } from './read_remote_apps';
+import type { LoadedRemoteApp } from './load_remote_apps';
 
-const IMMUTABLE = 'public, max-age=31536000, immutable';
+// Every URL contains the build id (a hash of the files), so a file at a URL never changes.
+// `private`: the route is authenticated, so shared caches must not keep it.
+const IMMUTABLE = 'private, max-age=31536000, immutable';
 
 /**
- * Serves the files of each remote's bundle directory from the Kibana origin, so
- * remote bundles load without CSP changes. The remote's version is part of the
- * URL, so files can be cached forever in production.
+ * Serves the files each remote's manifest lists, from memory, on the Kibana origin (so no CSP
+ * change is needed for same-origin bundles). Anything else is a 404: other files in the
+ * directory, dotfiles, paths with separators, a wrong version or build id.
  */
 export function registerBundleRoute(
   router: IRouter,
@@ -31,7 +30,7 @@ export function registerBundleRoute(
 
   router.get(
     {
-      path: `${BUNDLE_ROUTE_PREFIX}/{appId}/{version}/{file*}`,
+      path: `${BUNDLE_ROUTE_PREFIX}/{appId}/{version}/{buildId}/{file}`,
       security: {
         authz: {
           enabled: false,
@@ -41,36 +40,26 @@ export function registerBundleRoute(
       options: { access: 'public', httpResource: true, excludeFromOAS: true },
       validate: {
         params: schema.object({
-          appId: schema.string(),
-          version: schema.string(),
-          file: schema.string(),
+          appId: schema.string({ maxLength: 256 }),
+          version: schema.string({ maxLength: 256 }),
+          buildId: schema.string({ maxLength: 64 }),
+          file: schema.string({ maxLength: 256 }),
         }),
       },
     },
     async (context, request, response) => {
-      const { appId, version, file } = request.params;
+      const { appId, version, buildId, file } = request.params;
       const app = appsById.get(appId);
-      if (!app || app.manifest.version !== version) {
+      const served = app?.files.get(file);
+      if (!app || !served || app.manifest.version !== version || app.buildId !== buildId) {
         return response.notFound();
       }
-
-      const path = resolve(app.dir, file);
-      if (!path.startsWith(app.dir + sep)) {
-        return response.notFound();
-      }
-
-      let body: Buffer;
-      try {
-        body = await readFile(path);
-      } catch (error) {
-        return response.notFound();
-      }
-
       return response.ok({
-        body,
+        body: served.body,
         headers: {
-          'content-type': mime.contentType(extname(path)) || 'application/octet-stream',
+          'content-type': served.contentType,
           'cache-control': immutableCaching ? IMMUTABLE : 'no-cache',
+          'x-content-type-options': 'nosniff',
         },
       });
     }

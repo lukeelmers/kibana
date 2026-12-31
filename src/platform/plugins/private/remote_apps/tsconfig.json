@@ -16,6 +16,5 @@
     "@kbn/i18n",
     "@kbn/core",
     "@kbn/config-schema",
-    "@kbn/repo-info",
   ]
 }

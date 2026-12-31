@@ -11,11 +11,10 @@ import type { PluginConfigDescriptor, PluginInitializerContext } from '@kbn/core
 import type { RemoteAppsConfig } from './config';
 import { configSchema } from './config';
 
+// Nothing is exposed to the browser through config: the browser gets what it needs, including
+// allowIncompatible, from the registry the server builds (see REGISTRY_UI_SETTING).
 export const config: PluginConfigDescriptor<RemoteAppsConfig> = {
   schema: configSchema,
-  exposeToBrowser: {
-    allowIncompatible: true,
-  },
 };
 
 export const plugin = async (initializerContext: PluginInitializerContext<RemoteAppsConfig>) => {
