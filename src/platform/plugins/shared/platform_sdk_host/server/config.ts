@@ -35,6 +35,27 @@ const secret = schema.string({ minLength: 32 });
 
 const urlPlacement = schema.object({ url: pluginUrl, secret });
 
+/**
+ * A managed child process that is any executable (e.g. a Go binary). Kibana spawns `command` with
+ * `args`, the same environment allowlist and SDK variables as a Node child, and the same readiness
+ * line, health checks, restarts and stop sequence.
+ */
+const commandPlacement = schema.object({
+  command: schema.string({ minLength: 1 }),
+  args: schema.arrayOf(schema.string(), { defaultValue: [] }),
+  cwd: schema.maybe(schema.string()),
+});
+
+const allowPermissions = schema.arrayOf(
+  schema.string({
+    validate: (value) =>
+      SDK_PERMISSIONS.includes(value)
+        ? undefined
+        : `unknown permission; known: ${SDK_PERMISSIONS.join(', ')}`,
+  }),
+  { defaultValue: [] }
+);
+
 export const configSchema = schema.object({
   /**
    * Where each SDK plugin runs, by plugin id. Defaults to `in_process`.
@@ -44,31 +65,46 @@ export const configSchema = schema.object({
    */
   placement: schema.recordOf(
     schema.string(),
-    schema.oneOf([schema.literal('in_process'), schema.literal('child_process'), urlPlacement]),
+    schema.oneOf([
+      schema.literal('in_process'),
+      schema.literal('child_process'),
+      urlPlacement,
+      commandPlacement,
+    ]),
     { defaultValue: {} }
   ),
-  /** Plugins with no Kibana plugin shell: Kibana reads the manifest from disk and connects to `url`. */
+  /**
+   * Plugins with no Kibana plugin shell: Kibana reads the manifest from disk and either connects to
+   * `url` (with `secret`) or spawns `command` and supervises it (Kibana generates the secret).
+   */
   remotes: schema.arrayOf(
-    schema.object({
-      manifestPath: schema.string(),
-      url: pluginUrl,
-      secret,
-      /** Delivered to the plugin at init. PoC: only checked to be an object. */
-      config: schema.recordOf(schema.string(), schema.any(), { defaultValue: {} }),
-      /**
-       * Permissions the operator grants. A remote gets a manifest permission only when it is also
-       * listed here. Plugins with a Kibana plugin shell are trusted with their manifest.
-       */
-      allowPermissions: schema.arrayOf(
-        schema.string({
-          validate: (value) =>
-            SDK_PERMISSIONS.includes(value)
-              ? undefined
-              : `unknown permission; known: ${SDK_PERMISSIONS.join(', ')}`,
-        }),
-        { defaultValue: [] }
-      ),
-    }),
+    schema.object(
+      {
+        manifestPath: schema.string(),
+        url: schema.maybe(pluginUrl),
+        secret: schema.maybe(secret),
+        command: schema.maybe(schema.string({ minLength: 1 })),
+        args: schema.arrayOf(schema.string(), { defaultValue: [] }),
+        cwd: schema.maybe(schema.string()),
+        /** Delivered to the plugin at init. PoC: only checked to be an object. */
+        config: schema.recordOf(schema.string(), schema.any(), { defaultValue: {} }),
+        /**
+         * Permissions the operator grants. A remote gets a manifest permission only when it is also
+         * listed here. Plugins with a Kibana plugin shell are trusted with their manifest.
+         */
+        allowPermissions,
+      },
+      {
+        validate: (remote) => {
+          if (remote.command !== undefined && remote.url !== undefined) {
+            return 'give either url (with secret) or command, not both';
+          }
+          if (remote.command === undefined && (remote.url === undefined || !remote.secret)) {
+            return 'give url and secret, or command';
+          }
+        },
+      }
+    ),
     { defaultValue: [] }
   ),
   /** The plugin to host API listener. Not Kibana's public HTTP server. */
@@ -87,7 +123,21 @@ export const configSchema = schema.object({
      * `options.body.maxBytes` raises the limit for calls made in its scopes.
      */
     maxBodyBytes: schema.byteSize({ defaultValue: '1mb' }),
+    /**
+     * Per-plugin quotas, so 1 plugin cannot starve the others or Kibana: host calls in flight at
+     * once, and a token bucket of calls per second. Over either: `429 rate_limited`.
+     */
+    perPlugin: schema.object({
+      maxInFlight: schema.number({ defaultValue: 100, min: 1 }),
+      ratePerSecond: schema.number({ defaultValue: 1000, min: 1 }),
+      burst: schema.number({ defaultValue: 2000, min: 1 }),
+    }),
   }),
+  /**
+   * Largest response body Kibana reads from a plugin callback (route responses, contract results).
+   * Task `state` is limited separately to 1 MiB.
+   */
+  maxPluginResponseBytes: schema.byteSize({ defaultValue: '16mb' }),
   childProcess: schema.object({
     /** How long a spawned process may take to print its readiness line and finish init and start. */
     startupTimeout: schema.duration({ defaultValue: '60s' }),
@@ -98,8 +148,19 @@ export const configSchema = schema.object({
     /** V8 heap limit of each plugin process, in megabytes (`--max-old-space-size`). */
     maxOldSpaceSize: schema.maybe(schema.number({ min: 64 })),
   }),
-  /** How long a request waits for a starting or restarting plugin before answering 503. */
+  /**
+   * How long a request waits for a plugin that has not been ready yet (Kibana start) before
+   * answering 503. Once a plugin was ready and is lost, callbacks fail at once with `unavailable`
+   * while Kibana reconnects in the background.
+   */
   requestReadyTimeout: schema.duration({ defaultValue: '30s' }),
+  /** Interval of reconnect attempts to a url plugin that was ready and was lost. */
+  reconnectInterval: schema.duration({ defaultValue: '1s' }),
+  /**
+   * When a task run finds its plugin unavailable before the callback was delivered, the run is
+   * rescheduled this much later without using an attempt (or at the next scheduled run, if sooner).
+   */
+  taskUnavailableRetryDelay: schema.duration({ defaultValue: '1m' }),
   /**
    * Deadline of a callback when its route declares no `options.timeout.idleSocket`. Matches
    * Kibana's default socket timeout. Lifecycle and event callbacks use it too.

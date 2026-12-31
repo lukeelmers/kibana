@@ -19,7 +19,7 @@ import {
 } from '@kbn/platform-sdk';
 import { PROCESS_BOOTSTRAP_PATH } from '@kbn/platform-sdk-node';
 import { sanitizeLogText } from '../registered_plugin';
-import { PluginHttpClient } from './plugin_http_client';
+import { LOCAL_SOCKET_ERRORS, PluginHttpClient } from './plugin_http_client';
 import {
   Readiness,
   runBackgroundCallback,
@@ -66,8 +66,15 @@ const INHERITED_NODE_FLAGS = [
 ];
 
 export interface ChildProcessOptions {
-  /** Absolute path of the plugin's process entry. */
-  entry: string;
+  /** Absolute path of the plugin's Node process entry. Ignored when `executable` is given. */
+  entry?: string;
+  /**
+   * Any executable (e.g. a Go binary) instead of a Node entry. It gets the same environment,
+   * readiness line, health checks, restarts and stop sequence; Node flags do not apply.
+   */
+  executable?: { command: string; args: string[]; cwd?: string };
+  /** Largest response body read from the plugin. */
+  maxResponseBytes?: number;
   /** `true` when Kibana runs from a distributable: the bootstrap skips the TypeScript hook. */
   dist: boolean;
   startupTimeoutMs: number;
@@ -99,6 +106,8 @@ export function buildChildEnv(secret: string, source: NodeJS.ProcessEnv = proces
     [SDK_ENV.listenHost]: '127.0.0.1',
     [SDK_ENV.listenPort]: '0',
     [SDK_ENV.parentWatch]: 'stdin',
+    // Kibana reads the child's stdout and relogs `type: "log"` lines.
+    [SDK_ENV.logTransport]: 'stdout',
   };
 }
 
@@ -117,8 +126,8 @@ export function buildChildExecArgv(
 }
 
 /**
- * `child_process` placement. Kibana spawns `node <flags> <bootstrap> [--dist] <entry>` with an
- * allowlisted environment, waits for the readiness line, checks health and the manifest, sends init
+ * `child_process` placement. Kibana spawns `node <flags> <bootstrap> [--dist] <entry>` (or a
+ * configured `command` with `args`, any executable) with an allowlisted environment, waits for the readiness line, checks health and the manifest, sends init
  * and start, and supervises the process:
  * - restarts it with exponential backoff when it exits or stops answering health checks,
  * - re-logs its stdout JSON lines through Kibana's logger and captures stderr,
@@ -163,20 +172,27 @@ export class ChildProcessBackend implements PluginBackend {
   }
 
   private spawnChild() {
-    this.readiness.set('starting');
+    if (this.readiness.current !== 'starting') this.readiness.set('starting');
     this.client = undefined;
     const { logger } = this.context;
 
-    const child = spawn(
-      this.options.execPath ?? process.execPath,
-      [
-        ...buildChildExecArgv(this.options.maxOldSpaceSize),
-        this.options.bootstrapPath ?? PROCESS_BOOTSTRAP_PATH,
-        ...(this.options.dist ? ['--dist'] : []),
-        this.options.entry,
-      ],
-      { env: buildChildEnv(this.context.secret), stdio: ['pipe', 'pipe', 'pipe'] }
-    );
+    const { executable } = this.options;
+    const child = executable
+      ? spawn(executable.command, executable.args, {
+          env: buildChildEnv(this.context.secret),
+          stdio: ['pipe', 'pipe', 'pipe'],
+          ...(executable.cwd ? { cwd: executable.cwd } : {}),
+        })
+      : spawn(
+          this.options.execPath ?? process.execPath,
+          [
+            ...buildChildExecArgv(this.options.maxOldSpaceSize),
+            this.options.bootstrapPath ?? PROCESS_BOOTSTRAP_PATH,
+            ...(this.options.dist ? ['--dist'] : []),
+            this.options.entry!,
+          ],
+          { env: buildChildEnv(this.context.secret), stdio: ['pipe', 'pipe', 'pipe'] }
+        );
     this.child = child;
     this.startedAt = Date.now();
     logger.info(`started plugin process (pid ${child.pid})`);
@@ -209,7 +225,9 @@ export class ChildProcessBackend implements PluginBackend {
         );
         return;
       }
-      const client = new PluginHttpClient(`http://127.0.0.1:${ready.port}`, this.context.secret);
+      const client = new PluginHttpClient(`http://127.0.0.1:${ready.port}`, this.context.secret, {
+        maxResponseBytes: this.options.maxResponseBytes,
+      });
       waitForHealth(client, () => settled)
         .then(() => connectAndInit(client, this.context))
         .then(
@@ -217,6 +235,7 @@ export class ChildProcessBackend implements PluginBackend {
             if (settled) return;
             settled = true;
             clearTimeout(startupTimer);
+            this.client?.destroy();
             this.client = client;
             this.readiness.set('ready');
             this.scheduleHealthCheck(child, client);
@@ -250,6 +269,7 @@ export class ChildProcessBackend implements PluginBackend {
       settled = true;
       if (this.child === child) {
         this.child = undefined;
+        this.client?.destroy();
         this.client = undefined;
       }
       if (this.stopping) {
@@ -272,7 +292,7 @@ export class ChildProcessBackend implements PluginBackend {
       logger.warn(
         `plugin process exited (pid ${child.pid}, code ${code}, signal ${signal}); restarting in ${delay} ms`
       );
-      this.readiness.set('starting');
+      this.readiness.set('starting', `restarting after exit (code ${code}, signal ${signal})`);
       this.restartTimer = setTimeout(() => this.spawnChild(), delay);
     });
     child.on('error', (error) => {
@@ -296,6 +316,13 @@ export class ChildProcessBackend implements PluginBackend {
         await client.call('plugin_getHealth', undefined, { timeoutMs: PROBE_TIMEOUT_MS });
         this.scheduleHealthCheck(child, client, 0);
       } catch (error) {
+        if (LOCAL_SOCKET_ERRORS.includes(error.details?.cause)) {
+          // Kibana's own machine is out of sockets or descriptors (e.g. under a flood): that says
+          // nothing about the plugin, so it does not count against it.
+          this.context.logger.warn(`health check could not connect (${error.message})`);
+          this.scheduleHealthCheck(child, client, failures);
+          return;
+        }
         if (failures + 1 >= MAX_HEALTH_FAILURES) {
           this.context.logger.error(
             `plugin process failed ${MAX_HEALTH_FAILURES} health checks (${error.message}); killing it`
@@ -319,7 +346,9 @@ export class ChildProcessBackend implements PluginBackend {
     options: CallOptions
   ): Promise<PluginOperationTypes[K]['response']> {
     if (!this.client) {
-      throw new PlatformSdkError('unavailable', 'plugin process is not ready');
+      throw new PlatformSdkError('unavailable', 'plugin process is not ready', {
+        details: { delivered: false },
+      });
     }
     return this.client.call(operationId, body, options);
   }
@@ -338,6 +367,7 @@ export class ChildProcessBackend implements PluginBackend {
         STOP_CALLBACK_TIMEOUT_MS
       ).catch((error) => this.context.logger.warn(`plugin stop callback failed: ${error.message}`));
     }
+    client?.destroy();
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise<void>((resolve) => {

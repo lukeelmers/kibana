@@ -56,11 +56,19 @@ export async function connectAndInit(client: PluginHttpClient, context: BackendC
   await initializeAndStart((op, body, options) => client.call(op, body, options), context);
 }
 
+export interface UrlBackendOptions {
+  /** Interval of reconnect attempts once the service was ready and was lost. */
+  reconnectIntervalMs?: number;
+  maxResponseBytes?: number;
+}
+
 /**
  * `url` placement: a service started independently (any language). Kibana does not manage its
- * lifecycle. It connects at start, retries with backoff until the service answers, and reconnects
- * (repeating init and start) when a call finds the service unavailable. The service learns the host
- * address from each callback, so it keeps working when Kibana restarts on a new port.
+ * lifecycle. It connects at start, retrying with backoff (1 s to 30 s) until the service answers.
+ * When a call finds a service that was ready unavailable, the backend reconnects (repeating init and
+ * start) every `reconnectIntervalMs`, and meanwhile every callback fails at once with
+ * `503 unavailable` (fail fast, see `Readiness`). The service learns the host address from each
+ * callback, so it keeps working when Kibana restarts on a new port.
  */
 export class UrlBackend implements PluginBackend {
   public readonly placement = 'url' as const;
@@ -71,11 +79,17 @@ export class UrlBackend implements PluginBackend {
   private stopped = false;
   private connecting = false;
 
+  private readonly reconnectIntervalMs: number;
+
   constructor(
     private readonly context: BackendContext,
-    url: string
+    url: string,
+    options: UrlBackendOptions = {}
   ) {
-    this.client = new PluginHttpClient(url, context.secret);
+    this.client = new PluginHttpClient(url, context.secret, {
+      maxResponseBytes: options.maxResponseBytes,
+    });
+    this.reconnectIntervalMs = options.reconnectIntervalMs ?? MIN_RETRY_MS;
   }
 
   public get isReady() {
@@ -93,11 +107,12 @@ export class UrlBackend implements PluginBackend {
     this.readiness.set('failed', reason);
   }
 
-  private connect() {
+  private connect(reason = '') {
     if (this.stopped || this.connecting) return;
     this.connecting = true;
+    clearTimeout(this.retryTimer);
     if (this.readiness.current !== 'starting') {
-      this.readiness.set('starting');
+      this.readiness.set('starting', reason);
     }
     connectAndInit(this.client, this.context).then(
       () => {
@@ -114,11 +129,16 @@ export class UrlBackend implements PluginBackend {
           this.readiness.set('failed', error.message);
           return;
         }
+        // Before the first start: backoff. After a loss: a fixed short interval, since callbacks
+        // fail while the service is away and it usually comes back quickly (a restart).
+        const delay = this.readiness.hasBeenReady ? this.reconnectIntervalMs : this.retryDelay;
         this.context.logger.warn(
-          `remote plugin not reachable (${error.message}); retrying in ${this.retryDelay} ms`
+          `remote plugin not reachable (${error.message}); retrying in ${delay} ms`
         );
-        this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
-        this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_MS);
+        this.retryTimer = setTimeout(() => this.connect(), delay);
+        if (!this.readiness.hasBeenReady) {
+          this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_MS);
+        }
       }
     );
   }
@@ -136,8 +156,9 @@ export class UrlBackend implements PluginBackend {
       return await this.client.call(operationId, body, options);
     } catch (error) {
       if (error instanceof PlatformSdkError && error.code === 'unavailable') {
-        // The service went away or restarted and lost its init state.
-        this.connect();
+        // The service went away or restarted and lost its init state: later callbacks fail fast
+        // until a reconnect succeeds.
+        this.connect(error.message);
       }
       throw error;
     }
@@ -156,5 +177,6 @@ export class UrlBackend implements PluginBackend {
         STOP_CALLBACK_TIMEOUT_MS
       ).catch((error) => this.context.logger.warn(`plugin stop callback failed: ${error.message}`));
     }
+    this.client.destroy();
   }
 }

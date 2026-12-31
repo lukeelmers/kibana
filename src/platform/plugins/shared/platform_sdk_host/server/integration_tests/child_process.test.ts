@@ -96,7 +96,10 @@ describe('child_process backend with a real spawned plugin', () => {
   });
 
   it('re-logs the child log records through the Kibana logger', () => {
-    expect(harness.logger.info).toHaveBeenCalledWith('fixture setup', undefined);
+    // The plugin's own timestamp is kept in the meta (Kibana stamps the line when it relogs it).
+    expect(harness.logger.info).toHaveBeenCalledWith('fixture setup', {
+      platform_sdk: { timestamp: expect.any(String) },
+    });
   });
 
   it('serves host calls over the host API with the secret and scope token', async () => {
@@ -158,8 +161,23 @@ describe('child_process backend with a real spawned plugin', () => {
     expect(crash.custom.mock.calls[0][0].statusCode).toBe(202);
 
     await exitOf(firstPid);
-    // whenReady waits through the restart: the backend is no longer ready once the child exited.
-    await backend.whenReady(STARTUP_TIMEOUT_MS);
+    // Fail fast: once the plugin was ready, a lost plugin answers unavailable at once instead of
+    // making callers wait through the restart.
+    const started = Date.now();
+    await expect(backend.whenReady(STARTUP_TIMEOUT_MS)).rejects.toMatchObject({
+      code: 'unavailable',
+      message: expect.stringContaining('reconnecting'),
+    });
+    expect(Date.now() - started).toBeLessThan(100);
+    const response503 = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
+    expect(response503.customError.mock.calls[0][0]).toMatchObject({
+      statusCode: 503,
+      headers: { 'retry-after': '1' },
+    });
+    while (!backend.isReady) {
+      if (Date.now() - started > STARTUP_TIMEOUT_MS) throw new Error('no restart');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
 
     const response = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
     const { pid } = (response.custom.mock.calls[0][0] as any).body as { pid: number };
@@ -278,5 +296,30 @@ describe('plugin process without its parent', () => {
     const [code] = await exited;
     expect(code).toBe(0);
     expect(isAlive(child.pid!)).toBe(false);
+  });
+});
+
+describe('child_process backend with an executable command', () => {
+  it('runs any executable with the same handshake (here node itself, as a stand-in for a binary)', async () => {
+    const harness = createHarness();
+    await harness.startApiServer();
+    const plugin = harness.register(testPluginManifest, { mode: 'child_process' });
+    const backend = new ChildProcessBackend(harness.backendContext(plugin, STARTUP_TIMEOUT_MS), {
+      executable: { command: process.execPath, args: [PROCESS_BOOTSTRAP_PATH, ENTRY] },
+      dist: false,
+      startupTimeoutMs: STARTUP_TIMEOUT_MS,
+      maxRestarts: 0,
+      healthCheckIntervalMs: 0,
+    });
+    plugin.backend = backend;
+    try {
+      backend.start();
+      await backend.whenReady(STARTUP_TIMEOUT_MS);
+      const response = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
+      expect((response.custom.mock.calls[0][0] as any).body.pid).toBe(backend.pid);
+    } finally {
+      await backend.stop();
+      await harness.apiServer.stop();
+    }
   });
 });

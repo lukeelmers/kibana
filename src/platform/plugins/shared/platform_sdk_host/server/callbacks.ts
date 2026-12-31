@@ -25,6 +25,8 @@ export interface CallbackFactoryDeps {
   scopes: ScopeStore;
   /** Base URL of the host API sent in every envelope. */
   hostUrl(): string;
+  /** Server UUID of this Kibana, sent in every envelope (`host.instanceId`). */
+  instanceId: string;
   getLicensing(): LicensingPluginStart | undefined;
   locale(): string;
   callbackTimeoutMs: number;
@@ -150,7 +152,11 @@ export class CallbackFactory {
     }
   ): OpenCallback {
     const envelope: CallbackEnvelope = {
-      host: { url: this.deps.hostUrl(), protocol: PROTOCOL_VERSION },
+      host: {
+        url: this.deps.hostUrl(),
+        protocol: PROTOCOL_VERSION,
+        instanceId: this.deps.instanceId,
+      },
       scope: {
         id: scope.id,
         token: scope.token,

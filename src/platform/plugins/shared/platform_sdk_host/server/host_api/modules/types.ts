@@ -14,8 +14,8 @@ import type {
   HostDescriptor,
   HostOperationId,
   HostOperationTypes,
-  ModuleVersion,
   PluginManifest,
+  VersionedFeatureId,
 } from '@kbn/platform-sdk';
 import type { HostScope } from '../../scopes';
 
@@ -25,7 +25,10 @@ export interface DispatchTarget {
   readonly manifest: PluginManifest;
   readonly secret: string;
   hasPermission(permission: string): boolean;
-  relog(record: unknown): boolean;
+  /** Logs a security-relevant action of the plugin (e.g. a task scheduled with user credentials). */
+  audit?(message: string): void;
+  /** Re-logs a plugin record. `scopeId` is the scope the record was sent in, when known. */
+  relog(record: unknown, scopeId?: string): boolean;
   /** Delivers a contract event to the plugin's Kibana shell and waits for its handler. */
   emitContractEvent(event: string, data: unknown, request?: KibanaRequest): Promise<void>;
 }
@@ -37,6 +40,8 @@ export interface HostServices {
   getLicensing(): LicensingPluginStart | undefined;
   getTaskManager(): TaskManagerStartContract | undefined;
   readonly descriptor: HostDescriptor;
+  /** Ids of every registered SDK plugin (task id ownership). */
+  sdkPluginIds?(): readonly string[];
 }
 
 /** Everything a handler gets for 1 authenticated host call. */
@@ -61,6 +66,11 @@ export interface HostOperation<K extends HostOperationId = HostOperationId> {
   operationId: K;
   scope: ScopeRequirement | ((body: HostOperationTypes[K]['request']) => ScopeRequirement);
   permission?: string | ((body: HostOperationTypes[K]['request']) => string | undefined);
+  /**
+   * Module minors this body uses (fields added after x.0). The dispatcher refuses the call with
+   * `403 forbidden` when the plugin's `needs` declares an older minor, even if the host serves it.
+   */
+  features?: (body: HostOperationTypes[K]['request']) => VersionedFeatureId[];
   handler(
     context: HostCallContext,
     body: HostOperationTypes[K]['request']
@@ -72,10 +82,11 @@ export interface HostOperation<K extends HostOperationId = HostOperationId> {
  * Adding a module does not touch the dispatcher.
  */
 export interface HostModule {
-  /** Catalog name, or `host` for the protocol-level operations. */
+  /**
+   * Catalog name, or `host` for the protocol-level operations. The versions served come from the
+   * catalog (`MODULE_CATALOG[].versions`) only.
+   */
   name: string;
-  /** Version served, `"<major>.<minor>"`. Must match the catalog. */
-  version: ModuleVersion;
   operations: HostOperation[];
 }
 

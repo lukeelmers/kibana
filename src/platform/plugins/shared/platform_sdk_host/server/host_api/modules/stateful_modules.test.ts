@@ -36,13 +36,15 @@ const manifest: PluginManifest = {
       { name: 'p-thing', namespaceType: 'single', hidden: true, mappings: { properties: {} } },
     ],
     tasks: [{ type: 'p:count', title: 'Count' }],
-    telemetryEvents: [{ eventType: 'p_event', schema: {} }],
+    telemetryEvents: [
+      { eventType: 'p_event', schema: { n: { type: 'long', _meta: { description: 'n' } } } },
+    ],
     featureFlags: [{ key: 'p.flag', type: 'boolean', fallback: false }],
     contractEvents: [{ name: 'changed' }],
   },
 };
 
-function setup({ permissions = [] as string[] } = {}) {
+function setup({ permissions = [] as string[], sdkPluginIds = ['p'] } = {}) {
   const secret = generateSecret();
   const scopes = new ScopeStore();
   const coreStart = coreMock.createStart();
@@ -61,6 +63,7 @@ function setup({ permissions = [] as string[] } = {}) {
     getTarget: (id) => (id === 'p' ? target : undefined),
     scopes,
     services: {
+      sdkPluginIds: () => sdkPluginIds,
       getTaskManager: () => taskManager,
       coreStart: () => coreStart,
       getLicensing: () => undefined,
@@ -176,9 +179,16 @@ describe('savedObjects.client', () => {
           as: 'internalUser',
           type: 'p-thing',
           namespaces: ['*'],
-          // Not part of the contract: dropped before core sees it.
+          // Not part of the contract: refused, as the spec's additionalProperties: false says.
           rootSearchFields: ['x'],
         } as any,
+        credsFor(open('background'))
+      )
+    ).rejects.toMatchObject({ code: 'bad_request', message: 'unknown fields: rootSearchFields' });
+    await expect(
+      dispatcher.dispatch(
+        'savedObjects_client_v1_find',
+        { as: 'internalUser', type: 'p-thing', namespaces: ['*'] },
         credsFor(open('background'))
       )
     ).resolves.toEqual({ result: { saved_objects: [], total: 0, page: 1, per_page: 20 } });
@@ -189,7 +199,9 @@ describe('savedObjects.client', () => {
 
 describe('tasks', () => {
   it('schedules only declared task types, with the request credentials in a request scope', async () => {
-    const { dispatcher, taskManager, open, credsFor, request } = setup();
+    const { dispatcher, taskManager, open, credsFor, request } = setup({
+      permissions: ['tasks.userCredentials'],
+    });
     taskManager.get.mockRejectedValue(
       SavedObjectsErrorHelpers.createGenericNotFoundError('task', 't')
     );
@@ -229,10 +241,54 @@ describe('tasks', () => {
         credsFor(open('request'))
       )
     ).resolves.toEqual({ task: { id: 't', type: 'p:count', schedule: { interval: '1h' } } });
+    // "t" is outside the plugin's namespace: stored as "p:t".
     expect(taskManager.ensureScheduled).toHaveBeenCalledWith(
-      { id: 't', taskType: 'p:count', params: {}, state: {}, schedule: { interval: '1h' } },
+      { id: 'p:t', taskType: 'p:count', params: {}, state: {}, schedule: { interval: '1h' } },
       { request, regenerateApiKey: true }
     );
+  });
+
+  it('needs tasks.userCredentials to schedule with the end user credentials', async () => {
+    const { dispatcher, taskManager, open, credsFor } = setup();
+    await expect(
+      dispatcher.dispatch(
+        'tasks_v1_ensureScheduled',
+        { id: 'p:t', type: 'p:count', credentials: 'request' },
+        credsFor(open('request'))
+      )
+    ).rejects.toMatchObject({
+      code: 'forbidden',
+      message: 'plugin "p" does not have the "tasks.userCredentials" permission',
+    });
+    expect(taskManager.ensureScheduled).not.toHaveBeenCalled();
+  });
+
+  it('keeps task ids in the plugin namespace, so no plugin can claim another one', async () => {
+    const { dispatcher, taskManager, open, credsFor } = setup({
+      sdkPluginIds: ['p', 'nightshiftSources'],
+    });
+    taskManager.get.mockRejectedValue(
+      SavedObjectsErrorHelpers.createGenericNotFoundError('task', 'x')
+    );
+    taskManager.ensureScheduled.mockImplementation(async (task) => task as any);
+    const ids: Record<string, string> = {
+      'nightshift-sources:source-volume-telemetry': 'p:nightshift-sources:source-volume-telemetry',
+      'alerting-task': 'p:alerting-task',
+      'p:mine': 'p:mine',
+      'p-mine': 'p-mine',
+      'p:p:twice': 'p:p:twice',
+    };
+    for (const [given, stored] of Object.entries(ids)) {
+      await expect(
+        dispatcher.dispatch(
+          'tasks_v1_ensureScheduled',
+          { id: given, type: 'p:count' },
+          credsFor(open('background'))
+        )
+      ).resolves.toMatchObject({ task: { id: stored } });
+    }
+    await dispatcher.dispatch('tasks_v1_removeIfExists', { id: 'x' }, credsFor(open('background')));
+    expect(taskManager.removeIfExists).toHaveBeenCalledWith('p:x');
   });
 
   it('refuses to touch a task id that belongs to another task type', async () => {
@@ -307,6 +363,24 @@ describe('telemetry, featureFlags and contract', () => {
       )
     ).resolves.toEqual({ ok: true });
     expect(coreStart.analytics.reportEvent).toHaveBeenCalledWith('p_event', { n: 1 });
+    // Validated by the host in every mode, and capped in size.
+    for (const data of [{}, { n: 'one' }, { n: 1, extra: true }]) {
+      await expect(
+        dispatcher.dispatch(
+          'telemetry_v1_reportEvent',
+          { eventType: 'p_event', data },
+          credsFor(open('background'))
+        )
+      ).rejects.toMatchObject({ code: 'bad_request' });
+    }
+    await expect(
+      dispatcher.dispatch(
+        'telemetry_v1_reportEvent',
+        { eventType: 'p_event', data: { n: 1, pad: 'x'.repeat(70_000) } },
+        credsFor(open('background'))
+      )
+    ).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('limit') });
+    expect(coreStart.analytics.reportEvent).toHaveBeenCalledTimes(1);
   });
 
   it('evaluates declared flags with the declared fallback', async () => {

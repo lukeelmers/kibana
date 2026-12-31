@@ -23,7 +23,9 @@ import {
 } from '@kbn/platform-sdk';
 import {
   TaskCost,
+  TaskErrorSource,
   TaskPriority,
+  createTaskRunError,
   type ConcreteTaskInstance,
   type TaskManagerSetupContract,
 } from '@kbn/task-manager-plugin/server';
@@ -32,6 +34,8 @@ import type { RegisteredPlugin } from './registered_plugin';
 
 /** Task Manager's default timeout, used when a task type does not declare one. */
 const DEFAULT_TASK_TIMEOUT = '5m';
+/** Largest task `state` a run may return (it is written to the task document). */
+export const MAX_TASK_STATE_BYTES = 1024 * 1024;
 
 const TASK_COST: Record<NonNullable<TaskTypeDeclaration['cost']>, TaskCost> = {
   tiny: TaskCost.Tiny,
@@ -51,8 +55,12 @@ export interface ContributionDeps {
   core: Pick<CoreSetup, 'savedObjects' | 'analytics'>;
   taskManager?: TaskManagerSetupContract;
   callbacks: CallbackFactory;
-  /** How long a task run waits for the plugin to become ready. */
+  /** How long a task run waits for the plugin's first start. */
   readyTimeoutMs: number;
+  /** Upper bound of a task run (`maxScopeLifetime`): the Task Manager timeout is capped to it. */
+  maxScopeLifetimeMs: number;
+  /** When the plugin is unavailable before a run was delivered, the run is retried this much later. */
+  unavailableRetryDelayMs: number;
   logger: Logger;
 }
 
@@ -60,20 +68,37 @@ export interface ContributionDeps {
  * Registers what the manifest declares as data, at Kibana setup, before any plugin process runs:
  * saved object types (so migrations never wait for a child), Task Manager definitions whose runner
  * calls the plugin back, and EBT event types.
+ *
+ * Core, Task Manager and the analytics client throw on a duplicate name. Admission checks names
+ * first, but a Kibana plugin may hold the same name: each registration is guarded, and a failure is
+ * returned (the caller disables the plugin) instead of stopping Kibana. What registered before the
+ * failure stays registered; core has no unregister.
  */
-export function registerContributions(plugin: RegisteredPlugin, deps: ContributionDeps) {
+export function registerContributions(plugin: RegisteredPlugin, deps: ContributionDeps): string[] {
   const { contributes } = plugin.manifest;
+  const problems: string[] = [];
+  const guard = (what: string, register: () => void) => {
+    try {
+      register();
+    } catch (error) {
+      problems.push(`cannot register ${what}: ${error.message}`);
+    }
+  };
   for (const type of contributes.savedObjectTypes ?? []) {
     // Driven by a static manifest, registered at setup for every placement and even when the
     // plugin cannot run, so the set of types does not depend on runtime state.
-    // eslint-disable-next-line @kbn/eslint/no_conditional_saved_object_type_registration
-    deps.core.savedObjects.registerType(toSavedObjectsType(type));
+    guard(`saved object type "${type.name}"`, () =>
+      // eslint-disable-next-line @kbn/eslint/no_conditional_saved_object_type_registration
+      deps.core.savedObjects.registerType(toSavedObjectsType(type))
+    );
   }
   for (const event of contributes.telemetryEvents ?? []) {
-    deps.core.analytics.registerEventType({
-      eventType: event.eventType,
-      schema: event.schema as any,
-    });
+    guard(`telemetry event type "${event.eventType}"`, () =>
+      deps.core.analytics.registerEventType({
+        eventType: event.eventType,
+        schema: event.schema as any,
+      })
+    );
   }
   const tasks = contributes.tasks ?? [];
   if (tasks.length > 0) {
@@ -81,12 +106,17 @@ export function registerContributions(plugin: RegisteredPlugin, deps: Contributi
       deps.logger.error(
         `SDK plugin "${plugin.id}" declares task types but Task Manager is not available; they are not registered`
       );
-      return;
+      return problems;
     }
-    deps.taskManager.registerTaskDefinitions(
-      Object.fromEntries(tasks.map((task) => [task.type, taskDefinition(plugin, task, deps)]))
-    );
+    for (const task of tasks) {
+      guard(`task type "${task.type}"`, () =>
+        deps.taskManager!.registerTaskDefinitions({
+          [task.type]: taskDefinition(plugin, task, deps),
+        })
+      );
+    }
   }
+  return problems;
 }
 
 /** The saved object type core registers for a declaration. Only declarative parts exist. */
@@ -172,13 +202,58 @@ export function toConfigSchema(json: SavedObjectAttributeSchema): Type<any> {
   }
 }
 
-/** A Task Manager definition whose runner calls the plugin in a background task scope. */
+/**
+ * A Task Manager definition whose runner calls the plugin in a background task scope.
+ *
+ * Retry policy:
+ * - The plugin is not ready (first start still under way, or lost and reconnecting), or the run
+ *   request was never delivered: the run reports success with a `taskRunError` and the unchanged
+ *   state, and runs again after `unavailableRetryDelayMs` (or at the next scheduled run, if
+ *   sooner). No attempt is used, so a plugin restart does not lose a one-off task or a day of a
+ *   daily task.
+ * - The run was delivered and failed (handler error, timeout, connection lost mid-run): a normal
+ *   failed attempt. Task Manager retries up to `maxAttempts`, and a recurring task keeps its
+ *   schedule. Runs are therefore at least once: a run cut off after its side effects runs again.
+ * The Task Manager timeout is the declared one capped at `maxScopeLifetime`, the scope's limit.
+ */
 function taskDefinition(
   plugin: RegisteredPlugin,
   task: TaskTypeDeclaration,
   deps: ContributionDeps
 ) {
-  const timeout = task.timeout ?? DEFAULT_TASK_TIMEOUT;
+  const declared = task.timeout ?? DEFAULT_TASK_TIMEOUT;
+  const timeout =
+    durationMs(declared) > deps.maxScopeLifetimeMs
+      ? `${Math.floor(deps.maxScopeLifetimeMs / 1000)}s`
+      : declared;
+  if (timeout !== declared) {
+    deps.logger.warn(
+      `SDK plugin "${plugin.id}" task type "${task.type}" declares timeout ${declared}; ` +
+        `using ${timeout} (platformSdkHost.maxScopeLifetime)`
+    );
+  }
+  const retryLater = (taskInstance: ConcreteTaskInstance, reason: string) => {
+    const retryAt = Date.now() + deps.unavailableRetryDelayMs;
+    const interval = taskInstance.schedule?.interval;
+    const nextScheduled =
+      interval && /^[1-9][0-9]*[smh]$/.test(interval)
+        ? Date.now() + durationMs(interval)
+        : undefined;
+    deps.logger.warn(
+      `SDK plugin "${plugin.id}" is unavailable for task ${taskInstance.id} (${reason}); ` +
+        `retrying without using an attempt`
+    );
+    return {
+      state: taskInstance.state,
+      taskRunError: createTaskRunError(
+        new Error(`plugin "${plugin.id}" is unavailable: ${reason}`),
+        TaskErrorSource.FRAMEWORK
+      ),
+      ...(nextScheduled !== undefined && nextScheduled <= retryAt
+        ? {}
+        : { runAt: new Date(retryAt) }),
+    };
+  };
   return {
     title: task.title,
     ...(task.description ? { description: task.description } : {}),
@@ -198,11 +273,18 @@ function taskDefinition(
       let callback: OpenCallback | undefined;
       return {
         run: async () => {
+          if (plugin.problem) {
+            throw new PlatformSdkError(plugin.problem.code, plugin.problem.message);
+          }
           const backend = plugin.backend;
           if (!backend) {
-            throw new PlatformSdkError('unavailable', `plugin "${plugin.id}" is not started`);
+            return retryLater(taskInstance, 'not started');
           }
-          await backend.whenReady(deps.readyTimeoutMs);
+          try {
+            await backend.whenReady(deps.readyTimeoutMs);
+          } catch (error) {
+            return retryLater(taskInstance, error.message);
+          }
           callback = await deps.callbacks.openTask(
             plugin,
             { id: taskInstance.id, type: taskInstance.taskType, hasCredentials: !!fakeRequest },
@@ -213,14 +295,34 @@ function taskDefinition(
           const onAbort = () => callback?.close();
           signal?.addEventListener('abort', onAbort, { once: true });
           try {
-            const result = await backend.call(
-              'tasks_v1_run',
-              { ...callback.envelope, task: toTaskData(taskInstance) },
-              { timeoutMs: callback.timeoutMs, ...(signal ? { signal } : {}) }
-            );
+            let result;
+            try {
+              result = await backend.call(
+                'tasks_v1_run',
+                { ...callback.envelope, task: toTaskData(taskInstance) },
+                { timeoutMs: callback.timeoutMs, ...(signal ? { signal } : {}) }
+              );
+            } catch (error) {
+              if (
+                error instanceof PlatformSdkError &&
+                error.code === 'unavailable' &&
+                error.details?.delivered === false
+              ) {
+                return retryLater(taskInstance, error.message);
+              }
+              throw error;
+            }
+            const state = result?.state ?? taskInstance.state;
+            const stateBytes = Buffer.byteLength(JSON.stringify(state));
+            if (stateBytes > MAX_TASK_STATE_BYTES) {
+              throw new PlatformSdkError(
+                'internal_error',
+                `task state is ${stateBytes} bytes; the limit is ${MAX_TASK_STATE_BYTES}`
+              );
+            }
             return {
-              state: result.state ?? taskInstance.state,
-              ...(result.runAt ? { runAt: new Date(result.runAt) } : {}),
+              state,
+              ...(result?.runAt ? { runAt: new Date(result.runAt) } : {}),
             };
           } finally {
             signal?.removeEventListener('abort', onAbort);

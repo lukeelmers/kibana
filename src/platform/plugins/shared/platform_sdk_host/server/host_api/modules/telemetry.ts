@@ -7,17 +7,40 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { PlatformSdkError } from '@kbn/platform-sdk';
+import {
+  PlatformSdkError,
+  TELEMETRY_MAX_EVENT_BYTES,
+  compileEbtSchema,
+  type EbtValidator,
+  type PluginManifest,
+} from '@kbn/platform-sdk';
 import { defineOperation, type HostModule } from './types';
+
+/** Compiled validators per manifest (built once, on first use). */
+const validators = new WeakMap<PluginManifest, Map<string, EbtValidator>>();
+
+function validatorFor(manifest: PluginManifest, eventType: string) {
+  let byType = validators.get(manifest);
+  if (!byType) {
+    byType = new Map(
+      (manifest.contributes.telemetryEvents ?? []).map((event) => [
+        event.eventType,
+        compileEbtSchema(event.schema),
+      ])
+    );
+    validators.set(manifest, byType);
+  }
+  return byType.get(eventType);
+}
 
 /**
  * telemetry@1.0 (EBT events only). Event types are registered with Kibana's analytics client from
- * the manifest at setup; this reports 1 event of a declared type. Kibana's analytics client queues
- * it and validates it against the schema in development mode (a failure there is `bad_request`).
+ * the manifest at setup; this reports 1 event of a declared type. The host validates every event
+ * against the declared schema, in every mode (Kibana's analytics client only checks in development
+ * mode), and refuses events over 64 KiB of JSON: both are `400 bad_request`.
  */
 export const telemetryModule: HostModule = {
   name: 'telemetry',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'telemetry_v1_reportEvent',
@@ -35,6 +58,17 @@ export const telemetryModule: HostModule = {
         }
         if (typeof body.data !== 'object' || body.data === null || Array.isArray(body.data)) {
           throw new PlatformSdkError('bad_request', '"data" must be an object');
+        }
+        const size = Buffer.byteLength(JSON.stringify(body.data));
+        if (size > TELEMETRY_MAX_EVENT_BYTES) {
+          throw new PlatformSdkError(
+            'bad_request',
+            `${eventType} event is ${size} bytes of JSON; the limit is ${TELEMETRY_MAX_EVENT_BYTES}`
+          );
+        }
+        const problem = validatorFor(plugin.manifest, eventType)?.(body.data);
+        if (problem) {
+          throw new PlatformSdkError('bad_request', `invalid ${eventType} event: ${problem}`);
         }
         try {
           services.coreStart().analytics.reportEvent(eventType, body.data);

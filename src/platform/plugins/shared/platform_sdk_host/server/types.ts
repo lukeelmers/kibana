@@ -24,7 +24,10 @@ export interface RegisterPluginOptions {
   logger: Logger;
   /** Loads the plugin definition for `in_process` placement. Not called otherwise. */
   load: () => Promise<PluginDefinition<any>>;
-  /** Absolute path of the process entry for `child_process` placement (calls `runPlugin`). */
+  /**
+   * Absolute path of the Node process entry for `child_process` placement (calls `runPlugin`). Not
+   * used when the placement gives a `command`.
+   */
   entry: string;
   /** The plugin's validated configuration, delivered at init. */
   config?: unknown;
@@ -67,7 +70,14 @@ export interface PlatformSdkHostSetup {
 // eslint-disable-next-line @typescript-eslint/no-empty-interface
 export interface PlatformSdkHostStart {}
 
+/** Any executable Kibana spawns for a `child_process` plugin, in place of the Node bootstrap. */
+export interface ExecutableCommand {
+  command: string;
+  args: string[];
+  cwd?: string;
+}
+
 export type Placement =
   | { mode: 'in_process' }
-  | { mode: 'child_process' }
+  | { mode: 'child_process'; executable?: ExecutableCommand }
   | { mode: 'url'; url: string; secret: string };

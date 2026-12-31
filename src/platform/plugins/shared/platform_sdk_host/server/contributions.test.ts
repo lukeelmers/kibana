@@ -8,7 +8,7 @@
  */
 
 import { coreMock, httpServerMock } from '@kbn/core/server/mocks';
-import type { PluginManifest } from '@kbn/platform-sdk';
+import { PlatformSdkError, type PluginManifest } from '@kbn/platform-sdk';
 import { taskManagerMock } from '@kbn/task-manager-plugin/server/mocks';
 import { TaskCost, TaskPriority } from '@kbn/task-manager-plugin/server';
 import { createHarness } from './__fixtures__/harness';
@@ -110,6 +110,8 @@ describe('registerContributions', () => {
       taskManager,
       callbacks: harness.callbacks,
       readyTimeoutMs: 1000,
+      maxScopeLifetimeMs: 600_000,
+      unavailableRetryDelayMs: 60_000,
       logger: harness.logger,
     });
     const definition = taskManager.registerTaskDefinitions.mock.calls[0][0]['p:count'];
@@ -202,6 +204,78 @@ describe('registerContributions', () => {
       definition.createTaskRunner({ taskInstance, signal: new AbortController().signal } as any);
     await expect(runner().run()).resolves.toEqual({ state: { runs: 1 } });
     await expect(runner().run()).rejects.toThrow('boom');
+  });
+
+  it('retries soon without using an attempt when the plugin is unavailable before delivery', async () => {
+    const { plugin, definition } = setupDeps();
+    const runner = () =>
+      definition.createTaskRunner({ taskInstance, signal: new AbortController().signal } as any);
+    const before = Date.now();
+    for (const backend of [
+      {
+        whenReady: jest.fn().mockRejectedValue(new PlatformSdkError('unavailable', 'reconnecting')),
+        call: jest.fn(),
+      },
+      {
+        whenReady: jest.fn().mockResolvedValue(undefined),
+        call: jest
+          .fn()
+          .mockRejectedValue(
+            new PlatformSdkError('unavailable', 'ECONNREFUSED', { details: { delivered: false } })
+          ),
+      },
+    ]) {
+      plugin.backend = backend as any;
+      const result: any = await runner().run();
+      expect(result.state).toEqual({ runs: 1 });
+      expect(result.taskRunError).toBeDefined();
+      // 1h schedule, 60s retry delay: the retry comes first.
+      expect(result.runAt.getTime()).toBeGreaterThanOrEqual(before + 60_000);
+      expect(result.runAt.getTime()).toBeLessThan(before + 3_600_000);
+    }
+    // Delivered, then lost: a normal failed attempt (runs are at least once).
+    plugin.backend = {
+      whenReady: jest.fn().mockResolvedValue(undefined),
+      call: jest
+        .fn()
+        .mockRejectedValue(
+          new PlatformSdkError('unavailable', 'ECONNRESET', { details: { delivered: true } })
+        ),
+    } as any;
+    await expect(runner().run()).rejects.toThrow('ECONNRESET');
+  });
+
+  it('refuses a task state over 1 MiB', async () => {
+    const { plugin, definition } = setupDeps();
+    plugin.backend = {
+      whenReady: jest.fn().mockResolvedValue(undefined),
+      call: jest.fn().mockResolvedValue({ state: { big: 'x'.repeat(1024 * 1024) } }),
+    } as any;
+    await expect(
+      definition
+        .createTaskRunner({ taskInstance, signal: new AbortController().signal } as any)
+        .run()
+    ).rejects.toThrow('task state is');
+  });
+
+  it('returns registration failures instead of throwing', () => {
+    const harness = createHarness();
+    const core = coreMock.createSetup();
+    core.savedObjects.registerType.mockImplementation(() => {
+      throw new Error("Type 'p-thing' is already registered");
+    });
+    const problems = registerContributions(harness.register(manifest), {
+      core,
+      taskManager: taskManagerMock.createSetup(),
+      callbacks: harness.callbacks,
+      readyTimeoutMs: 1000,
+      maxScopeLifetimeMs: 600_000,
+      unavailableRetryDelayMs: 60_000,
+      logger: harness.logger,
+    });
+    expect(problems).toEqual([
+      `cannot register saved object type "p-thing": Type 'p-thing' is already registered`,
+    ]);
   });
 
   it('closes the scope when Task Manager cancels the run', async () => {

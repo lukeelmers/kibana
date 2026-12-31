@@ -18,7 +18,6 @@ import { defineOperation, type HostModule } from './types';
  */
 export const featureFlagsModule: HostModule = {
   name: 'featureFlags',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'featureFlags_v1_getValue',

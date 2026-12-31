@@ -24,31 +24,44 @@ import {
 } from './types';
 
 export const SAVED_OBJECTS_INTERNAL_USER_PERMISSION = 'savedObjects.internalUser';
+export const SAVED_OBJECTS_READ_TYPES_PERMISSION = 'savedObjects.readTypes';
+export const SAVED_OBJECTS_WRITE_TYPES_PERMISSION = 'savedObjects.writeTypes';
+
+/** Open point in time ids kept per plugin; the oldest is forgotten past this. */
+const MAX_TRACKED_PITS = 1000;
 
 type Client = SavedObjectsClientContract | ISavedObjectsRepository;
 type SoOperationId = Extract<HostOperationId, `savedObjects_client_v1_${string}`>;
 
 /**
- * savedObjects.client@1.0. Every operation takes `as`:
+ * savedObjects.client@1.1. Every operation takes `as`:
  * - `currentUser` (request scopes only): Kibana's scoped client for the end user, with the plugin's
  *   own hidden types included. The security and spaces extensions apply as for any Kibana route.
+ *   Only the plugin's own types, plus (1.1) the types its manifest lists in
+ *   `savedObjectTypeAccess.read` (read operations, needs `savedObjects.readTypes`) and
+ *   `savedObjectTypeAccess.write` (all operations, needs `savedObjects.writeTypes`).
  * - `internalUser` (needs `savedObjects.internalUser`): an internal repository built for the
  *   plugin's own types. Any other type is refused, visible or hidden.
  * Saved objects outcomes (not found, conflict, forbidden...) are data, `{ error }`; anything else
- * is an SDK error. Options are copied field by field, so only the documented ones reach core.
+ * is an SDK error. Unknown top-level fields are `400 bad_request`; options are copied field by
+ * field, so only the documented ones reach core. A point in time can only be used or closed by the
+ * plugin that opened it.
  */
 export const savedObjectsModule: HostModule = {
   name: 'savedObjects.client',
-  version: '1.0',
   operations: [
     soOperation(
       'savedObjects_client_v1_get',
+      'read',
+      ['as', 'type', 'id', 'namespace'],
       (body) => [body.type],
       (client, body) =>
         client.get(str(body.type, 'type'), str(body.id, 'id'), pick(body, ['namespace']))
     ),
     soOperation(
       'savedObjects_client_v1_bulkGet',
+      'read',
+      ['as', 'objects', 'namespace'],
       (body) => arr(body.objects, 'objects').map((o) => o?.type),
       (client, body) =>
         client.bulkGet(
@@ -58,6 +71,19 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_create',
+      'write',
+      [
+        'as',
+        'type',
+        'attributes',
+        'id',
+        'overwrite',
+        'version',
+        'references',
+        'namespace',
+        'initialNamespaces',
+        'refresh',
+      ],
       (body) => [body.type],
       (client, body) =>
         client.create(
@@ -76,6 +102,8 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_bulkCreate',
+      'write',
+      ['as', 'objects', 'overwrite', 'namespace', 'refresh'],
       (body) => arr(body.objects, 'objects').map((o) => o?.type),
       (client, body) =>
         client.bulkCreate(
@@ -87,6 +115,19 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_update',
+      'write',
+      [
+        'as',
+        'type',
+        'id',
+        'attributes',
+        'version',
+        'references',
+        'mergeAttributes',
+        'upsert',
+        'namespace',
+        'refresh',
+      ],
       (body) => [body.type],
       (client, body) =>
         client.update(
@@ -98,6 +139,8 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_bulkUpdate',
+      'write',
+      ['as', 'objects', 'namespace', 'refresh'],
       (body) => arr(body.objects, 'objects').map((o) => o?.type),
       (client, body) =>
         client.bulkUpdate(
@@ -117,6 +160,8 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_delete',
+      'write',
+      ['as', 'type', 'id', 'force', 'namespace', 'refresh'],
       (body) => [body.type],
       async (client, body) => {
         await client.delete(
@@ -129,6 +174,8 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_bulkDelete',
+      'write',
+      ['as', 'objects', 'force', 'namespace', 'refresh'],
       (body) => arr(body.objects, 'objects').map((o) => o?.type),
       (client, body) =>
         client.bulkDelete(
@@ -138,6 +185,24 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_find',
+      'read',
+      [
+        'as',
+        'type',
+        'page',
+        'perPage',
+        'sortField',
+        'sortOrder',
+        'fields',
+        'search',
+        'searchFields',
+        'defaultSearchOperator',
+        'filter',
+        'hasReference',
+        'namespaces',
+        'pit',
+        'searchAfter',
+      ],
       (body) => typesOf(body.type),
       (client, body) =>
         client.find(
@@ -161,12 +226,16 @@ export const savedObjectsModule: HostModule = {
     ),
     soOperation(
       'savedObjects_client_v1_openPointInTime',
+      'read',
+      ['as', 'type', 'keepAlive', 'namespaces'],
       (body) => typesOf(body.type),
       (client, body) =>
         client.openPointInTimeForType(body.type, pick(body, ['keepAlive', 'namespaces']))
     ),
     soOperation(
       'savedObjects_client_v1_closePointInTime',
+      'read',
+      ['as', 'id'],
       () => [],
       async (client, body) => {
         const result = await client.closePointInTime(str(body.id, 'id'));
@@ -182,6 +251,8 @@ export const savedObjectsModule: HostModule = {
  */
 function soOperation<K extends SoOperationId>(
   operationId: K,
+  kind: 'read' | 'write',
+  fields: string[],
   typesIn: (body: HostOperationTypes[K]['request']) => unknown[],
   run: (client: Client, body: HostOperationTypes[K]['request']) => Promise<unknown>
 ): HostOperation {
@@ -191,11 +262,20 @@ function soOperation<K extends SoOperationId>(
     permission: (body) =>
       body?.as === 'internalUser' ? SAVED_OBJECTS_INTERNAL_USER_PERMISSION : undefined,
     handler: async (context, body) => {
-      const as = actor(body?.as);
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        throw new PlatformSdkError('bad_request', 'the body must be an object');
+      }
+      const unknown = Object.keys(body).filter((key) => !fields.includes(key));
+      if (unknown.length > 0) {
+        throw new PlatformSdkError('bad_request', `unknown fields: ${unknown.join(', ')}`);
+      }
+      const as = actor(body.as);
       const types = typesIn(body);
-      const client = clientFor(context, as, types);
+      const client = clientFor(context, as, types, kind);
+      checkPit(context, operationId, body);
       try {
         const result = await run(client, body);
+        trackPit(context, operationId, body, result);
         return { result: JSON.parse(JSON.stringify(result ?? {})) } as never;
       } catch (error) {
         const outcome = toSavedObjectsError(error);
@@ -209,21 +289,41 @@ function soOperation<K extends SoOperationId>(
   });
 }
 
+/** The types a plugin may use as `currentUser` for a read or a write operation. */
+export function accessibleTypes(plugin: HostCallContext['plugin'], kind: 'read' | 'write') {
+  const own = (plugin.manifest.contributes.savedObjectTypes ?? []).map((type) => type.name);
+  const access = plugin.manifest.savedObjectTypeAccess ?? {};
+  const write = plugin.hasPermission(SAVED_OBJECTS_WRITE_TYPES_PERMISSION)
+    ? (access.write ?? [])
+    : [];
+  const read =
+    kind === 'read' && plugin.hasPermission(SAVED_OBJECTS_READ_TYPES_PERMISSION)
+      ? (access.read ?? [])
+      : [];
+  return [...new Set([...own, ...write, ...read])];
+}
+
 function clientFor(
   { plugin, scope, services }: HostCallContext,
   as: SavedObjectsActor,
-  types: unknown[]
+  types: unknown[],
+  kind: 'read' | 'write'
 ): Client {
   const declared = plugin.manifest.contributes.savedObjectTypes ?? [];
   const ownTypes = declared.map((type) => type.name);
+  const allowed = as === 'internalUser' ? ownTypes : accessibleTypes(plugin, kind);
   for (const type of types) {
     if (typeof type !== 'string') {
       throw new PlatformSdkError('bad_request', 'saved object types must be strings');
     }
-    if (as === 'internalUser' && !ownTypes.includes(type)) {
+    if (!allowed.includes(type)) {
       throw new PlatformSdkError(
         'forbidden',
-        `as internalUser, plugin "${plugin.id}" may only use its own saved object types (not "${type}")`
+        as === 'internalUser'
+          ? `as internalUser, plugin "${plugin.id}" may only use its own saved object types (not "${type}")`
+          : `plugin "${plugin.id}" may not ${kind} saved object type "${type}": it is not its own ` +
+              `type and not listed in savedObjectTypeAccess.${kind === 'read' ? 'read or .write' : 'write'} ` +
+              `(with the savedObjects.${kind === 'read' ? 'readTypes' : 'writeTypes'} permission)`
       );
     }
   }
@@ -232,7 +332,44 @@ function clientFor(
     return savedObjects.createInternalRepository(ownTypes);
   }
   const ownHidden = declared.filter((type) => type.hidden).map((type) => type.name);
-  return savedObjects.getScopedClient(scope.request!, { includedHiddenTypes: ownHidden });
+  const foreign = allowed.filter((type) => !ownTypes.includes(type));
+  const registry = foreign.length > 0 ? savedObjects.getTypeRegistry() : undefined;
+  const hidden = [...ownHidden, ...foreign.filter((type) => registry!.isHidden(type))];
+  return savedObjects.getScopedClient(scope.request!, { includedHiddenTypes: hidden });
+}
+
+/** Point in time ids each plugin opened and has not closed. */
+const openPits = new Map<string, Set<string>>();
+
+function checkPit(context: HostCallContext, operationId: SoOperationId, body: any) {
+  const id =
+    operationId === 'savedObjects_client_v1_closePointInTime'
+      ? body.id
+      : operationId === 'savedObjects_client_v1_find'
+        ? body.pit?.id
+        : undefined;
+  if (id === undefined) return;
+  if (!openPits.get(context.plugin.id)?.has(id)) {
+    throw new PlatformSdkError(
+      'forbidden',
+      `point in time is not one plugin "${context.plugin.id}" opened (or it was closed)`
+    );
+  }
+}
+
+function trackPit(context: HostCallContext, operationId: SoOperationId, body: any, result: any) {
+  let pits = openPits.get(context.plugin.id);
+  if (operationId === 'savedObjects_client_v1_openPointInTime' && typeof result?.id === 'string') {
+    if (!pits) openPits.set(context.plugin.id, (pits = new Set()));
+    pits.add(result.id);
+    if (pits.size > MAX_TRACKED_PITS) pits.delete(pits.values().next().value!);
+  } else if (operationId === 'savedObjects_client_v1_closePointInTime') {
+    pits?.delete(body.id);
+  } else if (operationId === 'savedObjects_client_v1_find' && body.pit?.id) {
+    // Elasticsearch may return a new id for the same point in time.
+    const next = result?.pit_id;
+    if (typeof next === 'string' && next !== body.pit.id && pits) pits.add(next);
+  }
 }
 
 function actor(value: unknown): SavedObjectsActor {

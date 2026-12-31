@@ -317,7 +317,7 @@ describe('HostApiDispatcher', () => {
         creds
       )
     ).toEqual({ accepted: 1 });
-    expect(relog).toHaveBeenCalledWith(record);
+    expect(relog).toHaveBeenCalledWith(record, expect.any(String));
     await expect(
       dispatcher.dispatch('logging_v1_write', { records: new Array(1001).fill(record) }, creds)
     ).rejects.toMatchObject({ code: 'bad_request' });
@@ -326,7 +326,6 @@ describe('HostApiDispatcher', () => {
   it('serves each operation from exactly 1 module', () => {
     const duplicate: HostModule = {
       name: 'logging',
-      version: '1.0',
       operations: HOST_MODULES[1].operations,
     };
     expect(

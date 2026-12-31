@@ -12,7 +12,6 @@ import { defineOperation, type HostModule } from './types';
 /** identity@1.0: the end user of a request scope as plain data. */
 export const identityModule: HostModule = {
   name: 'identity',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'identity_v1_getCurrentUser',

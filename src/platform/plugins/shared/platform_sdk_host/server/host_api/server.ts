@@ -14,7 +14,10 @@ import { PlatformSdkError, SDK_HEADERS, toErrorEnvelope } from '@kbn/platform-sd
 import { bearerValue, headerValue } from '@kbn/platform-sdk-node';
 import type { HostApiDispatcher } from './dispatcher';
 
-/** Connection limits of the listener. Plugin processes keep a few keep-alive connections each. */
+/**
+ * Connection limits of the listener, shared by every plugin (a connection is not attributed to a
+ * plugin before its first request is authenticated). Runtimes keep a bounded keep-alive pool each.
+ */
 const MAX_CONNECTIONS = 512;
 const HEADERS_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -102,7 +105,15 @@ export class HostApiServer {
       if (envelope.error.code === 'internal_error') {
         this.logger.error(`host API ${operationId ?? path} failed: ${envelope.error.message}`);
       }
-      send(res, envelope.error.statusCode ?? 500, envelope);
+      const retryAfterMs = envelope.error.details?.retryAfterMs;
+      send(
+        res,
+        envelope.error.statusCode ?? 500,
+        envelope,
+        typeof retryAfterMs === 'number'
+          ? { 'retry-after': String(Math.ceil(retryAfterMs / 1000)) }
+          : {}
+      );
       if (!req.complete) {
         // The body was not read (refused before or during reading): do not keep the connection.
         res.once('finish', () => req.destroy());
@@ -145,10 +156,16 @@ function readJson(req: Http.IncomingMessage, maxBytes: number): Promise<unknown>
   });
 }
 
-function send(res: Http.ServerResponse, statusCode: number, body: unknown) {
+function send(
+  res: Http.ServerResponse,
+  statusCode: number,
+  body: unknown,
+  headers: Record<string, string> = {}
+) {
   if (res.headersSent || res.destroyed) return;
   const payload = JSON.stringify(body ?? {});
   res.writeHead(statusCode, {
+    ...headers,
     'content-type': 'application/json',
     'content-length': Buffer.byteLength(payload),
   });

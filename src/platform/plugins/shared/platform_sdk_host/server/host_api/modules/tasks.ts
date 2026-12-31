@@ -7,30 +7,50 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { PlatformSdkError, type TasksEnsureScheduledRequest } from '@kbn/platform-sdk';
+import {
+  PlatformSdkError,
+  isInNamespace,
+  namespacePrefixOf,
+  type TasksEnsureScheduledRequest,
+} from '@kbn/platform-sdk';
 import { defineOperation, type HostCallContext, type HostModule } from './types';
+
+export const USER_CREDENTIALS_PERMISSION = 'tasks.userCredentials';
 
 /**
  * tasks@1.0. Task Manager stays in Kibana: task types are registered from the manifest at setup
- * (see `register_contributions.ts`) and their runs call the plugin back (`tasks_v1_run`). These
- * host calls schedule, remove and run tasks, and only for the plugin's own task types: an existing
- * task id of another type is refused.
+ * (see `contributions.ts`) and their runs call the plugin back (`tasks_v1_run`). These host calls
+ * schedule, remove and run tasks:
+ * - only tasks of the plugin's own task types: an existing task of another type is `403 forbidden`;
+ * - task ids live in the plugin's namespace (`ownedTaskId`), so no plugin can claim or block the
+ *   ids of another plugin or of Kibana;
+ * - `credentials: "request"` (Task Manager creates an API key for the end user, used by later runs
+ *   as `taskUser`) needs the `tasks.userCredentials` permission.
  */
 export const tasksModule: HostModule = {
   name: 'tasks',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'tasks_v1_ensureScheduled',
       scope: (body) => (body?.credentials === 'request' ? 'request' : 'any'),
+      permission: (body) =>
+        body?.credentials === 'request' ? USER_CREDENTIALS_PERMISSION : undefined,
       handler: async (context, body) => {
         const task = validateTask(context, body);
         const taskManager = requireTaskManager(context);
-        await checkExistingTask(context, task.id);
+        const id = ownedTaskId(context, task.id);
+        await checkExistingTask(context, id);
         const credentials = task.credentials ?? 'none';
+        if (credentials === 'request') {
+          // The key outlives the user's session and keeps the user's privileges until the task is
+          // removed or the key is invalidated, so it is logged.
+          context.plugin.audit?.(
+            `scheduled task "${id}" (${task.type}) with an API key for the end user of the request`
+          );
+        }
         const scheduled = await taskManager.ensureScheduled(
           {
-            id: task.id,
+            id,
             taskType: task.type,
             params: task.params ?? {},
             state: task.state ?? {},
@@ -58,7 +78,7 @@ export const tasksModule: HostModule = {
       operationId: 'tasks_v1_removeIfExists',
       scope: 'any',
       handler: async (context, body) => {
-        const id = taskId(body?.id);
+        const id = ownedTaskId(context, taskId(body?.id));
         await checkExistingTask(context, id);
         await requireTaskManager(context).removeIfExists(id);
         return { ok: true as const };
@@ -68,7 +88,7 @@ export const tasksModule: HostModule = {
       operationId: 'tasks_v1_runSoon',
       scope: 'any',
       handler: async (context, body) => {
-        const id = taskId(body?.id);
+        const id = ownedTaskId(context, taskId(body?.id));
         const exists = await checkExistingTask(context, id);
         if (!exists) throw new PlatformSdkError('not_found', `task "${id}" does not exist`);
         await requireTaskManager(context).runSoon(id);
@@ -106,6 +126,36 @@ async function checkExistingTask(context: HostCallContext, id: string) {
     );
   }
   return true;
+}
+
+/**
+ * The Task Manager id for an id the plugin gave. An id in the plugin's namespace (see
+ * `namespacePrefixes`) is used as is, unless a registered SDK plugin with a longer id owns it
+ * (`foo-bar:x` belongs to `fooBar`, not `foo`). Any other id is stored as `<pluginId>:<id>`.
+ * The result is always in the plugin's namespace and maps to itself, so a plugin can pass the
+ * returned id back. Existing ids of the ported plugins are already in their namespaces.
+ */
+export function ownedTaskId(
+  { plugin, services }: Pick<HostCallContext, 'plugin' | 'services'>,
+  id: string
+): string {
+  const owner = taskIdOwner(id, services.sdkPluginIds?.() ?? [plugin.id]);
+  return owner === plugin.id ? id : `${plugin.id}:${id}`;
+}
+
+/** The SDK plugin whose namespace `id` is in (longest matching prefix wins), if any. */
+function taskIdOwner(id: string, pluginIds: readonly string[]) {
+  let owner: string | undefined;
+  let longest = -1;
+  for (const pluginId of pluginIds) {
+    if (!isInNamespace(pluginId, id)) continue;
+    const length = namespacePrefixOf(pluginId, id)!.length;
+    if (length > longest) {
+      owner = pluginId;
+      longest = length;
+    }
+  }
+  return owner;
 }
 
 function taskId(value: unknown): string {

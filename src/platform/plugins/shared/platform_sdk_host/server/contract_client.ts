@@ -22,11 +22,44 @@ export interface ContractClientDeps {
 /**
  * Calls a contract method of the plugin for its Kibana shell (`contract_v1_invoke`). A method
  * declared `scope: request` needs the consumer's KibanaRequest and runs as that request's user; a
- * `background` method runs with no user. An error the method threw with an HTTP status comes back
- * as a Boom error with that status and message, as if the method had run in Kibana. Like a call
- * on an in-process contract, it does not abort when the consumer's request does.
+ * `background` method runs with no user. Every failure is a Boom error, so consumers handle 1 kind:
+ * - an error the method threw with an HTTP status has that status and message, as if the method
+ *   had run in Kibana;
+ * - an SDK failure (plugin unavailable, incompatible, timeout...) has the code's status (503, 504...)
+ *   and `data: { code, details }`.
+ * Like a call on an in-process contract, it does not abort when the consumer's request does.
  */
 export async function invokeContract(
+  plugin: RegisteredPlugin,
+  method: string,
+  args: unknown[],
+  options: { request?: KibanaRequest },
+  deps: ContractClientDeps
+): Promise<unknown> {
+  try {
+    return await invoke(plugin, method, args, options, deps);
+  } catch (error) {
+    throw toBoom(error);
+  }
+}
+
+/** The Boom error a consumer gets for a contract failure. */
+export function toBoom(error: unknown): Boom.Boom {
+  if (Boom.isBoom(error)) return error;
+  if (error instanceof PlatformSdkError) {
+    const status = error.details?.status;
+    if (typeof status === 'number' && status >= 400 && status <= 599) {
+      return new Boom.Boom(error.message, { statusCode: status });
+    }
+    return new Boom.Boom(error.message, {
+      statusCode: error.statusCode,
+      data: { code: error.code, ...(error.details ? { details: error.details } : {}) },
+    });
+  }
+  return Boom.boomify(error instanceof Error ? error : new Error(String(error)));
+}
+
+async function invoke(
   plugin: RegisteredPlugin,
   method: string,
   args: unknown[],
@@ -49,7 +82,9 @@ export async function invokeContract(
     );
   }
   if (plugin.problem) {
-    throw new PlatformSdkError(plugin.problem.code, plugin.problem.message);
+    throw new PlatformSdkError(plugin.problem.code, plugin.problem.message, {
+      ...(plugin.problem.details ? { details: plugin.problem.details } : {}),
+    });
   }
   const backend = plugin.backend;
   if (!backend) {
@@ -68,12 +103,6 @@ export async function invokeContract(
       { timeoutMs: callback.timeoutMs }
     );
     return response.result;
-  } catch (error) {
-    const status = error instanceof PlatformSdkError ? error.details?.status : undefined;
-    if (typeof status === 'number' && status >= 400 && status <= 599) {
-      throw new Boom.Boom(error.message, { statusCode: status });
-    }
-    throw error;
   } finally {
     callback.close();
   }
