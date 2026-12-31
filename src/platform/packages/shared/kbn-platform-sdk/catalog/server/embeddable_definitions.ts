@@ -64,6 +64,15 @@ export interface EmbeddableTypeDeclaration {
 export interface EmbeddableContributions {
   /** Extension point `embeddable.EmbeddableServerDefinition`. */
   embeddableTypes: EmbeddableTypeDeclaration[];
+  /**
+   * Legacy visualization types whose saved objects are read only. Extension point
+   * `visualizations.ReadOnlyVisType`.
+   *
+   * Replaces `plugin.visualizations.setup.registerReadOnlyVisType` (10 plugins). The audit
+   * classifies it `needs_redesign`, but the call takes 1 string (`registerReadOnlyVisType('gauge')`),
+   * so it is data as it stands.
+   */
+  readOnlyVisTypes: string[];
 }
 
 export interface TransformPanelsInput {
@@ -115,6 +124,12 @@ export const EMBEDDABLE_DEFINITIONS_MODULE = defineModule<
       since: '1.0',
       extensionPoint: 'embeddable.EmbeddableServerDefinition',
       redesign: 'embeddableServerDefinitions',
+    },
+    readOnlyVisTypes: {
+      summary: 'Read-only legacy visualization types.',
+      replaces: [{ api: 'plugin.visualizations.setup.registerReadOnlyVisType', plugins: 10 }],
+      since: '1.0',
+      extensionPoint: 'visualizations.ReadOnlyVisType',
     },
   },
   hostCalls: {},

@@ -2752,13 +2752,40 @@
       "version": "1.0",
       "status": "specified",
       "kinds": [
+        "manifest",
         "host_calls"
       ],
       "owner": "@elastic/search-ml-ux",
-      "description": "Non-streaming chat completion and inference connector lookup through Kibana.",
-      "pluginsUsing": 18,
+      "description": "Inference features as data; non-streaming chat completion and connector lookup through Kibana.",
+      "pluginsUsing": 19,
       "permissions": [],
       "operations": [
+        {
+          "name": "inferenceFeatures",
+          "role": "contribution",
+          "summary": "Inference features and their recommended endpoints.",
+          "since": "1.0",
+          "extensionPoint": "searchInferenceEndpoints.Feature",
+          "replaces": [
+            {
+              "api": "plugin.searchInferenceEndpoints.setup.features.register",
+              "plugins": 10
+            }
+          ]
+        },
+        {
+          "name": "getEndpointsForFeature",
+          "role": "hostCall",
+          "summary": "Endpoints chosen for a feature.",
+          "since": "1.0",
+          "scope": "any",
+          "replaces": [
+            {
+              "api": "plugin.searchInferenceEndpoints.start.endpoints.getForFeature",
+              "plugins": 7
+            }
+          ]
+        },
         {
           "name": "chatComplete",
           "role": "hostCall",
@@ -3119,7 +3146,7 @@
       ],
       "owner": "@elastic/kibana-dashboards",
       "description": "Embeddable schemas and reference pointers as data; batched transform callback.",
-      "pluginsUsing": 16,
+      "pluginsUsing": 26,
       "permissions": [],
       "operations": [
         {
@@ -3133,6 +3160,19 @@
             {
               "api": "plugin.embeddable.setup.registerEmbeddableServerDefinition",
               "plugins": 16
+            }
+          ]
+        },
+        {
+          "name": "readOnlyVisTypes",
+          "role": "contribution",
+          "summary": "Read-only legacy visualization types.",
+          "since": "1.0",
+          "extensionPoint": "visualizations.ReadOnlyVisType",
+          "replaces": [
+            {
+              "api": "plugin.visualizations.setup.registerReadOnlyVisType",
+              "plugins": 10
             }
           ]
         },
@@ -4523,18 +4563,18 @@
     "withRedesign": {
       "server": {
         "total": 240,
-        "auditApisMatched": 593,
+        "auditApisMatched": 596,
         "fully": {
-          "plugins": 84,
-          "locSharePct": 2.7
+          "plugins": 93,
+          "locSharePct": 2.8
         },
         "within2": {
-          "plugins": 145,
-          "locSharePct": 9.4
+          "plugins": 146,
+          "locSharePct": 9.5
         },
         "within5": {
-          "plugins": 177,
-          "locSharePct": 13.8
+          "plugins": 178,
+          "locSharePct": 14.3
         }
       },
       "public": {
@@ -4557,14 +4597,14 @@
     "withoutRedesign": {
       "server": {
         "total": 240,
-        "auditApisMatched": 586,
+        "auditApisMatched": 588,
         "fully": {
           "plugins": 65,
           "locSharePct": 1.9
         },
         "within2": {
-          "plugins": 140,
-          "locSharePct": 7.5
+          "plugins": 142,
+          "locSharePct": 8.2
         },
         "within5": {
           "plugins": 175,
@@ -4666,13 +4706,13 @@
         "modules": 37,
         "server": {
           "total": 240,
-          "auditApisMatched": 587,
+          "auditApisMatched": 589,
           "fully": {
             "plugins": 68,
             "locSharePct": 2.1
           },
           "within2": {
-            "plugins": 142,
+            "plugins": 143,
             "locSharePct": 9.1
           },
           "within5": {
@@ -4702,18 +4742,18 @@
         "modules": 43,
         "server": {
           "total": 240,
-          "auditApisMatched": 593,
+          "auditApisMatched": 596,
           "fully": {
-            "plugins": 84,
-            "locSharePct": 2.7
+            "plugins": 93,
+            "locSharePct": 2.8
           },
           "within2": {
-            "plugins": 145,
-            "locSharePct": 9.4
+            "plugins": 146,
+            "locSharePct": 9.5
           },
           "within5": {
-            "plugins": 177,
-            "locSharePct": 13.8
+            "plugins": 178,
+            "locSharePct": 14.3
           }
         },
         "public": {

@@ -56,7 +56,41 @@ export interface ChatCompleteResult {
   tokens?: { prompt: number; completion: number; total: number };
 }
 
+/** `InferenceFeatureConfig` of the inference management plugin, already plain data. */
+export interface InferenceFeatureDeclaration {
+  featureId: string;
+  parentFeatureId?: string;
+  featureName: string;
+  featureDescription: string;
+  taskType: string;
+  maxNumberOfEndpoints?: number;
+  recommendedEndpoints: Array<string | { id: string; parameters?: JsonObject }>;
+  isTechPreview?: boolean;
+  isBeta?: boolean;
+  ignoreGlobalDefault?: boolean;
+  allowTemplateRequiredModels?: boolean;
+  isHidden?: boolean;
+  visibilityCondition?: { key: string; value: string | number | boolean | null };
+}
+
+export interface InferenceContributions {
+  /**
+   * Inference features the plugin uses. Extension point `searchInferenceEndpoints.Feature`.
+   *
+   * Replaces `plugin.searchInferenceEndpoints.setup.features.register` (10 plugins).
+   */
+  inferenceFeatures: InferenceFeatureDeclaration[];
+}
+
 export interface InferenceHostCalls {
+  /**
+   * The endpoints an admin chose for a feature, resolved through parents and the global default.
+   *
+   * Replaces `plugin.searchInferenceEndpoints.start.endpoints.getForFeature` (7 plugins).
+   */
+  getEndpointsForFeature(params: {
+    featureId: string;
+  }): Promise<{ endpoints: Array<{ id: string; parameters?: JsonObject }> }>;
   /**
    * One chat completion, not streamed, as the current user.
    *
@@ -86,16 +120,32 @@ export interface InferenceHostCalls {
   listConnectors(params: Record<string, never>): Promise<{ connectors: InferenceConnectorWire[] }>;
 }
 
-export const INFERENCE_MODULE = defineModule<InferenceHostCalls, None, None>({
+export const INFERENCE_MODULE = defineModule<InferenceHostCalls, None, InferenceContributions>({
   name: 'inference',
   side: 'server',
   version: '1.0',
   status: 'specified',
-  kinds: ['host_calls'],
+  kinds: ['manifest', 'host_calls'],
   owner: '@elastic/search-ml-ux',
-  description: 'Non-streaming chat completion and inference connector lookup through Kibana.',
-  contributions: {},
+  description:
+    'Inference features as data; non-streaming chat completion and connector lookup through Kibana.',
+  contributions: {
+    inferenceFeatures: {
+      summary: 'Inference features and their recommended endpoints.',
+      replaces: [{ api: 'plugin.searchInferenceEndpoints.setup.features.register', plugins: 10 }],
+      since: '1.0',
+      extensionPoint: 'searchInferenceEndpoints.Feature',
+    },
+  },
   hostCalls: {
+    getEndpointsForFeature: {
+      summary: 'Endpoints chosen for a feature.',
+      replaces: [
+        { api: 'plugin.searchInferenceEndpoints.start.endpoints.getForFeature', plugins: 7 },
+      ],
+      since: '1.0',
+      scope: 'any',
+    },
     chatComplete: {
       summary: 'One chat completion, not streamed.',
       replaces: [
