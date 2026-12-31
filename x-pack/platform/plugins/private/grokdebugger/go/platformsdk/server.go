@@ -128,9 +128,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/init":
 		s.init(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/start":
-		s.lifecycle(w, r, s.plugin.Start)
+		s.lifecycle(w, r, "start", s.plugin.Start)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/stop":
-		s.lifecycle(w, r, s.plugin.Stop)
+		s.lifecycle(w, r, "stop", s.plugin.Stop)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/events":
 		s.events(w, r)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/http.routes@1/invoke":
@@ -348,7 +348,7 @@ func runInScope[T any](s *Server, r *http.Request, scope *Scope, fn func(ctx con
 	return res.value, nil
 }
 
-func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, fn func(context.Context, *Scope) error) {
+func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, name string, fn func(context.Context, *Scope) error) {
 	var env CallbackEnvelope
 	if err := s.readBody(w, r, &env); err != nil {
 		writeError(w, err)
@@ -359,6 +359,7 @@ func (s *Server) lifecycle(w http.ResponseWriter, r *http.Request, fn func(conte
 		writeError(w, sdkErr)
 		return
 	}
+	scope.Log.Info(name + " callback from Kibana")
 	_, sdkErr = runInScope(s, r, scope, func(ctx context.Context) (struct{}, error) {
 		if fn == nil {
 			return struct{}{}, nil
