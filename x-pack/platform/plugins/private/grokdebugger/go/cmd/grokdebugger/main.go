@@ -7,7 +7,7 @@
 
 // Command grokdebugger runs the Grok Debugger server plugin as a platform SDK plugin process.
 //
-//	KBN_SDK_SECRET=<32+ chars> KBN_SDK_LISTEN_PORT=4100 grokdebugger [-manifest path] [-print-manifest]
+//	KBN_SDK_SECRET=<32+ chars> KBN_SDK_LISTEN_PORT=4100 grokdebugger [-manifest path] [-print-manifest] [-print-manifest-hash]
 package main
 
 import (
@@ -21,19 +21,28 @@ import (
 
 func main() {
 	manifestPath := flag.String("manifest", "", "serve this manifest instead of the embedded one (for remotes and version tests)")
-	printManifest := flag.Bool("print-manifest", false, "print the embedded manifest and exit")
+	printManifest := flag.Bool("print-manifest", false, "print the embedded manifest and exit (the release's manifest file)")
+	printHash := flag.Bool("print-manifest-hash", false, "print the manifest identity (sha256 of its canonical JSON) and exit")
 	flag.Parse()
 
 	raw := grok.ManifestJSON()
-	if *printManifest {
-		_, _ = os.Stdout.Write(raw)
-		return
-	}
 	if *manifestPath != "" {
 		var err error
 		if raw, err = os.ReadFile(*manifestPath); err != nil {
 			fail(err)
 		}
+	}
+	if *printManifest {
+		_, _ = os.Stdout.Write(raw)
+		return
+	}
+	if *printHash {
+		hash, err := platformsdk.ManifestHash(raw)
+		if err != nil {
+			fail(err)
+		}
+		fmt.Println(hash)
+		return
 	}
 	manifest, err := platformsdk.ParseManifest(raw)
 	if err != nil {

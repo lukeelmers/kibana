@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -118,14 +117,35 @@ func TestLicense(t *testing.T) {
 }
 
 // The embedded copy must equal the manifest Kibana registers, as a JSON value.
-func TestManifestMatchesKibana(t *testing.T) {
-	registered, err := os.ReadFile("../../server/platform_sdk_manifest.json")
+// The Go release ships its own manifest file (Kibana reads it from `manifestPath`), so it may differ
+// from the manifest bundled with the Kibana build. The Grok Debugger UI in that build still calls the
+// routes the bundled manifest declares, so the release must serve each of them.
+func TestServesTheBundledRoutes(t *testing.T) {
+	bundled, err := os.ReadFile("../../server/platform_sdk_manifest.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var a, b any
-	if json.Unmarshal(registered, &a) != nil || json.Unmarshal(ManifestJSON(), &b) != nil || !reflect.DeepEqual(a, b) {
-		t.Fatal("grok/manifest.json differs from server/platform_sdk_manifest.json; copy it again")
+	var b struct {
+		ID          string `json:"id"`
+		Contributes struct {
+			Routes []struct{ ID, Method, Path string } `json:"routes"`
+		} `json:"contributes"`
+	}
+	if err := json.Unmarshal(bundled, &b); err != nil {
+		t.Fatal(err)
+	}
+	m, err := platformsdk.ParseManifest(ManifestJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != b.ID {
+		t.Fatalf("id %q, the bundled manifest is %q", m.ID, b.ID)
+	}
+	for _, want := range b.Contributes.Routes {
+		got, ok := m.Route(want.ID)
+		if !ok || got.Method != want.Method || got.Path != want.Path {
+			t.Errorf("route %s %s %s is not served", want.ID, want.Method, want.Path)
+		}
 	}
 }
 

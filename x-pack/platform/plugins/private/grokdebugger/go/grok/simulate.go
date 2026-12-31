@@ -19,9 +19,10 @@ import (
 	"github.com/elastic/kibana/src/platform/packages/shared/kbn-platform-sdk-go/platformsdk"
 )
 
-// manifestJSON is a copy of ../server/platform_sdk_manifest.json, the manifest Kibana registers
-// (a test keeps them equal; go:embed cannot reach outside this module). Kibana refuses a process
-// whose manifest differs.
+// manifestJSON is this release's manifest, grok/manifest.json. The release ships the same file next
+// to the binary and Kibana reads it (`placement.grokdebugger.manifestPath`), then checks by hash that
+// the process serves it. Without manifestPath Kibana uses the manifest bundled with its build
+// (../server/platform_sdk_manifest.json) and refuses this process unless the 2 hash the same.
 //
 //go:embed manifest.json
 var manifestJSON []byte
