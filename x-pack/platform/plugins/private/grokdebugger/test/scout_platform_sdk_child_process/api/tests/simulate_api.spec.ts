@@ -89,5 +89,46 @@ apiTest.describe(
       expect(response.body.structuredEvent).toStrictEqual(CUSTOM_PATTERN_TEST_DATA.structuredEvent);
       expect(response.body.error).toStrictEqual({});
     });
+
+    apiTest(
+      'rejects an invalid body with the same 400 as the in-process route',
+      async ({ apiClient }) => {
+        const response = await apiClient.post('api/grokdebugger/simulate', {
+          headers: {
+            ...COMMON_HEADERS,
+            ...adminApiCredentials.apiKeyHeader,
+          },
+          responseType: 'json',
+          body: JSON.stringify({ pattern: BUILT_IN_PATTERN_TEST_DATA.pattern }),
+        });
+
+        expect(response).toHaveStatusCode(400);
+        expect(response.body).toStrictEqual({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: '[request body.rawEvent]: expected value of type [string] but got [undefined]',
+        });
+      }
+    );
+
+    apiTest(
+      'returns the Elasticsearch error for an unknown grok pattern',
+      async ({ apiClient }) => {
+        const response = await apiClient.post('api/grokdebugger/simulate', {
+          headers: {
+            ...COMMON_HEADERS,
+            ...adminApiCredentials.apiKeyHeader,
+          },
+          responseType: 'json',
+          body: JSON.stringify({ rawEvent: 'x', pattern: '%{NOPE:x}' }),
+        });
+
+        expect(response).toHaveStatusCode(400);
+        expect(response.body.message).toBe(
+          "[patterns] Invalid regex pattern found in: [%{NOPE:x}]. Unable to find pattern [NOPE] in Grok's pattern dictionary"
+        );
+        expect(response.body.attributes.error.type).toBe('parse_exception');
+      }
+    );
   }
 );
