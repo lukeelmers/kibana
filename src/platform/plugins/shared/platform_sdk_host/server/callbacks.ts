@@ -132,7 +132,8 @@ export class CallbackFactory {
     return this.finish(scope, timeoutMs, {
       principal,
       license,
-      space: spaceFromBasePath(coreStart.http.basePath.get(request)),
+      // Core resolves the space on every request, fake ones included; the base path is a fallback.
+      space: request.spaceId ?? spaceFromBasePath(coreStart.http.basePath.get(request)),
       requestId: request.id,
     });
   }
