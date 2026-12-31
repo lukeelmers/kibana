@@ -7,16 +7,18 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import { Subject } from 'rxjs';
 import { httpServerMock } from '@kbn/core/server/mocks';
-import { createHarness, testDescriptor } from '../__fixtures__/harness';
+import { loggingSystemMock } from '@kbn/core/server/mocks';
+import { createHarness, type HarnessOptions } from '../__fixtures__/harness';
 import { testPlugin, testPluginManifest } from '../__fixtures__/test_plugin';
 import { InProcessBackend } from './in_process';
 
-async function startInProcess() {
-  const harness = createHarness();
+async function startInProcess(options?: HarnessOptions) {
+  const harness = createHarness(options);
   const plugin = harness.register(testPluginManifest);
   const backend = new InProcessBackend(
-    plugin.backendContext(testDescriptor, () => 'in-process:'),
+    harness.backendContext(plugin),
     harness.dispatcher,
     async () => testPlugin
   );
@@ -45,8 +47,90 @@ describe('in_process backend (through the registered routes)', () => {
         body: { hello: 'world' },
         principal: { username: 'elastic', roles: ['superuser'] },
         license: expect.objectContaining({ isActive: true, isAvailable: true }),
+        locale: 'en',
+        kind: 'request',
+      },
+      headers: {},
+    });
+    expect(harness.scopes.size).toBe(0);
+  });
+
+  it('runs the plugin route validators and answers 400 with their message', async () => {
+    const { harness } = await startInProcess();
+    const request = httpServerMock.createKibanaRequest({
+      method: 'post',
+      path: '/api/sdk_test_fixture/validated',
+      body: { n: 'x' },
+    });
+    const response = await harness.callRoute('post', '/api/sdk_test_fixture/validated', request);
+    expect(response.customError).toHaveBeenCalledWith({
+      statusCode: 400,
+      body: { message: '[n]: expected value of type [number]' },
+      headers: {},
+    });
+  });
+
+  it('forwards only allowlisted request headers and drops disallowed response headers', async () => {
+    const { harness } = await startInProcess();
+    const request = httpServerMock.createKibanaRequest({
+      method: 'get',
+      path: '/api/sdk_test_fixture/headers',
+      headers: {
+        authorization: 'Basic ZWxhc3RpYzpjaGFuZ2VtZQ==',
+        cookie: 'sid=1',
+        'kbn-xsrf': 'x',
       },
     });
+    const response = await harness.callRoute('get', '/api/sdk_test_fixture/headers', request);
+    expect(response.custom).toHaveBeenCalledWith({
+      statusCode: 200,
+      body: { headers: { 'kbn-xsrf': 'x' } },
+      headers: { etag: '"1"' },
+    });
+    expect(loggingSystemMock.collect(harness.logger).debug).toContainEqual([
+      'dropped response headers not allowed for SDK plugins: set-cookie, x-custom',
+    ]);
+  });
+
+  it('refuses asInternalUser to a plugin that did not declare the permission', async () => {
+    const { harness } = await startInProcess();
+    await expect(harness.callRoute('get', '/api/sdk_test_fixture/internal')).rejects.toMatchObject({
+      message: 'plugin "sdkTestFixture" does not have the "elasticsearch.internalUser" permission',
+    });
+    expect(
+      harness.coreStart.elasticsearch.client.asInternalUser.transport.request
+    ).not.toHaveBeenCalled();
+  });
+
+  it('ends a callback at its deadline with a structured timeout and aborts the scope', async () => {
+    const { harness } = await startInProcess({ callbackTimeoutMs: 200 });
+    const response = await harness.callRoute('get', '/api/sdk_test_fixture/slow');
+    expect(response.customError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 504,
+        body: expect.objectContaining({ attributes: { code: 'timeout' } }),
+      })
+    );
+    expect(harness.scopes.size).toBe(0);
+  });
+
+  it('aborts the callback when the end user goes away', async () => {
+    const { harness } = await startInProcess();
+    const request = httpServerMock.createKibanaRequest({
+      method: 'get',
+      path: '/api/sdk_test_fixture/slow',
+    });
+    // The request mock never aborts; give it an aborted$ the test controls.
+    const abort$ = new Subject<void>();
+    Object.defineProperty(request, 'events', { value: { ...request.events, aborted$: abort$ } });
+    const pending = harness.callRoute('get', '/api/sdk_test_fixture/slow', request);
+    setTimeout(() => abort$.next(), 50);
+    const response = await pending;
+    expect(response.customError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({ attributes: { code: 'aborted' } }),
+      })
+    );
     expect(harness.scopes.size).toBe(0);
   });
 
@@ -69,7 +153,7 @@ describe('in_process backend (through the registered routes)', () => {
   it('rejects responses that would not survive JSON (serialization guard)', async () => {
     const { harness } = await startInProcess();
     await expect(harness.callRoute('get', '/api/sdk_test_fixture/date')).rejects.toThrow(
-      'http_routes_v1_invoke response is not JSON-serializable: http_routes_v1_invoke response.response.body.when is an instance of Date'
+      'is an instance of Date'
     );
   });
 
@@ -84,7 +168,7 @@ describe('in_process backend (through the registered routes)', () => {
     const harness = createHarness();
     const plugin = harness.register(testPluginManifest);
     const backend = new InProcessBackend(
-      plugin.backendContext(testDescriptor, () => 'in-process:'),
+      harness.backendContext(plugin),
       harness.dispatcher,
       async () => ({ ...testPlugin, manifest: { ...testPluginManifest, version: '2.0.0' } })
     );
@@ -109,7 +193,10 @@ describe('route registration', () => {
 
   it('answers 503 with the structured error when negotiation failed', async () => {
     const harness = createHarness();
-    harness.register({ ...testPluginManifest, needs: { ...testPluginManifest.needs, tasks: 1 } });
+    harness.register({
+      ...testPluginManifest,
+      needs: { ...testPluginManifest.needs, tasks: '1.0' },
+    });
     const response = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
     expect(response.customError).toHaveBeenCalledWith({
       statusCode: 503,
@@ -118,7 +205,7 @@ describe('route registration', () => {
           'plugin "sdkTestFixture" is not compatible with this Kibana: host does not serve module "tasks"',
         attributes: {
           code: 'incompatible',
-          details: { missingModules: ['tasks'], unsupportedMajors: [] },
+          details: { missingModules: ['tasks'], unsupportedVersions: [] },
         },
       },
     });

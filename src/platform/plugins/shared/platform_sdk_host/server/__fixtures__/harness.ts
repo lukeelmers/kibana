@@ -16,9 +16,17 @@ import {
 import type { RequestHandler } from '@kbn/core/server';
 import { licenseMock } from '@kbn/licensing-plugin/common/licensing.mock';
 import { licensingMock } from '@kbn/licensing-plugin/server/mocks';
-import { negotiate, type HostDescriptor, type PluginManifest } from '@kbn/platform-sdk';
-import { generateSecret } from '@kbn/platform-sdk-node';
+import {
+  MODULE_CATALOG,
+  negotiate,
+  type HostDescriptor,
+  type PluginManifest,
+} from '@kbn/platform-sdk';
+import { generateSecret, type PluginDefinition } from '@kbn/platform-sdk-node';
+import type { BackendContext } from '../backends/types';
+import { CallbackFactory } from '../callbacks';
 import { HostApiDispatcher } from '../host_api/dispatcher';
+import { HOST_MODULES } from '../host_api/modules';
 import { HostApiServer } from '../host_api/server';
 import { RegisteredPlugin } from '../registered_plugin';
 import { registerManifestRoutes } from '../routes';
@@ -27,12 +35,23 @@ import type { Placement } from '../types';
 
 export const testDescriptor: HostDescriptor = {
   protocol: [1],
-  modules: { logging: [1], config: [1], 'http.routes': [1], elasticsearch: [1], licensing: [1], identity: [1] },
-  info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: true },
+  modules: Object.fromEntries(
+    MODULE_CATALOG.filter((entry) => entry.status === 'implemented').map((entry) => [
+      entry.name,
+      [...entry.versions],
+    ])
+  ),
+  info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: true, instanceId: 'test' },
 };
 
+export interface HarnessOptions {
+  callbackTimeoutMs?: number;
+  maxScopeLifetimeMs?: number;
+  maxBodyBytes?: number;
+}
+
 /** The host pieces wired together with Kibana mocks, without starting Kibana. */
-export function createHarness() {
+export function createHarness(options: HarnessOptions = {}) {
   const scopes = new ScopeStore();
   const coreStart = coreMock.createStart();
   const licensing = licensingMock.createStart();
@@ -40,33 +59,66 @@ export function createHarness() {
   const logger = loggingSystemMock.createLogger();
   const plugins = new Map<string, RegisteredPlugin>();
   const dispatcher = new HostApiDispatcher({
+    modules: HOST_MODULES,
     getTarget: (id) => plugins.get(id),
     scopes,
-    getCoreStart: () => coreStart,
-    getLicensing: () => licensing,
-    descriptor: testDescriptor,
+    services: {
+      coreStart: () => coreStart,
+      getLicensing: () => licensing,
+      descriptor: testDescriptor,
+    },
   });
-  const apiServer = new HostApiServer(dispatcher, logger, { host: '127.0.0.1', port: 0, dev: true });
+  const apiServer = new HostApiServer(dispatcher, logger, {
+    host: '127.0.0.1',
+    port: 0,
+    dev: true,
+  });
+  let apiServerStarted = false;
+  const callbacks = new CallbackFactory({
+    scopes,
+    hostUrl: () => (apiServerStarted ? apiServer.url : 'in-process:'),
+    getLicensing: () => licensing,
+    locale: () => 'en',
+    callbackTimeoutMs: options.callbackTimeoutMs ?? 30_000,
+    maxScopeLifetimeMs: options.maxScopeLifetimeMs ?? 60_000,
+    maxBodyBytes: options.maxBodyBytes ?? 1024 * 1024,
+  });
   const router = httpServiceMock.createRouter();
 
-  const register = (manifest: PluginManifest, placement: Placement = { mode: 'in_process' }) => {
+  const register = (
+    manifest: PluginManifest,
+    placement: Placement = { mode: 'in_process' },
+    secret = generateSecret()
+  ) => {
     const plugin = new RegisteredPlugin(
       manifest,
       placement,
-      generateSecret(),
+      secret,
       {},
       logger,
-      negotiate(manifest, testDescriptor)
+      negotiate(manifest, testDescriptor),
+      manifest.permissions ?? []
     );
     plugins.set(manifest.id, plugin);
     registerManifestRoutes(router, plugin, {
-      scopes,
+      callbacks,
       getCoreStart: async () => coreStart,
-      getLicensing: () => licensing,
       requestReadyTimeoutMs: 20_000,
     });
     return plugin;
   };
+
+  /** The context a backend gets from the host plugin for `plugin`. */
+  const backendContext = (plugin: RegisteredPlugin, startupTimeoutMs = 30_000): BackendContext => ({
+    pluginId: plugin.id,
+    manifest: plugin.manifest,
+    secret: plugin.secret,
+    logger: plugin.logger,
+    relog: (record) => plugin.relog(record),
+    buildInitRequest: () => plugin.buildInitRequest(testDescriptor),
+    openBackground: () => callbacks.openBackground(plugin),
+    startupTimeoutMs,
+  });
 
   /** Finds the handler the host registered for `method path`. */
   const handlerFor = (method: 'get' | 'post', path: string) => {
@@ -86,6 +138,11 @@ export function createHarness() {
     return response;
   };
 
+  const startApiServer = async () => {
+    await apiServer.start();
+    apiServerStarted = true;
+  };
+
   return {
     scopes,
     coreStart,
@@ -93,9 +150,16 @@ export function createHarness() {
     logger,
     dispatcher,
     apiServer,
+    startApiServer,
+    callbacks,
     router,
     register,
+    plugins: () => plugins.values(),
+    backendContext,
     handlerFor,
     callRoute,
   };
 }
+
+export type Harness = ReturnType<typeof createHarness>;
+export type { PluginDefinition };

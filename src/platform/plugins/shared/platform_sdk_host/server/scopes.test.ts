@@ -8,43 +8,71 @@
  */
 
 import { httpServerMock } from '@kbn/core/server/mocks';
-import { ScopeStore } from './scopes';
+import { ScopeStore, type OpenScopeOptions } from './scopes';
+
+const request = (overrides: Partial<OpenScopeOptions> = {}): OpenScopeOptions => ({
+  pluginId: 'p',
+  kind: 'request',
+  request: httpServerMock.createKibanaRequest(),
+  lifetimeMs: 60_000,
+  maxBodyBytes: 1024,
+  ...overrides,
+});
 
 describe('ScopeStore', () => {
-  it('resolves an open scope to the original request', () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('resolves an open scope by its opaque token to the original request', () => {
     const store = new ScopeStore();
-    const request = httpServerMock.createKibanaRequest();
-    const scope = store.openScope('p', request);
-    expect(scope.id).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(store.getScope(scope.id, 'p').request).toBe(request);
+    const options = request();
+    const scope = store.openScope(options);
+    expect(scope.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(scope.id).toMatch(/^[0-9a-f]{16}$/);
+    const lookup = store.lookup(scope.token);
+    expect(lookup.state === 'open' && lookup.scope.request).toBe(options.request);
   });
 
-  it('refuses scopes of another plugin', () => {
+  it('does not resolve the scope id, an unknown token or no token', () => {
     const store = new ScopeStore();
-    const scope = store.openScope('p', httpServerMock.createKibanaRequest());
-    expect(() => store.getScope(scope.id, 'other')).toThrow(
-      expect.objectContaining({ code: 'unauthorized' })
-    );
+    const scope = store.openScope(request());
+    expect(store.lookup(scope.id)).toEqual({ state: 'unknown' });
+    expect(store.lookup('never-existed')).toEqual({ state: 'unknown' });
+    expect(store.lookup(undefined)).toEqual({ state: 'unknown' });
   });
 
-  it('aborts on close and rejects later use with scope_closed', () => {
+  it('refuses a request scope without a request, and opens background scopes without one', () => {
     const store = new ScopeStore();
-    const scope = store.openScope('p', httpServerMock.createKibanaRequest());
-    store.closeScope(scope.id);
+    expect(() => store.openScope(request({ request: undefined }))).toThrow(/needs a KibanaRequest/);
+    const scope = store.openScope(request({ kind: 'background', request: undefined }));
+    expect(scope.request).toBeUndefined();
+  });
+
+  it('aborts on close and remembers the token as closed', () => {
+    const store = new ScopeStore();
+    const scope = store.openScope(request());
+    store.closeScope(scope);
+    store.closeScope(scope);
     expect(scope.controller.signal.aborted).toBe(true);
-    expect(() => store.getScope(scope.id, 'p')).toThrow(
-      expect.objectContaining({ code: 'scope_closed', message: `scope ${scope.id} is closed` })
-    );
-    expect(() => store.getScope('never-existed', 'p')).toThrow(
-      expect.objectContaining({ code: 'scope_closed', message: 'scope never-existed is unknown or closed' })
-    );
+    expect(store.lookup(scope.token)).toEqual({ state: 'closed', pluginId: 'p' });
     expect(store.size).toBe(0);
+  });
+
+  it('closes a scope at its maximum lifetime', () => {
+    jest.useFakeTimers();
+    const store = new ScopeStore();
+    const scope = store.openScope(request({ lifetimeMs: 1000 }));
+    expect(scope.deadline).toBe(Date.now() + 1000);
+    jest.advanceTimersByTime(999);
+    expect(store.lookup(scope.token).state).toBe('open');
+    jest.advanceTimersByTime(1);
+    expect(store.lookup(scope.token).state).toBe('closed');
+    expect(scope.controller.signal.aborted).toBe(true);
   });
 
   it('closeAll aborts every open scope', () => {
     const store = new ScopeStore();
-    const a = store.openScope('p', httpServerMock.createKibanaRequest());
-    const b = store.openScope('q', httpServerMock.createKibanaRequest());
+    const a = store.openScope(request());
+    const b = store.openScope(request({ pluginId: 'q' }));
     store.closeAll();
     expect(a.controller.signal.aborted && b.controller.signal.aborted).toBe(true);
     expect(store.size).toBe(0);
