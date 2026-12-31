@@ -18,6 +18,7 @@ import {
   type ContractInvokeRequest,
   type ContractInvokeResponse,
   type HostInfo,
+  type LogLevel,
   type HostOperationId,
   type HostOperationTypes,
   type HttpRoutesInvokeRequest,
@@ -66,9 +67,20 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 /** With `logToHost`, a scope's queued records are sent early once this many are waiting. */
 const LOG_BATCH_SIZE = 50;
 
+/**
+ * With `logToHost`, records produced outside any scope wait here (oldest dropped past this) and
+ * are sent with the next scope's records.
+ */
+const MAX_UNSCOPED_LOGS = 1000;
+
+/** Most verbose first, as in `LOG_LEVELS`. */
+const LEVEL_ORDER: LogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
+
 interface ScopeState {
   hostUrl: string;
   token: string;
+  /** Epoch ms after which no host call is made for the scope. */
+  deadline: number;
   controller: AbortController;
   /** Records waiting for `logging_v1_write` (only with `logToHost`). */
   logs: LogRecord[];
@@ -79,9 +91,13 @@ export interface PluginRuntimeOptions {
   /** Shared secret for this plugin: verified on callbacks, sent on host calls. */
   secret: string;
   transport: HostTransport;
-  /** Receives records produced outside a scope, and every record unless `logToHost` is set. */
+  /** Receives records produced outside a scope, and every record unless logs go to the host. */
   logSink: LogSink;
-  /** Send records produced in a scope to the host with `logging_v1_write` (url placement). */
+  /**
+   * Send records to the host with `logging_v1_write` (`true`), write them to `logSink` (`false`),
+   * or follow `stdoutCaptured` from init (undefined, the default): records go to the host when
+   * Kibana does not read the process's stdout.
+   */
   logToHost?: boolean;
 }
 
@@ -100,7 +116,12 @@ export class PluginRuntime {
   private implementation?: PluginImplementation;
   private setupPromise?: Promise<void>;
   private initConfig?: { json: string };
-  private hostInfo?: HostInfo;
+  /** Init data per Kibana (`host.info.instanceId`): several Kibanas may share this process. */
+  private readonly hosts = new Map<string, { info: HostInfo; logLevel?: LogLevel }>();
+  /** From the last init, when `logToHost` is not set explicitly. */
+  private stdoutCaptured = true;
+  private unscopedLogs: LogRecord[] = [];
+  private droppedUnscopedLogs = 0;
 
   constructor(private readonly options: PluginRuntimeOptions) {
     this.manifestData = options.definition.manifest;
@@ -114,9 +135,19 @@ export class PluginRuntime {
     return this.manifestData.id;
   }
 
-  /** Whether error envelopes should carry stacks (host in dev mode). */
-  public get includeStacks() {
-    return this.hostInfo?.dev === true;
+  /**
+   * Whether an error envelope for a callback from Kibana `instanceId` may carry a stack (that Kibana
+   * runs in dev mode). Unknown instance: only if every known Kibana is in dev mode.
+   */
+  includeStacksFor(instanceId: unknown) {
+    const host = typeof instanceId === 'string' ? this.hosts.get(instanceId) : undefined;
+    if (host) return host.info.dev === true;
+    const all = [...this.hosts.values()];
+    return all.length > 0 && all.every((h) => h.info.dev === true);
+  }
+
+  private get logToHost() {
+    return this.options.logToHost ?? !this.stdoutCaptured;
   }
 
   /** Number of open scopes, for tests and diagnostics. */
@@ -196,7 +227,7 @@ export class PluginRuntime {
   async init(request: PluginInitRequest): Promise<PluginInitResponse> {
     if (request?.pluginId !== this.pluginId) {
       throw new PlatformSdkError(
-        'bad_request',
+        'incompatible',
         `init is for "${request?.pluginId}", not "${this.pluginId}"`
       );
     }
@@ -222,9 +253,22 @@ export class PluginRuntime {
         'init carries a different config than the one this process was set up with; restart the process to change config'
       );
     }
-    this.hostInfo = request.host.info;
-    if (request.logLevel) {
-      this.logger.setLevel(request.logLevel);
+    // Per Kibana: dev mode and log level are decided per callback's `host.instanceId`. The logger
+    // runs at the most verbose level any Kibana asked for.
+    this.hosts.set(String(request.host?.info?.instanceId), {
+      info: request.host.info,
+      logLevel: request.logLevel,
+    });
+    const levels = [...this.hosts.values()]
+      .map((h) => h.logLevel)
+      .filter((level): level is LogLevel => level !== undefined);
+    if (levels.length > 0) {
+      this.logger.setLevel(
+        LEVEL_ORDER[Math.min(...levels.map((level) => LEVEL_ORDER.indexOf(level)))]
+      );
+    }
+    if (typeof request.stdoutCaptured === 'boolean') {
+      this.stdoutCaptured = request.stdoutCaptured;
     }
 
     if (!this.setupPromise) {
@@ -410,6 +454,11 @@ export class PluginRuntime {
     if (this.scopes.has(data.id)) {
       throw new PlatformSdkError('bad_request', `scope ${data.id} is already open`);
     }
+    // A deadline already past: Kibana has stopped waiting, so nothing runs (no handler, no host
+    // call). Checked before the scope opens, as the spec requires.
+    if (data.deadline <= Date.now()) {
+      throw new PlatformSdkError('timeout', `scope ${data.id} passed its deadline`);
+    }
 
     const controller = new AbortController();
     const onAbort = () => controller.abort();
@@ -423,7 +472,13 @@ export class PluginRuntime {
       // setTimeout overflows above 2^31-1 ms (Node warns and fires after 1 ms).
       Math.min(MAX_TIMER_MS, Math.max(0, data.deadline - Date.now()))
     );
-    const state: ScopeState = { hostUrl: host.url, token: data.token, controller, logs: [] };
+    const state: ScopeState = {
+      hostUrl: host.url,
+      token: data.token,
+      deadline: data.deadline,
+      controller,
+      logs: [],
+    };
     this.scopes.set(data.id, state);
     const soCall: SavedObjectsCall = (operationId, body) =>
       this.callHost(operationId, body, data.id);
@@ -445,6 +500,10 @@ export class PluginRuntime {
         asCurrentUser: this.es.forScope('currentUser', data.id),
         asInternalUser: this.es.forScope('internalUser', data.id),
         asTaskUser: this.es.forScope('taskUser', data.id),
+        withOptions: (options) => ({
+          asCurrentUser: this.es.forScope('currentUser', data.id, options),
+          asTaskUser: this.es.forScope('taskUser', data.id, options),
+        }),
       },
       identity: {
         getCurrentUser: async () =>
@@ -522,6 +581,11 @@ export class PluginRuntime {
           : `scope ${scopeId} is unknown`
       );
     }
+    // Checked before every host call: the deadline timer may not have fired yet.
+    if (Date.now() >= state.deadline) {
+      state.controller.abort();
+      throw new PlatformSdkError('timeout', `scope ${scopeId} passed its deadline`);
+    }
     return { hostUrl: state.hostUrl, scopeToken: state.token, signal: state.controller.signal };
   }
 
@@ -543,11 +607,23 @@ export class PluginRuntime {
     return this.options.transport.call(operationId, body, this.callContext(scopeId));
   }
 
-  /** Records produced in an open scope go to the host when `logToHost` is set; others to the sink. */
+  /**
+   * When logs go to the host: records produced in an open scope are queued on it and sent before
+   * the callback returns; records produced outside any scope (startup, timers) wait in a bounded
+   * queue and go with the next scope's records. Otherwise every record goes to the sink (stdout).
+   */
   private routeLogRecord(record: LogRecord) {
-    const state = record.scopeId !== undefined ? this.scopes.get(record.scopeId) : undefined;
-    if (!this.options.logToHost || !state) {
+    if (!this.logToHost) {
       this.options.logSink(record);
+      return;
+    }
+    const state = record.scopeId !== undefined ? this.scopes.get(record.scopeId) : undefined;
+    if (!state) {
+      this.unscopedLogs.push(record);
+      if (this.unscopedLogs.length > MAX_UNSCOPED_LOGS) {
+        this.unscopedLogs.shift();
+        this.droppedUnscopedLogs++;
+      }
       return;
     }
     state.logs.push(record);
@@ -557,6 +633,24 @@ export class PluginRuntime {
   }
 
   private async flushLogs(state: ScopeState) {
+    if (this.logToHost && this.unscopedLogs.length > 0) {
+      const dropped = this.droppedUnscopedLogs;
+      state.logs = [
+        ...(dropped > 0
+          ? [
+              {
+                '@timestamp': new Date().toISOString(),
+                level: 'warn' as const,
+                message: `${dropped} log records produced outside a scope were dropped`,
+              },
+            ]
+          : []),
+        ...this.unscopedLogs,
+        ...state.logs,
+      ];
+      this.unscopedLogs = [];
+      this.droppedUnscopedLogs = 0;
+    }
     if (state.logs.length === 0) return;
     const records = state.logs;
     state.logs = [];

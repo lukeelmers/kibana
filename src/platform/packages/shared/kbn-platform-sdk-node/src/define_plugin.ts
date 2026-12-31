@@ -29,6 +29,7 @@ import type {
   TasksEnsureScheduledResponse,
   TasksRunResponse,
 } from '@kbn/platform-sdk';
+import type { ElasticsearchClientOptions } from './elasticsearch_client';
 import type { SdkSavedObjectsClient } from './saved_objects_client';
 
 /**
@@ -95,6 +96,15 @@ export interface Scope {
      * `credentials: 'request'`). Fails with `not_available` outside such a task run.
      */
     readonly asTaskUser: ElasticsearchClient;
+    /**
+     * elasticsearch 1.2: `currentUser` and `taskUser` clients with cross-project routing
+     * (`projectRouting`) and/or secondary authorization (`secondaryAuth`, as core's
+     * `asSecondaryAuthUser`; needs `elasticsearch.internalUser`). Needs `elasticsearch: "1.2"`.
+     */
+    withOptions(options: ElasticsearchClientOptions): {
+      readonly asCurrentUser: ElasticsearchClient;
+      readonly asTaskUser: ElasticsearchClient;
+    };
   };
   /** identity: fails with `not_available` in a background scope. */
   readonly identity: { getCurrentUser(): Promise<CurrentUser | null> };

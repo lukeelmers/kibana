@@ -40,6 +40,7 @@ const manifest: PluginManifest = {
       { id: 'slow', method: 'get', path: '/api/test/slow', security: noAuthz },
       { id: 'license', method: 'get', path: '/api/test/license', security: noAuthz },
       { id: 'log', method: 'get', path: '/api/test/log', security: noAuthz },
+      { id: 'routed', method: 'get', path: '/api/test/routed', security: noAuthz },
     ],
   },
 };
@@ -107,6 +108,14 @@ const definition = definePlugin<{ greeting: string }>({
           scope.logger.info('in scope');
           return response.ok();
         },
+        routed: async (_request, scope, response) => {
+          const client = scope.elasticsearch.withOptions({
+            projectRouting: { mode: 'space' },
+            secondaryAuth: true,
+          }).asCurrentUser;
+          await client.search({ index: 'logs-*' });
+          return response.ok();
+        },
       },
     };
   },
@@ -142,13 +151,14 @@ const initRequest: PluginInitRequest = {
     info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: false, instanceId: 'i' },
   },
   logLevel: 'info',
+  stdoutCaptured: true,
 };
 
 let scopeCounter = 0;
 function envelope(kind: ScopeKind = 'request', deadlineMs = 60_000): CallbackEnvelope {
   scopeCounter++;
   return {
-    host: { url: `http://host-${scopeCounter}.test`, protocol: 1 },
+    host: { url: `http://host-${scopeCounter}.test`, protocol: 1, instanceId: 'i' },
     scope: {
       id: `scope-${scopeCounter}`,
       token: generateSecret(),
@@ -242,7 +252,7 @@ describe('PluginRuntime', () => {
       const fresh = createRuntime();
       await expect(
         fresh.handle('plugin_init', { ...initRequest, pluginId: 'other' })
-      ).rejects.toMatchObject({ code: 'bad_request' });
+      ).rejects.toMatchObject({ code: 'incompatible' });
       await expect(
         fresh.handle('plugin_init', { ...initRequest, protocol: 2 })
       ).rejects.toMatchObject({
@@ -488,6 +498,84 @@ describe('PluginRuntime', () => {
     ]);
     expect(write?.options.scopeToken).toBe(request.scope.token);
     expect(sink.filter((record) => record.message === 'in scope')).toHaveLength(0);
+  });
+
+  it('runs nothing when the deadline already passed', async () => {
+    const calls = transport.calls.length;
+    await expect(
+      runtime.handle('http_routes_v1_invoke', invoke('slow', null, -1))
+    ).rejects.toMatchObject({ code: 'timeout' });
+    expect(transport.calls.length).toBe(calls);
+    expect(runtime.openScopeCount).toBe(0);
+  });
+
+  it('makes no host call once the deadline passed, even before the timer fired', async () => {
+    const request = invoke('slow', null, 10);
+    const now = Date.now();
+    // The scope opens before its deadline (deadline check, timer); the host call comes after it.
+    const clock = jest
+      .spyOn(Date, 'now')
+      .mockReturnValueOnce(now)
+      .mockReturnValueOnce(now)
+      .mockReturnValue(now + 20);
+    try {
+      transport.handlers.identity_v1_getCurrentUser = () => ({ user: null });
+      await expect(runtime.handle('http_routes_v1_invoke', request)).rejects.toMatchObject({
+        code: 'timeout',
+      });
+      expect(transport.calls.some((c) => c.operationId === 'identity_v1_getCurrentUser')).toBe(
+        false
+      );
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps host info per Kibana instance', async () => {
+    await runtime.handle('plugin_init', {
+      ...initRequest,
+      host: {
+        ...initRequest.host,
+        info: { ...initRequest.host.info, instanceId: 'dev', dev: true },
+      },
+    });
+    expect(runtime.includeStacksFor('dev')).toBe(true);
+    expect(runtime.includeStacksFor('i')).toBe(false);
+    expect(runtime.includeStacksFor(undefined)).toBe(false);
+  });
+
+  it('sends elasticsearch 1.2 options with the request', async () => {
+    transport.handlers.elasticsearch_v1_request = () => ({
+      statusCode: 200,
+      headers: {},
+      body: { hits: { hits: [] } },
+    });
+    await runtime.handle('http_routes_v1_invoke', invoke('routed'));
+    const call = transport.calls.find((c) => c.operationId === 'elasticsearch_v1_request');
+    expect(call?.body).toMatchObject({
+      as: 'currentUser',
+      projectRouting: { mode: 'space' },
+      secondaryAuth: true,
+    });
+  });
+
+  it('follows stdoutCaptured, and queues records produced outside a scope for the next one', async () => {
+    const following = new PluginRuntime({
+      definition,
+      secret,
+      transport,
+      logSink: (record) => sink.push(record),
+    });
+    await following.handle('plugin_init', { ...initRequest, stdoutCaptured: false });
+    transport.handlers.logging_v1_write = (body) => ({ accepted: body.records.length });
+    following.logger.info('outside');
+    expect(sink.filter((record) => record.message === 'outside')).toHaveLength(0);
+    await following.handle('http_routes_v1_invoke', invoke('log'));
+    const write = transport.calls.find((call) => call.operationId === 'logging_v1_write');
+    expect(write?.body.records.map((record: LogRecord) => record.message)).toEqual([
+      'outside',
+      'in scope',
+    ]);
   });
 
   it('falls back to stdout when the host does not take the log records', async () => {

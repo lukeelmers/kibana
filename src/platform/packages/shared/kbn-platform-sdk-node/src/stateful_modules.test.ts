@@ -116,13 +116,14 @@ const initRequest: PluginInitRequest = {
     info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: false, instanceId: 'i' },
   },
   logLevel: 'info',
+  stdoutCaptured: true,
 };
 
 let counter = 0;
 function envelope(kind: ScopeKind, task?: TaskInstanceData): CallbackEnvelope {
   counter++;
   return {
-    host: { url: 'http://host.test', protocol: 1 },
+    host: { url: 'http://host.test', protocol: 1, instanceId: 'i' },
     scope: {
       id: `scope-${counter}`,
       token: generateSecret(),
