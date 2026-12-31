@@ -1,5 +1,5 @@
 {
-  "sha1": "",
+  "sha1": "a27792c70b00b04e9ce8df57002c840588f0830d",
   "testChannels": [
     "ci-on-commit"
   ],
@@ -41,6 +41,32 @@
         "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_child_process/api/tests/simulate_api.spec.ts",
         "line": 64,
         "column": 21
+      }
+    },
+    {
+      "id": "41a399c53a0738d-7c0959bb9688a34",
+      "title": "POST api/grokdebugger/simulate (child_process placement) rejects an invalid body with the same 400 as the in-process route",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_child_process/api/tests/simulate_api.spec.ts",
+        "line": 81,
+        "column": 20
+      }
+    },
+    {
+      "id": "41a399c53a0738d-01bda8ac84551c8",
+      "title": "POST api/grokdebugger/simulate (child_process placement) returns the Elasticsearch error for an unknown grok pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_child_process/api/tests/simulate_api.spec.ts",
+        "line": 101,
+        "column": 25
       }
     }
   ]
