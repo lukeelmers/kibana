@@ -8,36 +8,44 @@
  */
 
 /**
- * Builds the remote into ./target: bundle.js plus manifest.json.
+ * Builds the remote into ./target: bundle.js, its source map and manifest.json.
  *
  *   node examples/remote_apps/hello_remote/build.js
  *
- * Deliberately standalone: it only needs @rspack/core and @kbn/platform-sdk-browser,
- * uses no Kibana build tooling and does not link the Kibana npm DLL. The packages
- * in the SDK's shared dependency allowlist are mapped to the host's
- * window.__kbnSharedDeps__ globals; everything else is bundled.
+ * Deliberately standalone: it only needs @rspack/core, semver and @kbn/platform-sdk-browser,
+ * uses no Kibana build tooling and does not link the Kibana npm DLL. The packages in the SDK's
+ * shared dependency allowlist are mapped to the host's window.__kbnSharedDeps__ globals;
+ * everything else is bundled.
+ *
+ * The manifest gets:
+ * - `shared`: one entry per shared package the bundle actually imports. The range is `^<version
+ *   built against>` unless HELLO_REMOTE_SHARED (JSON, package to range) declares a range the
+ *   author has tested, e.g. '{"@elastic/eui":">=123.6.0 <125"}'. A declared range must include
+ *   the version the bundle was built against.
+ * - `bundle.files`: every emitted file with its sha512 integrity value.
+ *
+ * HELLO_REMOTE_OUT overrides the output directory.
  */
 
+const Crypto = require('crypto');
 const Fs = require('fs');
 const Path = require('path');
 const { rspack } = require('@rspack/core');
+const semver = require('semver');
 const sharedDependencies = require('@kbn/platform-sdk-browser/src/shared_dependencies.json');
 const baseManifest = require('./manifest.base.json');
 
-const outputDir = Path.resolve(__dirname, 'target');
+const outputDir = Path.resolve(process.env.HELLO_REMOTE_OUT || Path.join(__dirname, 'target'));
 const entry = 'bundle.js';
+const declaredRanges = JSON.parse(process.env.HELLO_REMOTE_SHARED || '{}');
 
-// import specifier -> host global, e.g. 'react' -> '__kbnSharedDeps__.React'
-const externals = Object.assign({}, ...Object.values(sharedDependencies));
-
-// the remote supports any host whose shared packages are semver-compatible with
-// the versions it was built and tested against
-const shared = Object.fromEntries(
-  Object.keys(sharedDependencies).map((name) => [
-    name,
-    `^${JSON.parse(Fs.readFileSync(require.resolve(`${name}/package.json`), 'utf8')).version}`,
-  ])
+// import specifier -> [package, host global], e.g. 'react' -> ['react', '__kbnSharedDeps__.React']
+const externalsBySpecifier = new Map(
+  Object.entries(sharedDependencies).flatMap(([name, specifiers]) =>
+    Object.entries(specifiers).map(([specifier, global]) => [specifier, [name, global]])
+  )
 );
+const usedSharedPackages = new Set();
 
 const config = {
   mode: 'production',
@@ -54,7 +62,14 @@ const config = {
     extensions: ['.tsx', '.ts', '.js'],
   },
   externalsType: 'var',
-  externals,
+  externals: [
+    ({ request }, callback) => {
+      const external = externalsBySpecifier.get(request);
+      if (!external) return callback();
+      usedSharedPackages.add(external[0]);
+      return callback(null, external[1]);
+    },
+  ],
   module: {
     rules: [
       {
@@ -76,6 +91,12 @@ const config = {
   performance: { hints: false },
 };
 
+const installedVersion = (name) =>
+  JSON.parse(Fs.readFileSync(require.resolve(`${name}/package.json`), 'utf8')).version;
+
+const sri = (file) =>
+  `sha512-${Crypto.createHash('sha512').update(Fs.readFileSync(file)).digest('base64')}`;
+
 rspack(config).run((error, stats) => {
   if (error || stats.hasErrors()) {
     // eslint-disable-next-line no-console
@@ -84,11 +105,32 @@ rspack(config).run((error, stats) => {
     return;
   }
 
-  const manifest = { ...baseManifest, shared, bundle: { entry } };
+  const shared = {};
+  for (const name of [...usedSharedPackages].sort()) {
+    const built = installedVersion(name);
+    const range = declaredRanges[name] ?? `^${built}`;
+    if (!semver.satisfies(built, range)) {
+      // eslint-disable-next-line no-console
+      console.error(`Declared range ${range} for ${name} does not include ${built}`);
+      process.exitCode = 1;
+      return;
+    }
+    shared[name] = range;
+  }
+
+  const files = {};
+  // output.clean empties the directory first, so it holds exactly what this build emitted
+  for (const name of Fs.readdirSync(outputDir).sort()) {
+    files[name] = sri(Path.join(outputDir, name));
+  }
+
+  const manifest = { ...baseManifest, shared, bundle: { entry, files } };
   Fs.writeFileSync(Path.join(outputDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
   // eslint-disable-next-line no-console
   console.log(stats.toString({ colors: true, all: false, assets: true }));
   // eslint-disable-next-line no-console
   console.log(`\nBuilt ${manifest.id}@${manifest.version} into ${outputDir}`);
+  // eslint-disable-next-line no-console
+  console.log(`shared: ${JSON.stringify(shared)}`);
 });

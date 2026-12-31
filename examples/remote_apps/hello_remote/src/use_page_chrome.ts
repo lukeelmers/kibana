@@ -17,7 +17,7 @@ export const usePageChrome = (pageTitle: string) => {
 
   useEffect(() => {
     sdk.chrome.setBreadcrumbs([
-      { text: t('title'), href: sdk.navigation.getUrlForApp(manifest.app.id) },
+      { text: t('title'), href: sdk.navigation.getUrlForApp(manifest.contributes.app.id) },
       { text: pageTitle },
     ]);
     sdk.chrome.setDocTitle(`${pageTitle} - ${t('title')}`);

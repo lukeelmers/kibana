@@ -45,9 +45,15 @@ export const StatusView = () => {
             text: response.status.overall.summary,
           });
         }
-      } catch (e) {
-        setError(e.message);
-        sdk.notifications.danger({ title: t('refreshFailed'), text: e.message });
+      } catch (e: unknown) {
+        // the SDK rejects with a PlatformSdkError ({ code, message, statusCode?, details? })
+        const { code, message } = (e ?? {}) as { code?: string; message?: string };
+        if (code === 'scope_closed') {
+          // the app unmounted while the request was in flight; the host revoked the SDK
+          return;
+        }
+        setError(message ?? String(e));
+        sdk.notifications.danger({ title: t('refreshFailed'), text: message });
       }
     },
     [sdk, t]
