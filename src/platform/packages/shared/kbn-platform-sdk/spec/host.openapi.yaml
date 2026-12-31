@@ -4,37 +4,71 @@ info:
   version: '1'
   description: |
     Served by Kibana (the platformSdkHost plugin) on a dedicated listener, separate from Kibana's
-    public HTTP server. In protocol 1 the listener binds to 127.0.0.1 on an ephemeral port and its
-    base URL is given to the plugin in the `KBN_SDK_HOST_URL` environment variable and in the
-    `host.url` field of `plugin_init`.
+    public HTTP server. It binds to a loopback address on an ephemeral port by default. The plugin
+    learns the base URL from `host.url` in the envelope of each callback; there is no other way to
+    find it, and the plugin must not cache it across callbacks.
 
-    Rules for every operation:
-    - Request and response bodies are JSON (`application/json`). No other content types.
-    - Every authenticated call carries `Authorization: Bearer <token>`. The token is a compact JWS
-      (HS256) signed with the plugin's shared secret. Claims: `pluginId`, `scopeId` (scope tokens
-      only), `principal`, `space`, `requestId`, `iat`, `exp` (see `SdkTokenClaims`).
-    - Scope tokens are minted by the host for each callback and must be passed back unchanged on
-      host calls made while serving that callback. Plugin tokens (no `scopeId`) are minted by the
-      plugin for unscoped calls; keep `exp - iat` at 60 seconds or less.
-    - The host resolves `scopeId` to the original Kibana request. Requests and user credentials never
-      leave Kibana. A call that names a closed scope fails with `410 scope_closed`.
-    - Module operations live at `/v1/{module}@{major}/{operation}`. The host only serves operations
-      of modules listed in the plugin manifest's `needs`, at the major the plugin needs. Others fail
-      with `403 forbidden`.
-    - Every non-2xx response body is an `ErrorEnvelope`.
+    Authentication (every operation):
+    - `authorization: Bearer <shared secret>`: the plugin's shared secret (see plugin.openapi.yaml).
+    - `kbn-sdk-scope: <scope token>`: the token from `scope.token` of the callback being served.
+    - Both are required. The host looks up the scope by its token, then compares the presented
+      secret with the secret of the plugin that owns the scope, in constant time. Any mismatch,
+      missing header, unknown token or another plugin's token gives `401 unauthorized` with the
+      message `unauthorized`, so callers learn nothing about which part failed.
+    - The host authenticates from the headers before reading the body.
+    - A token of a scope that has closed gives `410 scope_closed` (only to the owner).
+    - There is no unscoped call. Outside a callback the plugin cannot call the host.
+
+    Authorization (after authentication):
+    - Module operations (`/v1/<module>@<major>/<operation>`) are served only for modules in the
+      manifest `needs` (`logging` and `config` are implicit). Others: `403 forbidden`.
+    - `x-kbn-scope: request` operations refuse background scopes with `403 not_available`.
+    - `x-kbn-scope-when` and `x-kbn-permission-when` add requirements for some bodies. A permission
+      must be in the manifest `permissions` (and, for plugins configured in `platformSdkHost.remotes`,
+      in its `allowPermissions`). Others: `403 forbidden`.
+
+    Limits and timeouts:
+    - Request bodies: at most the scope's body limit, 1 MiB by default (`platformSdkHost.hostApi.maxBodyBytes`);
+      a route's `options.body.maxBytes` raises it for that route's request scopes. Over the limit: `413`
+      with an `ErrorEnvelope` (code `bad_request`). `content-length` is checked first.
+    - The listener drops connections whose headers take more than 10 s, or whose request takes more than 60 s.
+    - Every host call is aborted when its scope closes; its response is then `499 aborted` or the
+      connection is closed.
+
+    Retries: host calls are not retried by the SDK. `elasticsearch_v1_request` may have side effects.
+    `unavailable` and `upstream_error` are the only codes where a retry can succeed, and only while
+    the scope is open.
+
+    Every non-2xx response body is an `ErrorEnvelope`. Status codes:
+    | code | status | meaning |
+    |---|---|---|
+    | bad_request | 400 (413 for body size) | malformed body or parameters |
+    | unauthorized | 401 | credentials missing or wrong |
+    | forbidden | 403 | module not in `needs`, or permission missing |
+    | not_found | 404 | no such operation |
+    | not_available | 403 | needs a request scope, or the owning Kibana plugin is disabled |
+    | scope_closed | 410 | the scope closed (callback returned, aborted, deadline) |
+    | aborted | 499 | the scope closed while the call was in flight |
+    | timeout | 504 | Elasticsearch did not answer in time |
+    | incompatible | 503 | not returned by the host API (plugin side and route responses only) |
+    | unavailable | 503 | Kibana has not started yet |
+    | upstream_error | 502 | Elasticsearch transport failure |
+    | internal_error | 500 | anything else |
 servers:
   - url: http://127.0.0.1:{port}
     variables:
       port:
         default: '0'
-        description: Ephemeral port chosen by the host.
+        description: Ephemeral port chosen by the host. Always use `host.url` from the envelope.
 security:
-  - sdkToken: []
+  - pluginSecret: []
+    scopeToken: []
 paths:
   /v1/host:
     get:
       operationId: host_getDescriptor
-      summary: Describe the host (protocol versions, modules and majors served).
+      summary: Describe the host (protocol versions, module versions served, host info).
+      x-kbn-scope: any
       responses:
         '200':
           description: Host descriptor.
@@ -45,8 +79,11 @@ paths:
   /v1/logging@1/write:
     post:
       operationId: logging_v1_write
-      summary: Write log records through Kibana's logger (used when stdout is not captured).
-      description: Accepts a scope token or a plugin token. Records are logged under `plugins.<pluginId>[.<logger>]`.
+      summary: Write log records through Kibana's logger.
+      description: |
+        For plugins whose stdout Kibana does not read (url placement). Records are logged under the
+        plugin's Kibana logger, plus `logger` segments. Invalid records are skipped and not counted.
+      x-kbn-scope: any
       requestBody:
         required: true
         content:
@@ -68,24 +105,27 @@ paths:
                 type: object
                 required: [accepted]
                 properties:
-                  accepted: { type: integer }
+                  accepted: { type: integer, description: Records that were valid and logged. }
         default: { $ref: '#/components/responses/Error' }
   /v1/elasticsearch@1/request:
     post:
       operationId: elasticsearch_v1_request
-      summary: Execute an Elasticsearch request as the current user or the internal user (proxy mode).
+      summary: Run an Elasticsearch request as the current user or the internal user (proxy mode).
       description: |
-        `as: currentUser` requires a scope token; the host runs the request with the cluster client
-        scoped to the original Kibana request. `as: internalUser` accepts a scope or plugin token.
+        - `as: currentUser` needs a request scope. The host runs the request with the cluster client
+          scoped to the end user's Kibana request. The user's credentials never leave Kibana.
+        - `as: internalUser` needs the `elasticsearch.internalUser` permission (`x-kbn-permission`)
+          and works in any scope. In protocol 1 the host proxies it as Kibana's own internal user
+          (kibana_system). That is PoC grade: the target is a restricted credential owned by the plugin.
 
         Any HTTP response from Elasticsearch, including 4xx and 5xx, is returned with status 200 in
         `ElasticsearchResponse`, so the plugin sees exactly what Elasticsearch answered. Transport
-        failures are returned as an error envelope (`502 upstream_error`, `504 timeout`). Request
-        headers from the plugin are not forwarded.
-
-        Direct mode (specified, not implemented): when a scope's `elasticsearch.mode` is `direct`, the
-        plugin calls Elasticsearch itself with the credential from the scope envelope and does not use
-        this operation for that scope.
+        failures are an error envelope (`502 upstream_error`, `504 timeout`). The plugin cannot send
+        request headers. Only the response headers `content-type`, `warning` and `x-elastic-product`
+        are returned.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: elasticsearch.internalUser }
       requestBody:
         required: true
         content:
@@ -103,8 +143,9 @@ paths:
       operationId: licensing_v1_getLicense
       summary: Get the current license.
       description: |
-        Unscoped. Inside a callback, prefer the license snapshot in the scope envelope. Fails with
+        Inside a request scope, prefer `scope.license` from the envelope. Fails with
         `403 not_available` when the licensing plugin is disabled.
+      x-kbn-scope: any
       requestBody:
         required: true
         content:
@@ -124,8 +165,9 @@ paths:
   /v1/identity@1/getCurrentUser:
     post:
       operationId: identity_v1_getCurrentUser
-      summary: Get the current user of a scope.
-      description: Requires a scope token. `user` is null when security is disabled or the route allows unauthenticated access.
+      summary: Get the current user of a request scope.
+      description: '`user` is null when security is disabled or the route allows unauthenticated access.'
+      x-kbn-scope: request
       requestBody:
         required: true
         content:
@@ -141,15 +183,21 @@ paths:
                 required: [user]
                 properties:
                   user:
+                    type: object
                     nullable: true
                     allOf: [{ $ref: '#/components/schemas/CurrentUser' }]
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
-    sdkToken:
+    pluginSecret:
       type: http
       scheme: bearer
-      bearerFormat: JWS (HS256), claims SdkTokenClaims
+      description: The plugin's shared secret (at least 32 characters), the same value the host sends to the plugin.
+    scopeToken:
+      type: apiKey
+      in: header
+      name: kbn-sdk-scope
+      description: '`scope.token` of the callback being served.'
   responses:
     Error:
       description: Structured error.
@@ -159,6 +207,9 @@ components:
   schemas:
     ErrorEnvelope:
       type: object
+      description: |
+        Body of every non-2xx response, in both directions. `code` decides behaviour; `statusCode`
+        repeats the HTTP status. Unknown codes must be treated as `internal_error`.
       required: [error]
       properties:
         error:
@@ -183,67 +234,57 @@ components:
             message: { type: string }
             statusCode: { type: integer }
             details: { type: object, additionalProperties: true }
-            stack: { type: string, description: Development mode only. }
+            stack: { type: string, description: Only when the host runs in development mode. }
+    ModuleVersion:
+      type: string
+      description: |
+        "<major>.<minor>". A need is satisfied by a served version with the same major and an equal
+        or higher minor. Paths carry the major only (`/v1/<module>@<major>/<operation>`).
+      pattern: '^[1-9][0-9]*\.(0|[1-9][0-9]*)$'
+      example: '1.0'
+    LogLevel:
+      type: string
+      enum: [trace, debug, info, warn, error, fatal]
+    HostInfo:
+      type: object
+      required: [kibanaVersion, buildFlavor, dev, instanceId]
+      properties:
+        kibanaVersion: { type: string, example: 9.4.0 }
+        buildFlavor: { type: string, enum: [traditional, serverless] }
+        dev: { type: boolean, description: Kibana runs in development mode. }
+        instanceId:
+          type: string
+          description: Server UUID of the Kibana instance. Several Kibanas may share 1 plugin process.
     HostDescriptor:
       type: object
       required: [protocol, modules, info]
       properties:
         protocol:
           type: array
+          description: Protocol versions the host speaks.
           items: { type: integer }
           example: [1]
         modules:
           type: object
-          description: Module name to the majors served, newest first.
+          description: Module name to the versions served, 1 per major, newest first.
           additionalProperties:
             type: array
-            items: { type: integer }
-          example: { logging: [1], config: [1], http.routes: [1], elasticsearch: [1] }
+            items: { $ref: '#/components/schemas/ModuleVersion' }
+          example: { logging: ['1.0'], config: ['1.0'], http.routes: ['1.0'], elasticsearch: ['2.0', '1.3'] }
         info: { $ref: '#/components/schemas/HostInfo' }
-    HostInfo:
-      type: object
-      required: [kibanaVersion, buildFlavor, dev]
-      properties:
-        kibanaVersion: { type: string }
-        buildFlavor: { type: string, enum: [traditional, serverless] }
-        dev: { type: boolean }
     LogRecord:
       type: object
       required: ['@timestamp', level, message]
       properties:
         '@timestamp': { type: string, format: date-time }
-        level: { type: string, enum: [trace, debug, info, warn, error, fatal] }
-        message: { type: string }
-        logger: { type: string, description: Context below the plugin, dot separated. }
-        meta: { type: object, additionalProperties: true }
-        scopeId: { type: string }
-    ElasticsearchRequest:
-      type: object
-      required: [as, method, path]
-      properties:
-        as: { type: string, enum: [currentUser, internalUser] }
-        method: { type: string, enum: [GET, POST, PUT, DELETE, HEAD, PATCH] }
-        path: { type: string, pattern: '^/', example: /_ingest/pipeline/_simulate }
-        querystring:
-          type: object
-          additionalProperties:
-            oneOf: [{ type: string }, { type: number }, { type: boolean }]
-        body:
-          description: JSON request body.
-        bulkBody:
-          type: array
-          description: Body for NDJSON endpoints, 1 item per line. Mutually exclusive with body.
-          items: {}
-    ElasticsearchResponse:
-      type: object
-      required: [statusCode, headers]
-      properties:
-        statusCode: { type: integer }
-        headers:
-          type: object
-          additionalProperties: { type: string }
-        body:
-          description: Parsed JSON body, or a string when the body is not JSON.
+        level: { $ref: '#/components/schemas/LogLevel' }
+        message: { type: string, description: Control characters are stripped and the text is cut at 8 KiB. }
+        logger:
+          type: string
+          description: Context below the plugin, dot separated. Segments match ^[a-zA-Z0-9_-]+$; others are dropped.
+          example: routes.simulate
+        meta: { type: object, additionalProperties: true, description: JSON metadata. No secrets. }
+        scopeId: { type: string, description: Id (never the token) of the scope the record belongs to. }
     LicenseSnapshot:
       type: object
       required: [isAvailable, isActive, signature]
@@ -254,7 +295,100 @@ components:
         status: { type: string, enum: [active, invalid, expired] }
         uid: { type: string }
         expiryDateInMillis: { type: integer }
-        signature: { type: string }
+        signature: { type: string, description: Changes whenever the license changes. }
+    Principal:
+      type: object
+      description: The end user of a request scope, as plain data. Never a credential.
+      required: [username]
+      properties:
+        username: { type: string }
+        roles: { type: array, items: { type: string } }
+        profile_uid: { type: string }
+    CallbackHost:
+      type: object
+      description: |
+        Where to call back while serving this callback. The plugin keeps no host address between
+        callbacks: several Kibanas may call the same plugin, and a Kibana may restart on a new port.
+      required: [url, protocol]
+      properties:
+        url: { type: string, description: Base URL of the host API., example: 'http://127.0.0.1:43123' }
+        protocol: { type: integer, example: 1 }
+    ScopeEnvelope:
+      type: object
+      description: |
+        The scope a callback runs in. A scope is opened by the host for exactly 1 callback and
+        closes when the first of these happens: the callback returns, the end user request is
+        aborted, `deadline` passes. Host calls made in a closed scope fail with `410 scope_closed`.
+        Request scopes carry the end user; background scopes (lifecycle, events) have no user.
+      required: [id, token, kind, deadline, principal, locale, elasticsearch]
+      properties:
+        id: { type: string, description: Correlation id. Not a credential; safe to log., example: 4f1c2a9be07d3a51 }
+        token:
+          type: string
+          description: |
+            Opaque scope token, 43 base64url characters (256 random bits). Send it unchanged in the
+            `kbn-sdk-scope` header of every host call made for this callback. Never log it.
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        kind: { type: string, enum: [request, background] }
+        deadline: { type: integer, description: Epoch milliseconds. Abort work at this time. }
+        principal:
+          description: The end user, or null (background scope, route without authentication).
+          nullable: true
+          type: object
+          allOf: [{ $ref: '#/components/schemas/Principal' }]
+        space: { type: string, description: Space id. Request scopes only. }
+        requestId: { type: string, description: 'Kibana request id, for log correlation. Request scopes only.' }
+        locale: { type: string, description: Locale Kibana renders messages in., example: en }
+        license:
+          description: License snapshot at dispatch. Present when the manifest needs licensing.
+          allOf: [{ $ref: '#/components/schemas/LicenseSnapshot' }]
+        elasticsearch: { $ref: '#/components/schemas/ElasticsearchAccess' }
+    ElasticsearchAccess:
+      oneOf:
+        - type: object
+          description: Proxy mode (implemented). Reach Elasticsearch through elasticsearch_v1_request.
+          required: [mode]
+          properties:
+            mode: { type: string, enum: [proxy] }
+        - type: object
+          description: Direct mode (specified, not implemented). Call Elasticsearch with the granted credential.
+          x-kbn-status: specified
+          required: [mode, url, authorization, expiresAt]
+          properties:
+            mode: { type: string, enum: [direct] }
+            url: { type: string }
+            authorization: { type: string, description: Value of the Authorization header to send. }
+            expiresAt: { type: integer, description: Epoch milliseconds. }
+    ElasticsearchRequest:
+      type: object
+      required: [as, method, path]
+      additionalProperties: false
+      properties:
+        as: { type: string, enum: [currentUser, internalUser] }
+        method: { type: string, enum: [GET, POST, PUT, DELETE, HEAD, PATCH] }
+        path: { type: string, pattern: '^/', example: /_ingest/pipeline/_simulate }
+        querystring:
+          type: object
+          description: Values are sent to Elasticsearch as strings.
+          additionalProperties:
+            oneOf: [{ type: string }, { type: number }, { type: boolean }]
+        body:
+          description: JSON request body.
+        bulkBody:
+          type: array
+          description: Body of NDJSON endpoints (`_bulk`, `_msearch`), 1 JSON value per line. Not together with `body`.
+          items: {}
+    ElasticsearchResponse:
+      type: object
+      required: [statusCode, headers]
+      properties:
+        statusCode: { type: integer }
+        headers:
+          type: object
+          description: Only content-type, warning and x-elastic-product.
+          additionalProperties: { type: string }
+        body:
+          description: Parsed JSON body, or a string when the body is not JSON. Absent for HEAD.
     CurrentUser:
       type: object
       required:

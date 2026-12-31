@@ -3,41 +3,89 @@ info:
   title: Kibana platform SDK, plugin API (host calls plugin)
   version: '1'
   description: |
-    Served by the plugin process. These are the callbacks: Kibana registers everything from the
-    manifest at setup, and only execution crosses the boundary, keyed by ids from the manifest.
+    Served by the plugin process. Kibana registers everything from the manifest at setup; only
+    execution crosses the boundary, keyed by ids from the manifest. Kibana is the only ingress and
+    the only authentication authority: end users never reach the plugin directly, and the plugin
+    never receives a Kibana request object, cookies or user credentials.
 
-    Lifecycle, in order:
-    1. The plugin process starts and listens. A process spawned by Kibana prints 1 JSON line on
-       stdout, `{"type":"ready","pluginId":"...","protocol":1,"port":<port>}`. All other stdout lines
-       are log records: `{"type":"log", ...LogRecord}`.
-    2. Kibana calls `GET /v1/health` until it answers 200.
-    3. Kibana calls `GET /v1/manifest` and checks that `id` and `version` match the manifest it
-       registered. A mismatch stops the plugin (its routes answer 503 `incompatible`).
-    4. Kibana calls `POST /v1/init` once with the negotiated module majors, the validated config and
-       the host URL. The plugin runs its setup and answers 200.
-    5. Kibana calls module callbacks such as `POST /v1/http.routes@1/invoke`.
+    Process contract (child_process placement: Kibana spawns the process):
+    - Command: `node [flags] <bootstrap> [--dist] <entry>` for the Node runtime; any executable for
+      other runtimes once hosts support it. The working directory is not specified.
+    - Environment: an allowlist (PATH, HOME, TZ, LANG, LC_*, TMPDIR/TMP/TEMP, NODE_ENV, and a few
+      Windows system variables) plus:
+      - `KBN_SDK_SECRET`: the shared secret, 43 base64url characters (32 random bytes).
+      - `KBN_SDK_LISTEN_HOST`: `127.0.0.1`. `KBN_SDK_LISTEN_PORT`: `0` (pick a free port).
+      - `KBN_SDK_PARENT_WATCH=stdin`: exit when stdin reaches end of file (Kibana died).
+      The process inherits nothing else from Kibana, and runs as the same OS user. It is not a sandbox.
+    - Readiness: the first stdout line that parses as JSON with `"type":"ready"`:
+      `{"type":"ready","pluginId":"<id>","protocol":1,"port":<port>}`. `pluginId` and `protocol` must
+      match the manifest, otherwise the plugin is `incompatible` and not restarted.
+    - Logs: other stdout lines that parse as `{"type":"log", ...LogRecord}` are logged by Kibana under
+      the plugin's logger. Any other stdout line is logged at info, stderr lines at warn, cut at 16 KiB.
+    - Startup: Kibana polls `GET /v1/health` every 250 ms until it answers 200, within
+      `platformSdkHost.childProcess.startupTimeout` (60 s by default), then follows the lifecycle below.
+    - Liveness: Kibana calls `GET /v1/health` every `healthCheckInterval` (10 s); 3 consecutive failures
+      kill the process.
+    - Exit: Kibana restarts an exited process with exponential backoff (500 ms doubling to 30 s), up to
+      `maxRestarts` (10) consecutive times. On Kibana stop: `POST /v1/stop`, then SIGTERM, then SIGKILL
+      after 5 s. The plugin should close its listener and exit 0 on SIGTERM.
 
-    Rules for every operation:
-    - JSON request and response bodies only.
-    - Authenticated operations carry `Authorization: Bearer <token>` (JWS, HS256, plugin's shared
-      secret). The plugin must verify the signature, `pluginId` and `exp` and reject failures with
-      `401 unauthorized`.
-    - For scoped callbacks the token is a scope token. The plugin passes it back unchanged on every
-      host call it makes while serving the callback. The scope closes when the callback returns, or
-      when Kibana aborts the HTTP request (client disconnect, Kibana request aborted); in-flight host
-      calls for the scope then fail with `410 scope_closed`.
-    - Every non-2xx response body is an `ErrorEnvelope`. A handler failure is `500 internal_error`;
-      Kibana turns it into its usual 500 response for the end user.
+    url placement: the operator runs the process with `KBN_SDK_SECRET` (the same value as
+    `platformSdkHost.placement.<id>.secret` in kibana.yml), `KBN_SDK_LISTEN_HOST` and `KBN_SDK_LISTEN_PORT`.
+    Kibana connects with backoff (1 s doubling to 30 s), and connects again when a call answers
+    `503 unavailable` (e.g. the process restarted and lost its init state). Plain http is accepted
+    only for loopback addresses.
+
+    Lifecycle, for every Kibana that connects:
+    1. `GET /v1/health` answers 200.
+    2. `GET /v1/manifest`: `id` and `version` must equal the manifest Kibana registered, otherwise
+       `incompatible` (routes answer 503 with the reason).
+    3. `POST /v1/init`: negotiated module versions, config, host descriptor, log level. Init is only
+       negotiation and config: it is safe to repeat (reconnect, Kibana restart, several Kibanas). The
+       plugin runs its own setup once, at the first init. A later init with a different config must
+       fail with `incompatible` (restart the process to change config).
+    4. `POST /v1/start` in a background scope. Runs on every connect: make it idempotent.
+    5. Callbacks: `POST /v1/http.routes@1/invoke`, `POST /v1/events`.
+    6. `POST /v1/stop` in a background scope when that Kibana stops.
+
+    Authentication:
+    - Every operation except `GET /v1/health` carries `authorization: Bearer <shared secret>`. Compare
+      it with `KBN_SDK_SECRET` in constant time (e.g. compare SHA-256 digests with a constant-time
+      equality) before reading the body. Failure: `401 unauthorized`, message `unauthorized`.
+    - The secret proves the caller is a Kibana configured for this plugin. Tokens in envelopes are
+      opaque to the plugin: never parse them, never log them.
+
+    Scopes and envelopes: `start`, `stop`, `events` and `invoke` bodies carry `host` (where to call
+    back) and `scope` (see `ScopeEnvelope`). Every host call made while serving the callback goes to
+    `host.url` with the secret and `kbn-sdk-scope: <scope.token>`. When the callback returns, the
+    scope closes and the token stops working. Background scopes have no user: `asCurrentUser` and
+    identity calls fail with `not_available`.
+
+    Deadlines and aborts:
+    - `scope.deadline` is when Kibana stops waiting. It comes from the route's `options.timeout.idleSocket`,
+      otherwise `platformSdkHost.callbackTimeout` (2 minutes), capped at `maxScopeLifetime` (10 minutes).
+      After it, the end user gets `504` with code `timeout`.
+    - When the end user goes away, Kibana closes the connection to the plugin and closes the scope.
+      The plugin should abort the work for that callback when its HTTP request is closed.
+    - Kibana never retries a callback. A failed callback is reported to the end user.
+
+    Limits: the Node runtime accepts request bodies up to 32 MiB (`413` beyond); other runtimes should
+    accept at least the largest `options.body.maxBytes` of their routes.
+
+    Every non-2xx response body is an `ErrorEnvelope`. A handler failure is `500 internal_error`;
+    Kibana turns it into its usual 500 for the end user. Stacks only when `host.info.dev` is true.
 servers:
   - url: http://127.0.0.1:{port}
     variables:
       port:
         default: '0'
+security:
+  - pluginSecret: []
 paths:
   /v1/health:
     get:
       operationId: plugin_getHealth
-      summary: Readiness probe.
+      summary: Readiness and liveness probe. The only unauthenticated operation.
       security: []
       responses:
         '200':
@@ -50,10 +98,9 @@ paths:
     get:
       operationId: plugin_getManifest
       summary: The manifest this process was built with.
-      security: []
       responses:
         '200':
-          description: The manifest; must validate against manifest.schema.json.
+          description: The manifest; it must validate against manifest.schema.json.
           content:
             application/json:
               schema:
@@ -63,9 +110,11 @@ paths:
   /v1/init:
     post:
       operationId: plugin_init
-      summary: Deliver negotiated modules, validated config and host details; run plugin setup.
-      security:
-        - sdkToken: []
+      summary: Negotiation and config. Safe to repeat. The first init runs the plugin's setup.
+      description: |
+        The plugin checks `pluginId`, `protocol`, and that each served module version satisfies its
+        need (same major, minor not lower): otherwise `incompatible`. Init carries no host URL; the
+        plugin cannot call the host from setup.
       requestBody:
         required: true
         content:
@@ -76,22 +125,87 @@ paths:
           description: Setup completed.
           content:
             application/json:
-              schema:
-                type: object
-                required: [ok]
-                properties:
-                  ok: { type: boolean, enum: [true] }
+              schema: { $ref: '#/components/schemas/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/start:
+    post:
+      operationId: plugin_start
+      summary: Lifecycle start, in a background scope. Sent after every init. Must be idempotent.
+      x-kbn-scope: background
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CallbackEnvelope' }
+      responses:
+        '200':
+          description: Started.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/stop:
+    post:
+      operationId: plugin_stop
+      summary: Lifecycle stop, in a background scope, when a Kibana stops using the plugin.
+      description: Kibana waits at most 5 s. The process may keep running for other Kibanas.
+      x-kbn-scope: background
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CallbackEnvelope' }
+      responses:
+        '200':
+          description: Stopped.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/events:
+    post:
+      operationId: plugin_deliverEvents
+      summary: Deliver host events the manifest subscribed to (`events`), in a background scope.
+      description: |
+        Events are sent only to ready plugins that list the event type in `manifest.events`. Delivery is
+        at most once and best effort: a failure is logged by Kibana and not retried. An event type the
+        plugin did not subscribe to must be refused with `400 bad_request`.
+      x-kbn-scope: background
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PluginEventsRequest' }
+      responses:
+        '200':
+          description: Events handled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
         default: { $ref: '#/components/responses/Error' }
   /v1/http.routes@1/invoke:
     post:
       operationId: http_routes_v1_invoke
-      summary: Serve 1 HTTP request for a route declared in the manifest.
+      summary: Serve 1 HTTP request for a route declared in the manifest, in a request scope.
       description: |
-        The token in `Authorization` is the scope token for this request. Validation of params, query
-        and body runs in the plugin. To match Kibana's own behaviour, a validation failure should be
-        returned as `response: { statusCode: 400, body: { message: "[request body.<field>]: <reason>" } }`.
-      security:
-        - sdkToken: []
+        Kibana has already authenticated the end user and checked the route's `security.authz`.
+        Validation of params, query and body runs in the plugin. To match Kibana, a validation failure
+        is a normal response `{ statusCode: 400, body: { message: "[request body.<field>]: <reason>" } }`
+        (namespaces: `request params`, `request query`, `request body`).
+
+        Request headers: only these reach the plugin (lower case): accept, accept-language,
+        content-type, elastic-api-version, if-modified-since, if-none-match, kbn-version, kbn-xsrf,
+        referer, traceparent, tracestate, user-agent, x-elastic-internal-origin, x-opaque-id.
+
+        Response rules, enforced by Kibana:
+        - `statusCode` must be an integer from 200 to 599, otherwise the end user gets a 500.
+        - Only these response headers reach the end user: cache-control, content-disposition,
+          content-language, content-type, etag, expires, last-modified, location, pragma, vary,
+          warning. Others are dropped (logged at debug).
+        - `location` is kept only on 201 and 3xx, and only as a path on the same Kibana (starts with
+          `/`, not `//`). A 3xx other than 304 without such a `location` becomes a 500.
+        - A status of 400 or more is rendered by Kibana as `{ statusCode, error, message, attributes? }`.
+      x-kbn-scope: request
       requestBody:
         required: true
         content:
@@ -99,10 +213,7 @@ paths:
             schema: { $ref: '#/components/schemas/HttpRoutesInvokeRequest' }
       responses:
         '200':
-          description: |
-            The HTTP response for the end user. Status >= 400 inside `response` is a normal answer
-            (e.g. 403 for an inactive license) and is rendered by Kibana as
-            `{ statusCode, error, message, attributes? }`.
+          description: The HTTP response for the end user.
           content:
             application/json:
               schema:
@@ -113,10 +224,10 @@ paths:
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
-    sdkToken:
+    pluginSecret:
       type: http
       scheme: bearer
-      bearerFormat: JWS (HS256), claims SdkTokenClaims
+      description: The plugin's shared secret, `KBN_SDK_SECRET` (at least 32 characters).
   responses:
     Error:
       description: Structured error.
@@ -126,6 +237,9 @@ components:
   schemas:
     ErrorEnvelope:
       type: object
+      description: |
+        Body of every non-2xx response, in both directions. `code` decides behaviour; `statusCode`
+        repeats the HTTP status. Unknown codes must be treated as `internal_error`.
       required: [error]
       properties:
         error:
@@ -150,103 +264,57 @@ components:
             message: { type: string }
             statusCode: { type: integer }
             details: { type: object, additionalProperties: true }
-            stack: { type: string }
-    PluginHealth:
+            stack: { type: string, description: Only when the host runs in development mode. }
+    ModuleVersion:
+      type: string
+      description: |
+        "<major>.<minor>". A need is satisfied by a served version with the same major and an equal
+        or higher minor. Paths carry the major only (`/v1/<module>@<major>/<operation>`).
+      pattern: '^[1-9][0-9]*\.(0|[1-9][0-9]*)$'
+      example: '1.0'
+    LogLevel:
+      type: string
+      enum: [trace, debug, info, warn, error, fatal]
+    HostInfo:
       type: object
-      required: [status, pluginId, version, protocol, initialized]
+      required: [kibanaVersion, buildFlavor, dev, instanceId]
       properties:
-        status: { type: string, enum: [ok, starting] }
-        pluginId: { type: string }
-        version: { type: string }
-        protocol: { type: integer }
-        initialized: { type: boolean }
-    PluginInitRequest:
+        kibanaVersion: { type: string, example: 9.4.0 }
+        buildFlavor: { type: string, enum: [traditional, serverless] }
+        dev: { type: boolean, description: Kibana runs in development mode. }
+        instanceId:
+          type: string
+          description: Server UUID of the Kibana instance. Several Kibanas may share 1 plugin process.
+    HostDescriptor:
       type: object
-      required: [pluginId, protocol, modules, config, host]
+      required: [protocol, modules, info]
       properties:
-        pluginId: { type: string }
-        protocol: { type: integer }
+        protocol:
+          type: array
+          description: Protocol versions the host speaks.
+          items: { type: integer }
+          example: [1]
         modules:
           type: object
-          description: Module name to the major the host will use.
-          additionalProperties: { type: integer }
-        config:
-          description: Validated plugin configuration.
-        host:
-          type: object
-          required: [url, protocol, modules, info]
-          properties:
-            url: { type: string, description: Base URL of the host API. }
-            protocol: { type: array, items: { type: integer } }
-            modules:
-              type: object
-              additionalProperties: { type: array, items: { type: integer } }
-            info:
-              type: object
-              required: [kibanaVersion, buildFlavor, dev]
-              properties:
-                kibanaVersion: { type: string }
-                buildFlavor: { type: string }
-                dev: { type: boolean }
-        logLevel: { type: string, enum: [trace, debug, info, warn, error, fatal] }
-    HttpRoutesInvokeRequest:
-      type: object
-      required: [routeId, request, scope]
-      properties:
-        routeId: { type: string, description: Route id from the manifest. }
-        request: { $ref: '#/components/schemas/SdkRequest' }
-        scope: { $ref: '#/components/schemas/ScopeEnvelope' }
-    SdkRequest:
-      type: object
-      required: [method, path, params, query, body, headers]
-      properties:
-        method: { type: string, enum: [get, post, put, patch, delete] }
-        path: { type: string }
-        params: { type: object, additionalProperties: { type: string } }
-        query: { type: object, additionalProperties: true }
-        body: { description: Parsed JSON body or null., nullable: true }
-        headers:
-          type: object
-          description: Lower-cased names. Credential headers (authorization, cookie, proxy-authorization, es-client-authentication, x-api-key) are removed.
+          description: Module name to the versions served, 1 per major, newest first.
           additionalProperties:
-            oneOf: [{ type: string }, { type: array, items: { type: string } }]
-        apiVersion: { type: string, description: Resolved version for versioned routes. }
-    SdkResponse:
+            type: array
+            items: { $ref: '#/components/schemas/ModuleVersion' }
+          example: { logging: ['1.0'], config: ['1.0'], http.routes: ['1.0'], elasticsearch: ['2.0', '1.3'] }
+        info: { $ref: '#/components/schemas/HostInfo' }
+    LogRecord:
       type: object
-      required: [statusCode]
+      required: ['@timestamp', level, message]
       properties:
-        statusCode: { type: integer }
-        body:
-          description: JSON body. For status >= 400 a string or { message, attributes? }.
-        headers:
-          type: object
-          additionalProperties:
-            oneOf: [{ type: string }, { type: array, items: { type: string } }]
-    ScopeEnvelope:
-      type: object
-      required: [id, elasticsearch]
-      properties:
-        id: { type: string, description: Scope id; equals the scopeId claim of the token. }
-        elasticsearch: { $ref: '#/components/schemas/ElasticsearchAccess' }
-        license:
-          description: License snapshot at dispatch; present when the plugin needs licensing.
-          $ref: '#/components/schemas/LicenseSnapshot'
-    ElasticsearchAccess:
-      oneOf:
-        - type: object
-          description: Proxy mode (implemented). Use elasticsearch_v1_request on the host API.
-          required: [mode]
-          properties:
-            mode: { type: string, enum: [proxy] }
-        - type: object
-          description: Direct mode (specified, not implemented). Call Elasticsearch with the granted credential.
-          x-kbn-status: specified
-          required: [mode, url, authorization, expiresAt]
-          properties:
-            mode: { type: string, enum: [direct] }
-            url: { type: string }
-            authorization: { type: string, description: Value for the Authorization header. }
-            expiresAt: { type: integer, description: Epoch millis. }
+        '@timestamp': { type: string, format: date-time }
+        level: { $ref: '#/components/schemas/LogLevel' }
+        message: { type: string, description: Control characters are stripped and the text is cut at 8 KiB. }
+        logger:
+          type: string
+          description: Context below the plugin, dot separated. Segments match ^[a-zA-Z0-9_-]+$; others are dropped.
+          example: routes.simulate
+        meta: { type: object, additionalProperties: true, description: JSON metadata. No secrets. }
+        scopeId: { type: string, description: Id (never the token) of the scope the record belongs to. }
     LicenseSnapshot:
       type: object
       required: [isAvailable, isActive, signature]
@@ -257,4 +325,166 @@ components:
         status: { type: string, enum: [active, invalid, expired] }
         uid: { type: string }
         expiryDateInMillis: { type: integer }
-        signature: { type: string }
+        signature: { type: string, description: Changes whenever the license changes. }
+    Principal:
+      type: object
+      description: The end user of a request scope, as plain data. Never a credential.
+      required: [username]
+      properties:
+        username: { type: string }
+        roles: { type: array, items: { type: string } }
+        profile_uid: { type: string }
+    CallbackHost:
+      type: object
+      description: |
+        Where to call back while serving this callback. The plugin keeps no host address between
+        callbacks: several Kibanas may call the same plugin, and a Kibana may restart on a new port.
+      required: [url, protocol]
+      properties:
+        url: { type: string, description: Base URL of the host API., example: 'http://127.0.0.1:43123' }
+        protocol: { type: integer, example: 1 }
+    ScopeEnvelope:
+      type: object
+      description: |
+        The scope a callback runs in. A scope is opened by the host for exactly 1 callback and
+        closes when the first of these happens: the callback returns, the end user request is
+        aborted, `deadline` passes. Host calls made in a closed scope fail with `410 scope_closed`.
+        Request scopes carry the end user; background scopes (lifecycle, events) have no user.
+      required: [id, token, kind, deadline, principal, locale, elasticsearch]
+      properties:
+        id: { type: string, description: Correlation id. Not a credential; safe to log., example: 4f1c2a9be07d3a51 }
+        token:
+          type: string
+          description: |
+            Opaque scope token, 43 base64url characters (256 random bits). Send it unchanged in the
+            `kbn-sdk-scope` header of every host call made for this callback. Never log it.
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        kind: { type: string, enum: [request, background] }
+        deadline: { type: integer, description: Epoch milliseconds. Abort work at this time. }
+        principal:
+          description: The end user, or null (background scope, route without authentication).
+          nullable: true
+          type: object
+          allOf: [{ $ref: '#/components/schemas/Principal' }]
+        space: { type: string, description: Space id. Request scopes only. }
+        requestId: { type: string, description: 'Kibana request id, for log correlation. Request scopes only.' }
+        locale: { type: string, description: Locale Kibana renders messages in., example: en }
+        license:
+          description: License snapshot at dispatch. Present when the manifest needs licensing.
+          allOf: [{ $ref: '#/components/schemas/LicenseSnapshot' }]
+        elasticsearch: { $ref: '#/components/schemas/ElasticsearchAccess' }
+    ElasticsearchAccess:
+      oneOf:
+        - type: object
+          description: Proxy mode (implemented). Reach Elasticsearch through elasticsearch_v1_request.
+          required: [mode]
+          properties:
+            mode: { type: string, enum: [proxy] }
+        - type: object
+          description: Direct mode (specified, not implemented). Call Elasticsearch with the granted credential.
+          x-kbn-status: specified
+          required: [mode, url, authorization, expiresAt]
+          properties:
+            mode: { type: string, enum: [direct] }
+            url: { type: string }
+            authorization: { type: string, description: Value of the Authorization header to send. }
+            expiresAt: { type: integer, description: Epoch milliseconds. }
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, enum: [true] }
+    PluginHealth:
+      type: object
+      required: [status, pluginId, version, protocol, initialized]
+      properties:
+        status: { type: string, enum: [ok] }
+        pluginId: { type: string }
+        version: { type: string }
+        protocol: { type: integer }
+        initialized: { type: boolean, description: At least 1 init has completed in this process. }
+    PluginInitRequest:
+      type: object
+      required: [pluginId, protocol, modules, config, host, logLevel]
+      properties:
+        pluginId: { type: string }
+        protocol: { type: integer }
+        modules:
+          type: object
+          description: For each module in `needs`, the version the host serves (same major, minor not lower).
+          additionalProperties: { $ref: '#/components/schemas/ModuleVersion' }
+        config:
+          description: Plugin configuration (any JSON). Equal across repeated inits of 1 process.
+        host: { $ref: '#/components/schemas/HostDescriptor' }
+        logLevel:
+          allOf: [{ $ref: '#/components/schemas/LogLevel' }]
+          description: Lowest level Kibana logs for this plugin. Records below it may be dropped at the source.
+    CallbackEnvelope:
+      type: object
+      description: Common part of every scoped callback body.
+      required: [host, scope]
+      properties:
+        host: { $ref: '#/components/schemas/CallbackHost' }
+        scope: { $ref: '#/components/schemas/ScopeEnvelope' }
+    PluginEventsRequest:
+      allOf:
+        - { $ref: '#/components/schemas/CallbackEnvelope' }
+        - type: object
+          required: [events]
+          properties:
+            events:
+              type: array
+              items: { $ref: '#/components/schemas/SdkEvent' }
+    SdkEvent:
+      oneOf:
+        - { $ref: '#/components/schemas/LicensingChangedEvent' }
+    LicensingChangedEvent:
+      type: object
+      description: Sent when the license signature changes. Owner module licensing; requires needs.licensing.
+      required: [type, data]
+      properties:
+        type: { type: string, enum: [licensing.changed] }
+        data:
+          type: object
+          required: [license]
+          properties:
+            license: { $ref: '#/components/schemas/LicenseSnapshot' }
+    HttpRoutesInvokeRequest:
+      allOf:
+        - { $ref: '#/components/schemas/CallbackEnvelope' }
+        - type: object
+          required: [routeId, request]
+          properties:
+            routeId: { type: string, description: Route id from the manifest. }
+            request: { $ref: '#/components/schemas/SdkRequest' }
+    SdkRequest:
+      type: object
+      required: [method, path, params, query, body, headers]
+      properties:
+        method: { type: string, enum: [get, post, put, patch, delete] }
+        path: { type: string, description: 'Path of the end user request, without the query string.' }
+        params: { type: object, additionalProperties: { type: string } }
+        query:
+          type: object
+          additionalProperties:
+            oneOf: [{ type: string }, { type: array, items: { type: string } }]
+        body:
+          description: Parsed JSON body, or null.
+          nullable: true
+        headers:
+          type: object
+          description: Forwarded headers only (see the operation description). Never credentials.
+          additionalProperties:
+            oneOf: [{ type: string }, { type: array, items: { type: string } }]
+        apiVersion: { type: string, description: Resolved version for versioned routes. }
+    SdkResponse:
+      type: object
+      required: [statusCode]
+      properties:
+        statusCode: { type: integer, minimum: 200, maximum: 599 }
+        body:
+          description: JSON body. For status >= 400 a string or { message, attributes? }.
+        headers:
+          type: object
+          additionalProperties:
+            oneOf: [{ type: string }, { type: array, items: { type: string } }]

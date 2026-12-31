@@ -9,32 +9,49 @@
 
 import Fs from 'fs';
 import Path from 'path';
-import { execFileSync } from 'child_process';
 import { parse } from 'yaml';
 
-import { HOST_OPERATIONS, PLUGIN_OPERATIONS, type OperationDescriptor } from './protocol';
-import { SDK_ERROR_CODES } from './errors';
+import {
+  HOST_OPERATIONS,
+  PLUGIN_OPERATIONS,
+  SDK_HEADERS,
+  type OperationDescriptor,
+} from './protocol';
+import { SDK_ERROR_CODES, SDK_ERROR_STATUS } from './errors';
 import { validateManifest } from './manifest';
+import { SDK_EVENT_TYPES, SDK_PERMISSIONS } from './catalog';
+import manifestSchema from '../spec/manifest.schema.json';
 
 const SPEC_DIR = Path.resolve(__dirname, '../spec');
 
 interface OpenApiOperation {
   operationId: string;
-  security?: unknown[];
+  security?: Array<Record<string, unknown>>;
+  'x-kbn-scope'?: string;
+}
+
+const readDoc = (file: string) => parse(Fs.readFileSync(Path.join(SPEC_DIR, file), 'utf8'));
+
+/** Maps an OpenAPI security requirement to the binding's `auth`. */
+function authOf(security: Array<Record<string, unknown>>) {
+  if (security.length === 0) return 'none';
+  const schemes = Object.keys(security[0]).sort().join('+');
+  if (security.length === 1 && schemes === 'pluginSecret') return 'secret';
+  if (security.length === 1 && schemes === 'pluginSecret+scopeToken') return 'secret_and_scope';
+  return `unsupported: ${JSON.stringify(security)}`;
 }
 
 function readOperations(file: string) {
-  const doc = parse(Fs.readFileSync(Path.join(SPEC_DIR, file), 'utf8'));
-  const operations: Array<{ operationId: string; method: string; path: string; secured: boolean }> =
-    [];
+  const doc = readDoc(file);
+  const operations = [];
   for (const [path, item] of Object.entries<Record<string, OpenApiOperation>>(doc.paths)) {
     for (const [method, operation] of Object.entries(item)) {
-      const security = operation.security ?? doc.security ?? [];
       operations.push({
         operationId: operation.operationId,
         method: method.toUpperCase(),
         path,
-        secured: security.length > 0,
+        auth: authOf(operation.security ?? doc.security ?? []),
+        scope: operation['x-kbn-scope'],
       });
     }
   }
@@ -46,7 +63,8 @@ function bindingsOf(table: Record<string, OperationDescriptor>) {
     operationId: op.operationId,
     method: op.method,
     path: op.path,
-    secured: op.auth !== 'none',
+    auth: op.auth,
+    scope: op.scope,
   }));
 }
 
@@ -54,58 +72,74 @@ const sortById = <T extends { operationId: string }>(list: T[]) =>
   [...list].sort((a, b) => a.operationId.localeCompare(b.operationId));
 
 describe('OpenAPI documents and TypeScript bindings', () => {
-  it('every host operation has a matching TS binding, and the other way round', () => {
-    const { operations } = readOperations('host.openapi.yaml');
-    expect(sortById(operations)).toEqual(sortById(bindingsOf(HOST_OPERATIONS)));
+  const host = readOperations('host.openapi.yaml');
+  const plugin = readOperations('plugin.openapi.yaml');
+
+  it('every host operation has a matching TS binding (method, path, auth, scope), and back', () => {
+    expect(sortById(host.operations)).toEqual(sortById(bindingsOf(HOST_OPERATIONS)));
   });
 
-  it('every plugin operation has a matching TS binding, and the other way round', () => {
-    const { operations } = readOperations('plugin.openapi.yaml');
-    expect(sortById(operations)).toEqual(sortById(bindingsOf(PLUGIN_OPERATIONS)));
+  it('every plugin operation has a matching TS binding (method, path, auth, scope), and back', () => {
+    expect(sortById(plugin.operations)).toEqual(sortById(bindingsOf(PLUGIN_OPERATIONS)));
   });
 
-  it('both documents list exactly the error codes of the TS binding', () => {
-    for (const file of ['host.openapi.yaml', 'plugin.openapi.yaml']) {
-      const { doc } = readOperations(file);
+  it('documents the scope header the bindings use', () => {
+    expect(host.doc.components.securitySchemes.scopeToken).toMatchObject({
+      type: 'apiKey',
+      in: 'header',
+      name: SDK_HEADERS.scope,
+    });
+  });
+
+  it('both documents list exactly the error codes of the TS binding, with their statuses', () => {
+    for (const { doc } of [host, plugin]) {
       expect(doc.components.schemas.ErrorEnvelope.properties.error.properties.code.enum).toEqual([
         ...SDK_ERROR_CODES,
       ]);
     }
+    for (const code of SDK_ERROR_CODES) {
+      expect(host.doc.info.description).toContain(`| ${code} | ${SDK_ERROR_STATUS[code]}`);
+    }
+  });
+
+  it('schemas defined in both documents are identical', () => {
+    const hostSchemas = host.doc.components.schemas;
+    const pluginSchemas = plugin.doc.components.schemas;
+    const shared = Object.keys(hostSchemas).filter((name) => name in pluginSchemas);
+    expect(shared).toEqual(
+      expect.arrayContaining([
+        'ErrorEnvelope',
+        'ScopeEnvelope',
+        'HostDescriptor',
+        'LicenseSnapshot',
+      ])
+    );
+    for (const name of shared) {
+      expect({ name, schema: pluginSchemas[name] }).toEqual({ name, schema: hostSchemas[name] });
+    }
+  });
+
+  it('the event and permission enums of the manifest schema come from the catalog', () => {
+    expect(manifestSchema.properties.permissions.items.enum).toEqual([...SDK_PERMISSIONS]);
+    expect(manifestSchema.properties.events.items.enum).toEqual([...SDK_EVENT_TYPES]);
   });
 });
 
-describe('manifest.schema.json and validateManifest agree on the examples', () => {
+describe('validateManifest on the spec examples', () => {
+  // The JSON Schema side of the comparison (Ajv) runs in integration_tests/spec.test.ts.
   const examples = (dir: string) =>
-    Fs.readdirSync(Path.join(SPEC_DIR, 'examples', dir)).map((file) => {
-      const path = Path.join(SPEC_DIR, 'examples', dir, file);
-      return { file, path, manifest: JSON.parse(Fs.readFileSync(path, 'utf8')) };
-    });
-  const all = [...examples('valid'), ...examples('invalid'), ...examples('invalid_semantic')];
+    Fs.readdirSync(Path.join(SPEC_DIR, 'examples', dir)).map((file) => ({
+      file,
+      manifest: JSON.parse(Fs.readFileSync(Path.join(SPEC_DIR, 'examples', dir, file), 'utf8')),
+    }));
 
-  // Ajv compiles schemas with `new Function`, which Kibana's Jest setup disallows, so the schema
-  // check runs in a plain Node process.
-  const schemaResults: Record<string, { valid: boolean }> = JSON.parse(
-    execFileSync(
-      process.execPath,
-      [Path.resolve(__dirname, '../scripts/validate_manifest_schema.js'), ...all.map((e) => e.path)],
-      { encoding: 'utf8' }
-    )
-  );
-
-  it.each(examples('valid'))('$file is valid for both', ({ path, manifest }) => {
-    expect(schemaResults[path]).toEqual({ valid: true, errors: [] });
+  it.each(examples('valid'))('$file is valid', ({ manifest }) => {
     expect(validateManifest(manifest)).toEqual([]);
   });
 
-  it.each(examples('invalid'))('$file is invalid for both', ({ path, manifest }) => {
-    expect(schemaResults[path].valid).toBe(false);
-    expect(validateManifest(manifest)).not.toEqual([]);
-  });
-
-  it.each(examples('invalid_semantic'))(
-    '$file passes the schema and fails the cross-field rules',
-    ({ path, manifest }) => {
-      expect(schemaResults[path].valid).toBe(true);
+  it.each([...examples('invalid'), ...examples('invalid_semantic')])(
+    '$file is invalid',
+    ({ manifest }) => {
       expect(validateManifest(manifest)).not.toEqual([]);
     }
   );
