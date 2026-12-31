@@ -1,0 +1,13 @@
+{
+  "react": {
+    "react": "__kbnSharedDeps__.React"
+  },
+  "@elastic/eui": {
+    "@elastic/eui": "__kbnSharedDeps__.ElasticEui"
+  },
+  "@emotion/react": {
+    "@emotion/react": "__kbnSharedDeps__.EmotionReact",
+    "@emotion/react/jsx-runtime": "__kbnSharedDeps__.EmotionReactJsxRuntime",
+    "@emotion/react/jsx-dev-runtime": "__kbnSharedDeps__.EmotionReactJsxDevRuntime"
+  }
+}

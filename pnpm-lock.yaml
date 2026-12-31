@@ -3071,6 +3071,9 @@ importers:
       '@kbn/panel-loader':
         specifier: workspace:*
         version: link:src/platform/packages/private/kbn-panel-loader
+      '@kbn/platform-sdk-browser':
+        specifier: workspace:*
+        version: link:src/platform/packages/shared/kbn-platform-sdk-browser
       '@kbn/plugin-initialize-example-plugin':
         specifier: workspace:*
         version: link:examples/plugin_initialize_example
@@ -3176,6 +3179,9 @@ importers:
       '@kbn/reindex-service-plugin':
         specifier: workspace:*
         version: link:x-pack/platform/plugins/private/reindex_service
+      '@kbn/remote-apps-plugin':
+        specifier: workspace:*
+        version: link:src/platform/plugins/private/remote_apps
       '@kbn/remote-clusters-plugin':
         specifier: workspace:*
         version: link:x-pack/platform/plugins/private/remote_clusters
@@ -8388,6 +8394,8 @@ importers:
 
   src/platform/packages/shared/kbn-palettes-components: {}
 
+  src/platform/packages/shared/kbn-platform-sdk-browser: {}
+
   src/platform/packages/shared/kbn-profiler: {}
 
   src/platform/packages/shared/kbn-profiling-utils: {}
@@ -8777,6 +8785,8 @@ importers:
   src/platform/plugins/private/links: {}
 
   src/platform/plugins/private/maps_ems: {}
+
+  src/platform/plugins/private/remote_apps: {}
 
   src/platform/plugins/private/url_forwarding: {}
 
@@ -20408,6 +20418,7 @@ packages:
 
   license-checker@25.0.1:
     resolution: {integrity: sha512-mET5AIwl7MR2IAKYYoVBBpV0OnkKQ1xGj2IMMeEFIs42QAkEVjRtFZGWmQ28WeU7MP779iAgOaOy93Mn44mn6g==}
+    deprecated: "This package has been\_deprecated. Please switch to @lizenz/checker."
     hasBin: true
 
   lie@3.3.0:

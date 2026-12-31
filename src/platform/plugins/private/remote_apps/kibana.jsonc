@@ -1,0 +1,18 @@
+{
+  "type": "plugin",
+  "id": "@kbn/remote-apps-plugin",
+  "owner": [
+    "@elastic/kibana-core"
+  ],
+  "description": "Mounts independently built UI bundles (remote apps) as Kibana applications against the @kbn/platform-sdk-browser contract.",
+  "group": "platform",
+  "visibility": "private",
+  "plugin": {
+    "id": "remoteApps",
+    "browser": true,
+    "server": true,
+    "configPath": [
+      "remoteApps"
+    ]
+  }
+}

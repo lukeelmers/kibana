@@ -700,6 +700,7 @@ src/platform/packages/shared/kbn-otel-semantic-conventions @elastic/streams-ui
 src/platform/packages/shared/kbn-oxfmt @elastic/kibana-operations
 src/platform/packages/shared/kbn-palettes @elastic/kibana-dashboards
 src/platform/packages/shared/kbn-palettes-components @elastic/kibana-dashboards
+src/platform/packages/shared/kbn-platform-sdk-browser @elastic/kibana-core
 src/platform/packages/shared/kbn-profiler @elastic/observability-ui
 src/platform/packages/shared/kbn-profiling-utils @elastic/obs-signals-logs-team
 src/platform/packages/shared/kbn-react-fiber @elastic/appex-sharedux
@@ -895,6 +896,7 @@ src/platform/plugins/private/kibana_overview @elastic/appex-sharedux
 src/platform/plugins/private/kibana_usage_collection @elastic/kibana-core
 src/platform/plugins/private/links @elastic/kibana-dashboards
 src/platform/plugins/private/maps_ems @elastic/kibana-dashboards
+src/platform/plugins/private/remote_apps @elastic/kibana-core
 src/platform/plugins/private/url_forwarding @elastic/kibana-dashboards
 src/platform/plugins/private/vis_default_editor @elastic/kibana-dashboards
 src/platform/plugins/private/vis_types/gauge @elastic/kibana-dashboards

@@ -1,0 +1,24 @@
+{
+  "id": "helloRemote",
+  "version": "1.0.0",
+  "title": "Hello remote",
+  "sdk": {
+    "requires": {
+      "http": 1,
+      "notifications": 1,
+      "chrome": 1,
+      "navigation": 1,
+      "i18n": 1,
+      "theme": 1,
+      "rendering": 1
+    }
+  },
+  "app": {
+    "id": "helloRemote",
+    "title": "Hello remote",
+    "euiIconType": "globe",
+    "category": "kibana",
+    "order": 9000,
+    "visibleIn": ["globalSearch", "classicSideNav", "projectSideNav"]
+  }
+}
