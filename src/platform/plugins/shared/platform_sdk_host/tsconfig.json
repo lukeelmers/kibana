@@ -8,6 +8,7 @@
   ],
   "kbn_references": [
     "@kbn/core",
+    "@kbn/core-saved-objects-server",
     "@kbn/config-schema",
     "@kbn/i18n",
     "@kbn/platform-sdk",
@@ -16,6 +17,7 @@
     "@kbn/licensing-types",
     "@kbn/logging",
     "@kbn/std",
+    "@kbn/task-manager-plugin",
   ],
   "exclude": [
     "target/**/*",

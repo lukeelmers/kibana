@@ -63,6 +63,7 @@ export function createHarness(options: HarnessOptions = {}) {
     getTarget: (id) => plugins.get(id),
     scopes,
     services: {
+      getTaskManager: () => undefined,
       coreStart: () => coreStart,
       getLicensing: () => licensing,
       descriptor: testDescriptor,

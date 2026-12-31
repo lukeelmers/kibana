@@ -19,15 +19,17 @@ import { defineOperation, type HostModule } from './types';
 export const INTERNAL_USER_PERMISSION = 'elasticsearch.internalUser';
 
 /**
- * elasticsearch@1.0, proxy mode: the host runs the request with Kibana's cluster client.
+ * elasticsearch@1.1, proxy mode: the host runs the request with Kibana's cluster client.
  * - `as: currentUser` needs a request scope and uses the end user's credentials, which stay here.
  * - `as: internalUser` needs the `elasticsearch.internalUser` permission. PoC-grade: it runs as the
  *   Kibana system user. The target design is a restricted credential owned by the plugin.
+ * - `as: taskUser` (1.1) needs a task scope whose task has an API key: it runs as that key, from the
+ *   fake request Task Manager built, which stays here. Anywhere else it is `not_available`.
  * Only method, path, querystring and body reach Elasticsearch; the plugin cannot set headers.
  */
 export const elasticsearchModule: HostModule = {
   name: 'elasticsearch',
-  version: '1.0',
+  version: '1.1',
   operations: [
     defineOperation({
       operationId: 'elasticsearch_v1_request',
@@ -35,11 +37,19 @@ export const elasticsearchModule: HostModule = {
       permission: (body) => (body?.as === 'internalUser' ? INTERNAL_USER_PERMISSION : undefined),
       handler: async ({ scope, signal, services }, body) => {
         const request = validateRequest(body);
+        if (request.as === 'taskUser' && !scope.taskRequest) {
+          throw new PlatformSdkError(
+            'not_available',
+            'as taskUser needs the scope of a task run whose task has credentials'
+          );
+        }
         const clusterClient = services.coreStart().elasticsearch.client;
         const client =
           request.as === 'currentUser'
             ? clusterClient.asScoped(scope.request!).asCurrentUser
-            : clusterClient.asInternalUser;
+            : request.as === 'taskUser'
+              ? clusterClient.asScoped(scope.taskRequest!).asCurrentUser
+              : clusterClient.asInternalUser;
         const isHead = request.method === 'HEAD';
         try {
           const result = await client.transport.request(
@@ -88,8 +98,8 @@ function validateRequest(body: ElasticsearchRequest): ElasticsearchRequest {
   const fail = (message: string): never => {
     throw new PlatformSdkError('bad_request', message);
   };
-  if (body?.as !== 'currentUser' && body?.as !== 'internalUser') {
-    fail('"as" must be "currentUser" or "internalUser"');
+  if (body?.as !== 'currentUser' && body?.as !== 'internalUser' && body?.as !== 'taskUser') {
+    fail('"as" must be "currentUser", "internalUser" or "taskUser"');
   }
   if (!(ELASTICSEARCH_METHODS as readonly string[]).includes(body.method)) {
     fail(`"method" must be one of ${ELASTICSEARCH_METHODS.join(', ')}`);

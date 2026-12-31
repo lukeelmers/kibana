@@ -7,10 +7,11 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { distinctUntilChanged, type Subscription } from 'rxjs';
+import { Subscription, distinctUntilChanged, type Observable } from 'rxjs';
+import type { CoreStart } from '@kbn/core/server';
 import type { Logger } from '@kbn/logging';
 import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
-import type { SdkEvent } from '@kbn/platform-sdk';
+import type { FeatureFlagValue, SdkEvent } from '@kbn/platform-sdk';
 import type { CallbackFactory } from './callbacks';
 import { toLicenseSnapshot } from './license';
 import type { RegisteredPlugin } from './registered_plugin';
@@ -62,4 +63,39 @@ export function subscribeToLicenseChanges(
         logger.error(`event delivery failed: ${error.message}`)
       );
     });
+}
+
+/**
+ * `featureFlags.changed`: for each plugin that subscribes to it, every flag it declares is watched
+ * with Kibana's flag observable (with the declared fallback) and each new value is sent to that
+ * plugin only. The first value is sent too; plugins that are not ready yet miss it and read the
+ * flag at start.
+ */
+export function subscribeToFeatureFlagChanges(
+  featureFlags: CoreStart['featureFlags'],
+  plugins: Iterable<RegisteredPlugin>,
+  callbacks: CallbackFactory,
+  logger: Logger
+): Subscription {
+  const subscription = new Subscription();
+  for (const plugin of plugins) {
+    if (!plugin.manifest.events?.includes('featureFlags.changed')) continue;
+    for (const flag of plugin.manifest.contributes.featureFlags ?? []) {
+      const value$: Observable<FeatureFlagValue> =
+        flag.type === 'boolean'
+          ? featureFlags.getBooleanValue$(flag.key, flag.fallback as boolean)
+          : flag.type === 'string'
+            ? featureFlags.getStringValue$(flag.key, flag.fallback as string)
+            : featureFlags.getNumberValue$(flag.key, flag.fallback as number);
+      subscription.add(
+        value$.pipe(distinctUntilChanged()).subscribe((value) => {
+          const event: SdkEvent = { type: 'featureFlags.changed', data: { key: flag.key, value } };
+          deliverEvent(event, [plugin], callbacks).catch((error) =>
+            logger.error(`event delivery failed: ${error.message}`)
+          );
+        })
+      );
+    }
+  }
+  return subscription;
 }

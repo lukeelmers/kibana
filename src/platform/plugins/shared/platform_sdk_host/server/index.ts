@@ -14,6 +14,8 @@ export { config } from './config';
 export type {
   PlatformSdkHostSetup,
   PlatformSdkHostStart,
+  PlatformSdkPluginHandle,
+  ContractShell,
   RegisterPluginOptions,
 } from './types';
 

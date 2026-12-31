@@ -15,6 +15,7 @@ import {
   type LicenseSnapshot,
   type Principal,
   type RouteDeclaration,
+  type TaskScopeData,
 } from '@kbn/platform-sdk';
 import { toLicenseSnapshot } from './license';
 import type { RegisteredPlugin } from './registered_plugin';
@@ -60,6 +61,29 @@ export class CallbackFactory {
     return this.finish(scope, timeoutMs, { principal: null, license });
   }
 
+  /**
+   * A background scope for 1 task run. It lives as long as the task type's timeout (capped by
+   * `maxScopeLifetime`). The task's fake request stays here, for `as: taskUser` only.
+   */
+  async openTask(
+    plugin: RegisteredPlugin,
+    task: TaskScopeData,
+    taskRequest: KibanaRequest | undefined,
+    taskTimeoutMs: number
+  ): Promise<OpenCallback> {
+    const timeoutMs = Math.min(taskTimeoutMs, this.deps.maxScopeLifetimeMs);
+    const license = await this.license(plugin);
+    const scope = this.deps.scopes.openScope({
+      pluginId: plugin.id,
+      kind: 'background',
+      task,
+      ...(taskRequest ? { taskRequest } : {}),
+      lifetimeMs: timeoutMs,
+      maxBodyBytes: this.deps.maxBodyBytes,
+    });
+    return this.finish(scope, timeoutMs, { principal: null, license, task });
+  }
+
   /** A request scope for 1 Kibana HTTP request to a manifest route. */
   async openRequest(
     plugin: RegisteredPlugin,
@@ -68,7 +92,27 @@ export class CallbackFactory {
     coreStart: CoreStart
   ): Promise<OpenCallback> {
     const routeTimeout = route.options?.timeout?.idleSocket ?? this.deps.callbackTimeoutMs;
-    const timeoutMs = Math.min(routeTimeout, this.deps.maxScopeLifetimeMs);
+    return this.openForRequest(plugin, request, coreStart, {
+      timeoutMs: routeTimeout,
+      maxBodyBytes: route.options?.body?.maxBytes,
+    });
+  }
+
+  /**
+   * A request scope for a Kibana request that did not come through a manifest route: another
+   * Kibana plugin called the plugin's contract with its own request (contract methods with
+   * `scope: request`). The scope acts as that request's user.
+   */
+  async openForRequest(
+    plugin: RegisteredPlugin,
+    request: KibanaRequest,
+    coreStart: CoreStart,
+    options: { timeoutMs?: number; maxBodyBytes?: number } = {}
+  ): Promise<OpenCallback> {
+    const timeoutMs = Math.min(
+      options.timeoutMs ?? this.deps.callbackTimeoutMs,
+      this.deps.maxScopeLifetimeMs
+    );
     const license = await this.license(plugin);
     const user = coreStart.security.authc.getCurrentUser(request);
     const principal: Principal | null = user
@@ -83,7 +127,7 @@ export class CallbackFactory {
       kind: 'request',
       request,
       lifetimeMs: timeoutMs,
-      maxBodyBytes: Math.max(this.deps.maxBodyBytes, route.options?.body?.maxBytes ?? 0),
+      maxBodyBytes: Math.max(this.deps.maxBodyBytes, options.maxBodyBytes ?? 0),
     });
     return this.finish(scope, timeoutMs, {
       principal,
@@ -101,6 +145,7 @@ export class CallbackFactory {
       license?: LicenseSnapshot;
       space?: string;
       requestId?: string;
+      task?: TaskScopeData;
     }
   ): OpenCallback {
     const envelope: CallbackEnvelope = {
@@ -116,6 +161,7 @@ export class CallbackFactory {
         locale: this.deps.locale(),
         ...(data.license ? { license: data.license } : {}),
         elasticsearch: { mode: 'proxy' },
+        ...(data.task ? { task: data.task } : {}),
       },
     };
     return {

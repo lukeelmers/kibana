@@ -7,8 +7,9 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { CoreStart } from '@kbn/core/server';
+import type { CoreStart, KibanaRequest } from '@kbn/core/server';
 import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
+import type { TaskManagerStartContract } from '@kbn/task-manager-plugin/server';
 import type {
   HostDescriptor,
   HostOperationId,
@@ -25,6 +26,8 @@ export interface DispatchTarget {
   readonly secret: string;
   hasPermission(permission: string): boolean;
   relog(record: unknown): boolean;
+  /** Delivers a contract event to the plugin's Kibana shell and waits for its handler. */
+  emitContractEvent(event: string, data: unknown, request?: KibanaRequest): Promise<void>;
 }
 
 /** Kibana services the module handlers use. */
@@ -32,6 +35,7 @@ export interface HostServices {
   /** Throws `unavailable` before Kibana has started. */
   coreStart(): CoreStart;
   getLicensing(): LicensingPluginStart | undefined;
+  getTaskManager(): TaskManagerStartContract | undefined;
   readonly descriptor: HostDescriptor;
 }
 

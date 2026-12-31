@@ -36,6 +36,7 @@ function setup({ permissions = [] as string[] } = {}) {
     secret,
     relog,
     hasPermission: (permission) => permissions.includes(permission),
+    emitContractEvent: jest.fn(),
   };
   const other: DispatchTarget = { ...target, id: 'q', secret: generateSecret() };
   const dispatcher = new HostApiDispatcher({
@@ -43,6 +44,7 @@ function setup({ permissions = [] as string[] } = {}) {
     getTarget: (id) => (id === 'p' ? target : id === 'q' ? other : undefined),
     scopes,
     services: {
+      getTaskManager: () => undefined,
       coreStart: () => coreStart,
       getLicensing: () => undefined,
       descriptor: {

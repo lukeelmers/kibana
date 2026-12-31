@@ -21,6 +21,8 @@ setup(core: CoreSetup, { platformSdkHost }: { platformSdkHost: PlatformSdkHostSe
 }
 ```
 
+For a plugin whose shell keeps a setup/start contract for other Kibana plugins, `registerPlugin` takes `contract: { onEvent }` (events the plugin emits) and returns a handle whose `invoke(method, args, { request })` calls the plugin's contract methods.
+
 `registerPlugin` must be called during setup. The manifest is validated (JSON Schema plus cross-field rules) and negotiated against the host's module versions; an invalid manifest is refused and logged, and an incompatible one keeps its routes, which answer `503 incompatible` with the reasons.
 
 A plugin with no Kibana plugin shell (any language) is declared in `kibana.yml`. Its routes must be under `/api/<id>` or `/internal/<id>`, and it only gets the permissions the operator allows:
@@ -60,14 +62,25 @@ platformSdkHost:
 3. The plugin calls the host API with its secret and the scope token. The dispatcher finds the scope, checks the secret, `needs`, the scope kind and permissions, then runs the module handler with Kibana's real services (e.g. the cluster client scoped to the original request).
 4. The plugin answers; the host checks status and headers and returns the response. The scope closes in every case (answer, error, deadline, end user abort).
 
-Lifecycle (`start`, `stop`) and events (`licensing.changed`) use background scopes.
+Lifecycle (`start`, `stop`) and events (`licensing.changed`, `featureFlags.changed`) use background scopes.
+
+## Stateful plugins
+
+Registration as data happens in `registerPlugin`, at setup, for every placement and before any plugin process runs (`server/contributions.ts`):
+- saved object types are registered with core (attribute schemas become `create` and `forwardCompatibility` schemas), so migrations run before the child is ready;
+- task types become Task Manager definitions. Task Manager claims and schedules as usual; the runner waits for the plugin, opens a background scope with `scope.task` (and the task's fake request, kept here for `as: taskUser`), calls `tasks_v1_run`, and closes the scope when the run ends or Task Manager cancels it;
+- EBT event types are registered with the analytics client.
+
+At start the host subscribes to the declared feature flags of plugins that listen to `featureFlags.changed`. Contract calls from the shell (`server/contract_client.ts`) open a request scope from the consumer's `KibanaRequest` or a background scope, as the method declares.
 
 ## Layout
 
 - `server/routes.ts`: route registration from the manifest, header allowlists, response mapping
 - `server/callbacks.ts`: opens scopes and builds callback envelopes
 - `server/scopes.ts`: scope table (opaque token to scope, deadline, abort on close)
-- `server/events.ts`: event delivery
+- `server/events.ts`: event delivery (license and feature flag changes)
+- `server/contributions.ts`: saved object types, task definitions and EBT event types from the manifest
+- `server/contract_client.ts`: shell to plugin contract calls
 - `server/host_api/modules/`: 1 file per module (name, version, operations with their scope and permission requirements); adding a module does not touch the dispatcher
 - `server/host_api/dispatcher.ts`, `server/host_api/server.ts`: authentication, authorization and the HTTP listener
 - `server/backends/`: `in_process`, `child_process`, `url`

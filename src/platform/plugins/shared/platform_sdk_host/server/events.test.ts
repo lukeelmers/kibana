@@ -73,7 +73,10 @@ describe('licensing.changed events', () => {
       while (subscribed.length < 2 || harness.scopes.size > 0) {
         await new Promise((resolve) => setImmediate(resolve));
       }
-      expect(subscribed.map(({ event }) => event.data.license.signature)).toEqual(['a', 'b']);
+      expect(subscribed.map(({ event }) => (event.data as any).license.signature)).toEqual([
+        'a',
+        'b',
+      ]);
       expect(subscribed[1]).toMatchObject({
         kind: 'background',
         principal: null,

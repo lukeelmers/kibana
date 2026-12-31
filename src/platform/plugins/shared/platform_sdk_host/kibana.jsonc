@@ -14,7 +14,8 @@
       "platformSdkHost"
     ],
     "optionalPlugins": [
-      "licensing"
+      "licensing",
+      "taskManager"
     ]
   }
 }

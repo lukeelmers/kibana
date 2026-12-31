@@ -7,6 +7,7 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import type { KibanaRequest } from '@kbn/core/server';
 import type { LogMeta, Logger } from '@kbn/logging';
 import {
   LOG_LEVELS,
@@ -20,7 +21,7 @@ import {
   type SdkErrorBody,
 } from '@kbn/platform-sdk';
 import type { PluginBackend } from './backends/types';
-import type { Placement } from './types';
+import type { ContractShell, Placement } from './types';
 
 /** Longest log message kept from a plugin; the rest is cut. */
 const MAX_LOG_MESSAGE_LENGTH = 8 * 1024;
@@ -30,6 +31,8 @@ const LOGGER_SEGMENT = /^[a-zA-Z0-9_-]+$/;
 /** Everything the host knows about 1 SDK plugin. */
 export class RegisteredPlugin {
   public backend?: PluginBackend;
+  /** What the plugin's Kibana shell handles (contract events). */
+  public contractShell?: ContractShell;
 
   constructor(
     public readonly manifest: PluginManifest,
@@ -48,6 +51,11 @@ export class RegisteredPlugin {
 
   hasPermission(permission: string) {
     return this.permissions.includes(permission);
+  }
+
+  /** Delivers a contract event to the shell's handler and waits for it. No handler: nothing happens. */
+  async emitContractEvent(event: string, data: unknown, request?: KibanaRequest) {
+    await this.contractShell?.onEvent?.(event, data, request ? { request } : {});
   }
 
   /** Why the plugin cannot run, or undefined when it can. */

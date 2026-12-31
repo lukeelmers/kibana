@@ -19,6 +19,10 @@ import type {
 import { i18n } from '@kbn/i18n';
 import type { Logger } from '@kbn/logging';
 import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
+import type {
+  TaskManagerSetupContract,
+  TaskManagerStartContract,
+} from '@kbn/task-manager-plugin/server';
 import {
   MODULE_CATALOG,
   PROTOCOL_VERSION,
@@ -35,7 +39,9 @@ import { InProcessBackend } from './backends/in_process';
 import type { BackendContext, PluginBackend } from './backends/types';
 import { UrlBackend } from './backends/url';
 import { CallbackFactory } from './callbacks';
-import { subscribeToLicenseChanges } from './events';
+import { registerContributions } from './contributions';
+import { invokeContract } from './contract_client';
+import { subscribeToFeatureFlagChanges, subscribeToLicenseChanges } from './events';
 import { HostApiDispatcher } from './host_api/dispatcher';
 import { HOST_MODULES } from './host_api/modules';
 import { HostApiServer } from './host_api/server';
@@ -46,11 +52,17 @@ import type {
   Placement,
   PlatformSdkHostSetup,
   PlatformSdkHostStart,
+  PlatformSdkPluginHandle,
   RegisterPluginOptions,
 } from './types';
 
+interface SetupDeps {
+  taskManager?: TaskManagerSetupContract;
+}
+
 interface StartDeps {
   licensing?: LicensingPluginStart;
+  taskManager?: TaskManagerStartContract;
 }
 
 interface Registration {
@@ -65,7 +77,7 @@ const IN_PROCESS_HOST_URL = 'in-process:';
 export class PlatformSdkHostPlugin implements Plugin<
   PlatformSdkHostSetup,
   PlatformSdkHostStart,
-  object,
+  SetupDeps,
   StartDeps
 > {
   private readonly logger: Logger;
@@ -81,7 +93,11 @@ export class PlatformSdkHostPlugin implements Plugin<
   private setupDone = false;
   private coreStart?: CoreStart;
   private licensing?: LicensingPluginStart;
+  private taskManager?: TaskManagerStartContract;
   private licenseSubscription?: Subscription;
+  private featureFlagSubscription?: Subscription;
+  private coreSetup?: CoreSetup<StartDeps>;
+  private taskManagerSetup?: TaskManagerSetupContract;
   private hostRouter?: IRouter;
   private getStartServices?: CoreSetup<StartDeps>['getStartServices'];
 
@@ -118,6 +134,7 @@ export class PlatformSdkHostPlugin implements Plugin<
           return this.coreStart;
         },
         getLicensing: () => this.licensing,
+        getTaskManager: () => this.taskManager,
         descriptor: this.descriptor,
       },
     });
@@ -138,9 +155,11 @@ export class PlatformSdkHostPlugin implements Plugin<
     });
   }
 
-  setup(core: CoreSetup<StartDeps>): PlatformSdkHostSetup {
+  setup(core: CoreSetup<StartDeps>, { taskManager }: SetupDeps): PlatformSdkHostSetup {
     this.hostRouter = core.http.createRouter();
     this.getStartServices = core.getStartServices;
+    this.coreSetup = core;
+    this.taskManagerSetup = taskManager;
 
     for (const remote of this.config.remotes) {
       this.registerRemote(remote);
@@ -183,13 +202,13 @@ export class PlatformSdkHostPlugin implements Plugin<
     });
   }
 
-  private register(options: RegisterPluginOptions) {
+  private register(options: RegisterPluginOptions): PlatformSdkPluginHandle {
     if (this.setupDone) {
       throw new Error(
         `platformSdkHost.registerPlugin(${options.manifest?.id}) must be called during setup`
       );
     }
-    this.registerInternal({
+    const plugin = this.registerInternal({
       manifest: options.manifest,
       placement: this.placementFor(options.manifest?.id),
       config: options.config,
@@ -199,6 +218,22 @@ export class PlatformSdkHostPlugin implements Plugin<
       entry: options.entry,
       source: 'registerPlugin',
     });
+    if (plugin) plugin.contractShell = options.contract;
+    return {
+      invoke: async (method, args, invokeOptions = {}) => {
+        if (!plugin) {
+          throw new PlatformSdkError(
+            'unavailable',
+            `SDK plugin "${options.manifest?.id}" was not registered (see the error logged at setup)`
+          );
+        }
+        return invokeContract(plugin, method, args, invokeOptions, {
+          callbacks: this.callbacks,
+          getCoreStart: async () => (await this.getStartServices!())[0],
+          readyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+        });
+      },
+    };
   }
 
   private placementFor(pluginId: string): Placement {
@@ -229,21 +264,21 @@ export class PlatformSdkHostPlugin implements Plugin<
     load?: () => Promise<PluginDefinition<any>>;
     entry?: string;
     source: string;
-  }) {
+  }): RegisteredPlugin | undefined {
     const problems = validateManifest(manifest);
     if (problems.length > 0) {
       this.logger.error(
         `ignoring invalid SDK plugin manifest from ${source}: ${problems.join('; ')}`
       );
-      return;
+      return undefined;
     }
     if (this.registrations.has(manifest.id)) {
       this.logger.error(`SDK plugin "${manifest.id}" is already registered; ignoring ${source}`);
-      return;
+      return undefined;
     }
     if (placement.mode === 'in_process' && !load) {
       this.logger.error(`SDK plugin "${manifest.id}" has no loader, so it cannot run in_process`);
-      return;
+      return undefined;
     }
 
     const declared = manifest.permissions ?? [];
@@ -273,6 +308,15 @@ export class PlatformSdkHostPlugin implements Plugin<
       this.logger.error(plugin.problem!.message);
     }
     this.registrations.set(manifest.id, { plugin, load, entry });
+    // Registration as data, at setup: saved object types, task definitions, EBT event types.
+    // Done even when negotiation failed, so stored objects keep a known type.
+    registerContributions(plugin, {
+      core: this.coreSetup!,
+      taskManager: this.taskManagerSetup,
+      callbacks: this.callbacks,
+      readyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+      logger: this.logger,
+    });
 
     registerManifestRoutes(router, plugin, {
       callbacks: this.callbacks,
@@ -283,12 +327,14 @@ export class PlatformSdkHostPlugin implements Plugin<
       `registered SDK plugin ${manifest.id}@${manifest.version} (${placement.mode}, ` +
         `${manifest.contributes.routes?.length ?? 0} routes)`
     );
+    return plugin;
   }
 
-  start(core: CoreStart, { licensing }: StartDeps): PlatformSdkHostStart {
+  start(core: CoreStart, { licensing, taskManager }: StartDeps): PlatformSdkHostStart {
     this.setupDone = true;
     this.coreStart = core;
     this.licensing = licensing;
+    this.taskManager = taskManager;
 
     const runnable = [...this.registrations.values()].filter((r) => r.plugin.negotiation.ok);
     // Backends exist right away so early requests wait for readiness instead of failing.
@@ -328,6 +374,12 @@ export class PlatformSdkHostPlugin implements Plugin<
         this.logger
       );
     }
+    this.featureFlagSubscription = subscribeToFeatureFlagChanges(
+      core.featureFlags,
+      [...this.registrations.values()].map((r) => r.plugin),
+      this.callbacks,
+      this.logger
+    );
     return {};
   }
 
@@ -367,6 +419,7 @@ export class PlatformSdkHostPlugin implements Plugin<
 
   async stop() {
     this.licenseSubscription?.unsubscribe();
+    this.featureFlagSubscription?.unsubscribe();
     this.scopes.closeAll();
     // Backends run the plugins' stop callbacks, which may call the host: stop the listener last.
     await Promise.all(
