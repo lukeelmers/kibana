@@ -138,8 +138,10 @@ export function buildChildExecArgv(
  */
 export class ChildProcessBackend implements PluginBackend {
   public readonly placement = 'child_process' as const;
-  private readonly readiness = new Readiness();
+  private readonly readiness: Readiness;
   private child?: ChildProcess;
+  /** Set when the last start was refused as incompatible: respawned slowly, not counted. */
+  private refusal?: PlatformSdkError;
   private client?: PluginHttpClient;
   private stopping = false;
   private consecutiveFailures = 0;
@@ -150,7 +152,9 @@ export class ChildProcessBackend implements PluginBackend {
   constructor(
     private readonly context: BackendContext,
     private readonly options: ChildProcessOptions
-  ) {}
+  ) {
+    this.readiness = new Readiness(context.onStateChange);
+  }
 
   /** OS process id of the current child, for diagnostics and tests. */
   public get pid() {
@@ -172,7 +176,10 @@ export class ChildProcessBackend implements PluginBackend {
   }
 
   private spawnChild() {
-    if (this.readiness.current !== 'starting') this.readiness.set('starting');
+    // A refused plugin stays refused (callers keep getting `incompatible`) until a start succeeds.
+    if (this.readiness.current !== 'starting' && !this.readiness.error) {
+      this.readiness.set('starting');
+    }
     this.client = undefined;
     const { logger } = this.context;
 
@@ -206,10 +213,19 @@ export class ChildProcessBackend implements PluginBackend {
       if (settled) return;
       settled = true;
       clearTimeout(startupTimer);
-      logger.error(`plugin process failed to start: ${error.message}`);
       if (error instanceof PlatformSdkError && error.code === 'incompatible') {
-        // Restarting the same build will not help.
-        this.consecutiveFailures = this.options.maxRestarts;
+        // Restarting the same build at once will not help; the exit handler retries slowly (the
+        // executable may be replaced by a matching release) and logs once per distinct refusal.
+        if (this.refusal?.message !== error.message) {
+          logger.error(
+            `plugin process is incompatible: ${error.message}; retrying every ` +
+              `${this.context.incompatibleRetryIntervalMs} ms`
+          );
+        }
+        this.refusal = error;
+        this.readiness.set('failed', error.message, error);
+      } else {
+        logger.error(`plugin process failed to start: ${error.message}`);
       }
       child.kill('SIGKILL');
     };
@@ -237,6 +253,7 @@ export class ChildProcessBackend implements PluginBackend {
             clearTimeout(startupTimer);
             this.client?.destroy();
             this.client = client;
+            this.refusal = undefined;
             this.readiness.set('ready');
             this.scheduleHealthCheck(child, client);
             logger.info(`plugin process ready (pid ${child.pid}, port ${ready.port})`);
@@ -274,6 +291,13 @@ export class ChildProcessBackend implements PluginBackend {
       }
       if (this.stopping) {
         logger.info(`plugin process exited (pid ${child.pid})`);
+        return;
+      }
+      if (this.refusal) {
+        this.restartTimer = setTimeout(
+          () => this.spawnChild(),
+          this.context.incompatibleRetryIntervalMs
+        );
         return;
       }
       if (Date.now() - this.startedAt > STABLE_AFTER_MS) {

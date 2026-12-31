@@ -14,6 +14,7 @@ import {
   type PluginOperationTypes,
 } from '@kbn/platform-sdk';
 import { PluginRuntime, type PluginDefinition } from '@kbn/platform-sdk-node';
+import { manifestHash } from '../manifest_source';
 import type { HostApiDispatcher } from '../host_api/dispatcher';
 import {
   Readiness,
@@ -34,14 +35,16 @@ import { STOP_CALLBACK_TIMEOUT_MS } from './url';
  */
 export class InProcessBackend implements PluginBackend {
   public readonly placement = 'in_process' as const;
-  private readonly readiness = new Readiness();
+  private readonly readiness: Readiness;
   private runtime?: PluginRuntime;
 
   constructor(
     private readonly context: BackendContext,
     private readonly dispatcher: HostApiDispatcher,
     private readonly load: () => Promise<PluginDefinition<any>>
-  ) {}
+  ) {
+    this.readiness = new Readiness(context.onStateChange);
+  }
 
   public get isReady() {
     return this.readiness.current === 'ready';
@@ -54,7 +57,11 @@ export class InProcessBackend implements PluginBackend {
       (error) => {
         this.runtime = undefined;
         this.context.logger.error(`in-process plugin failed to start: ${error.message}`);
-        this.readiness.set('failed', error.message);
+        this.readiness.set(
+          'failed',
+          error.message,
+          error instanceof PlatformSdkError && error.code === 'incompatible' ? error : undefined
+        );
       }
     );
   }
@@ -65,11 +72,16 @@ export class InProcessBackend implements PluginBackend {
 
   private async startAsync() {
     const definition = await this.load();
-    const { id, version } = definition.manifest;
-    if (id !== this.context.manifest.id || version !== this.context.manifest.version) {
+    // The bundled code must carry the manifest Kibana loaded: same artifact.
+    const loaded = manifestHash(definition.manifest);
+    if (loaded !== this.context.manifestHash) {
+      const { id, version } = definition.manifest;
       throw new PlatformSdkError(
         'incompatible',
-        `loaded ${id}@${version}, registered ${this.context.manifest.id}@${this.context.manifest.version}`
+        `the bundled code carries ${id}@${version} (${loaded}), Kibana loaded ` +
+          `${this.context.manifest.id}@${this.context.manifest.version} ` +
+          `(${this.context.manifestHash}) from ${this.context.manifestSource}`,
+        { details: { reason: 'manifest_mismatch' } }
       );
     }
     this.runtime = new PluginRuntime({

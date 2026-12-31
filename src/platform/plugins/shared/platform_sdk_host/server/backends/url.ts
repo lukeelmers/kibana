@@ -7,12 +7,12 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { isDeepStrictEqual } from 'util';
 import {
   PlatformSdkError,
   type PluginOperationId,
   type PluginOperationTypes,
 } from '@kbn/platform-sdk';
+import { manifestHash } from '../manifest_source';
 import { PluginHttpClient } from './plugin_http_client';
 import {
   Readiness,
@@ -33,24 +33,41 @@ export const STOP_CALLBACK_TIMEOUT_MS = 5000;
 /**
  * Health, manifest check, init and start against a plugin process at `client`. Shared by the url
  * and child_process backends.
+ *
+ * The manifest check is "same artifact": Kibana registered everything from the manifest it loaded
+ * at start (from the plugin artifact's manifest file, or the 1 bundled with the shell), so the
+ * process must serve a manifest with the same hash. A different one is `incompatible`; the backend
+ * keeps trying every `incompatibleRetryIntervalMs`, so deploying the matching process recovers
+ * without a Kibana restart. A new manifest (a new plugin release) needs a Kibana restart: routes,
+ * saved object types, task types and EBT event types are registered at setup only.
  */
 export async function connectAndInit(client: PluginHttpClient, context: BackendContext) {
   await client.call('plugin_getHealth', undefined, { timeoutMs: PROBE_TIMEOUT_MS });
   const manifest = await client.call('plugin_getManifest', undefined, {
     timeoutMs: PROBE_TIMEOUT_MS,
   });
-  if (manifest?.id !== context.manifest.id || manifest.version !== context.manifest.version) {
+  if (manifest?.id !== context.manifest.id) {
     throw new PlatformSdkError(
       'incompatible',
-      `process serves ${manifest?.id}@${manifest?.version}, Kibana registered ` +
-        `${context.manifest.id}@${context.manifest.version}`
+      `process serves plugin "${manifest?.id}", Kibana loaded "${context.manifest.id}"`,
+      { details: { reason: 'manifest_mismatch', served: { id: manifest?.id } } }
     );
   }
-  // Kibana registered routes and permissions from its copy: the process must serve the same one.
-  if (!isDeepStrictEqual(manifest, JSON.parse(JSON.stringify(context.manifest)))) {
+  const served = manifestHash(manifest);
+  if (served !== context.manifestHash) {
     throw new PlatformSdkError(
       'incompatible',
-      `process serves a different manifest for ${manifest.id}@${manifest.version} than the one Kibana registered`
+      `process serves ${manifest.id}@${manifest.version} (${served}), Kibana loaded ` +
+        `${context.manifest.id}@${context.manifest.version} (${context.manifestHash}) from ` +
+        `${context.manifestSource} at start; deploy the process of that artifact, or restart ` +
+        `Kibana with the new artifact's manifest (manifests are read at start only)`,
+      {
+        details: {
+          reason: 'manifest_mismatch',
+          served: { version: manifest.version, hash: served },
+          loaded: { version: context.manifest.version, hash: context.manifestHash },
+        },
+      }
     );
   }
   await initializeAndStart((op, body, options) => client.call(op, body, options), context);
@@ -72,7 +89,7 @@ export interface UrlBackendOptions {
  */
 export class UrlBackend implements PluginBackend {
   public readonly placement = 'url' as const;
-  private readonly readiness = new Readiness();
+  private readonly readiness: Readiness;
   private readonly client: PluginHttpClient;
   private retryTimer?: NodeJS.Timeout;
   private retryDelay = MIN_RETRY_MS;
@@ -86,6 +103,7 @@ export class UrlBackend implements PluginBackend {
     url: string,
     options: UrlBackendOptions = {}
   ) {
+    this.readiness = new Readiness(context.onStateChange);
     this.client = new PluginHttpClient(url, context.secret, {
       maxResponseBytes: options.maxResponseBytes,
     });
@@ -111,27 +129,48 @@ export class UrlBackend implements PluginBackend {
     if (this.stopped || this.connecting) return;
     this.connecting = true;
     clearTimeout(this.retryTimer);
-    if (this.readiness.current !== 'starting') {
+    // A refused process stays refused (callers keep getting `incompatible`) until a retry succeeds.
+    if (this.readiness.current !== 'starting' && !this.readiness.error) {
       this.readiness.set('starting', reason);
     }
     connectAndInit(this.client, this.context).then(
       () => {
         this.connecting = false;
         this.retryDelay = MIN_RETRY_MS;
+        const recovered = this.readiness.error !== undefined;
         this.readiness.set('ready');
-        this.context.logger.info('connected to remote plugin service');
+        this.context.logger.info(
+          recovered
+            ? 'connected to remote plugin service (it was refused before and now matches)'
+            : 'connected to remote plugin service'
+        );
       },
       (error) => {
         this.connecting = false;
         if (this.stopped) return;
         if (error instanceof PlatformSdkError && error.code === 'incompatible') {
-          this.context.logger.error(`remote plugin is incompatible: ${error.message}`);
-          this.readiness.set('failed', error.message);
+          // Logged once per distinct refusal; retried slowly so a matching deploy recovers.
+          if (this.readiness.error?.message !== error.message) {
+            this.context.logger.error(
+              `remote plugin is incompatible: ${error.message}; retrying every ` +
+                `${this.context.incompatibleRetryIntervalMs} ms`
+            );
+          }
+          this.readiness.set('failed', error.message, error);
+          this.retryTimer = setTimeout(
+            () => this.connect(),
+            this.context.incompatibleRetryIntervalMs
+          );
           return;
         }
         // Before the first start: backoff. After a loss: a fixed short interval, since callbacks
         // fail while the service is away and it usually comes back quickly (a restart).
-        const delay = this.readiness.hasBeenReady ? this.reconnectIntervalMs : this.retryDelay;
+        // A refused plugin keeps its slow retry interval while its process is away.
+        const delay = this.readiness.error
+          ? this.context.incompatibleRetryIntervalMs
+          : this.readiness.hasBeenReady
+            ? this.reconnectIntervalMs
+            : this.retryDelay;
         this.context.logger.warn(
           `remote plugin not reachable (${error.message}); retrying in ${delay} ms`
         );

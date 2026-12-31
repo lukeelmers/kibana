@@ -8,10 +8,14 @@
  */
 
 import {
+  checkRollingUpgradeRules,
   durationToMs,
   isInNamespace,
   namespacePrefixes,
+  negotiate,
   validateManifest,
+  type HostDescriptor,
+  type NegotiationResult,
   type PluginManifest,
 } from '@kbn/platform-sdk';
 
@@ -30,6 +34,12 @@ export interface AdmissionResult {
   warnings: string[];
   /** The manifest is structurally valid, so its routes can be registered to answer 503. */
   routesRegistrable: boolean;
+  /**
+   * The outcome of negotiation, which runs before validation: a manifest for a protocol or a
+   * module version this host does not serve is `incompatible` (its new fields would only produce
+   * schema errors), and `problems` stays empty.
+   */
+  negotiation: NegotiationResult;
 }
 
 interface Claim {
@@ -64,21 +74,51 @@ export class Admission {
 
   constructor(private readonly options: { maxScopeLifetimeMs: number }) {}
 
-  check(manifest: unknown, source: AdmissionSource): AdmissionResult {
+  /**
+   * Decides whether a manifest may be registered. Order matters:
+   * 1. negotiation (protocol, then each need). A newer manifest is refused as `incompatible` with
+   *    the versions, before its unknown fields can produce schema errors;
+   * 2. validation (schema, R1 to R9) and, unless the manifest is structurally broken, every other
+   *    check at once (id, collisions, naming, route ownership, R10), so an operator sees all the
+   *    problems after 1 restart.
+   */
+  check(manifest: unknown, source: AdmissionSource, host: HostDescriptor): AdmissionResult {
+    const negotiation = negotiate(manifest as PluginManifest, host);
     const schemaProblems = validateManifest(manifest);
-    if (schemaProblems.length > 0) {
-      // Structural problems make the declarations untrustworthy: register nothing.
-      const structural = schemaProblems.some((problem) => !/^R\d+: /.test(problem));
-      return { problems: schemaProblems, warnings: [], routesRegistrable: !structural };
+    const structural = schemaProblems.some((problem) => !/^R\d+: /.test(problem));
+    const candidate = manifest as Partial<PluginManifest> | undefined;
+    const negotiable =
+      Number.isInteger(candidate?.protocol) &&
+      typeof candidate?.needs === 'object' &&
+      candidate.needs !== null &&
+      !Array.isArray(candidate.needs);
+    if (negotiable && !negotiation.ok) {
+      return { problems: [], warnings: [], routesRegistrable: !structural, negotiation };
+    }
+    if (structural) {
+      // Structural problems make the declarations untrustworthy: register nothing of them.
+      return { problems: schemaProblems, warnings: [], routesRegistrable: false, negotiation };
     }
     const m = manifest as PluginManifest;
-    const problems: string[] = [];
+    const problems: string[] = [...schemaProblems];
     const warnings: string[] = [];
 
     const owner = this.ids.get(m.id);
     if (owner) {
       problems.push(`plugin id "${m.id}" is already registered`);
-      return { problems, warnings, routesRegistrable: false };
+      return { problems, warnings, routesRegistrable: false, negotiation };
+    }
+
+    const rollingUpgrade = checkRollingUpgradeRules(m);
+    if (rollingUpgrade.length > 0) {
+      if (source.remote) problems.push(...rollingUpgrade);
+      else {
+        warnings.push(
+          ...rollingUpgrade.map(
+            (problem) => `${problem}; allowed because the plugin has a Kibana shell`
+          )
+        );
+      }
     }
 
     const { contributes } = m;
@@ -132,7 +172,7 @@ export class Admission {
         );
       }
     }
-    return { problems, warnings, routesRegistrable: true };
+    return { problems, warnings, routesRegistrable: true, negotiation };
   }
 
   /** Records the plugin's id and names once it is registered. */

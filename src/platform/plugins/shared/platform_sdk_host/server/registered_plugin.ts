@@ -7,7 +7,8 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { KibanaRequest } from '@kbn/core/server';
+import { BehaviorSubject } from 'rxjs';
+import { ServiceStatusLevels, type KibanaRequest, type ServiceStatus } from '@kbn/core/server';
 import type { LogMeta, Logger } from '@kbn/logging';
 import {
   LOG_LEVELS,
@@ -20,13 +21,39 @@ import {
   type PluginManifest,
   type SdkErrorBody,
 } from '@kbn/platform-sdk';
-import type { PluginBackend } from './backends/types';
+import type { PluginBackend, ReadinessChange } from './backends/types';
 import type { ContractShell, Placement } from './types';
 
 /** Longest log message kept from a plugin; the rest is cut. */
 const MAX_LOG_MESSAGE_LENGTH = 8 * 1024;
 
 const LOGGER_SEGMENT = /^[a-zA-Z0-9_-]+$/;
+
+/**
+ * What an operator sees for a plugin (introspection route, status):
+ * - `refused`: Kibana refused the manifest at start (validation, collision, negotiation, shell
+ *   mismatch, saved object drift). Only a restart with another manifest changes it.
+ * - `incompatible`: the process was refused at connect (another manifest, id or protocol); Kibana
+ *   keeps trying, so deploying the matching process recovers.
+ * - `starting`, `ready`, `reconnecting`, `failed` (gave up: listener, restarts), `stopped`.
+ */
+export type PluginState =
+  | 'registered'
+  | 'refused'
+  | 'starting'
+  | 'ready'
+  | 'reconnecting'
+  | 'incompatible'
+  | 'failed'
+  | 'stopped';
+
+export interface PluginStateInfo {
+  state: PluginState;
+  /** ISO time of the last state change. */
+  since: string;
+  message: string;
+  lastError?: { code: string; message: string; at: string; details?: Record<string, unknown> };
+}
 
 /** Everything the host knows about 1 SDK plugin. */
 export class RegisteredPlugin {
@@ -40,6 +67,19 @@ export class RegisteredPlugin {
   public manifestProblems: string[] = [];
   /** Whether Kibana reads the plugin's stdout (sent in init as `stdoutCaptured`). */
   public stdoutCaptured = false;
+  /** Where Kibana loaded the manifest from (a file path, or `registerPlugin`). */
+  public manifestSource = 'registerPlugin';
+  /** `sha256:<hex>` of the manifest's canonical JSON. */
+  public manifestHash = '';
+  private stateInfo: PluginStateInfo = {
+    state: 'registered',
+    since: new Date().toISOString(),
+    message: 'registered, not started',
+  };
+  public readonly status$ = new BehaviorSubject<ServiceStatus>({
+    level: ServiceStatusLevels.degraded,
+    summary: 'registered, not started',
+  });
 
   constructor(
     public readonly manifest: PluginManifest,
@@ -54,6 +94,71 @@ export class RegisteredPlugin {
 
   public get id() {
     return this.manifest.id;
+  }
+
+  /** The current state, for the introspection route. */
+  public get state(): PluginStateInfo {
+    return this.stateInfo;
+  }
+
+  /** Versions negotiated per module, or undefined when negotiation failed. */
+  negotiatedVersion(module: string): string | undefined {
+    return this.negotiation.ok && Object.hasOwn(this.negotiation.modules, module)
+      ? this.negotiation.modules[module]
+      : undefined;
+  }
+
+  /** Records a state change and publishes it as a service status. */
+  setState(state: PluginState, message: string, error?: SdkErrorBody) {
+    const now = new Date().toISOString();
+    this.stateInfo = {
+      state,
+      since: now,
+      message,
+      ...(error
+        ? {
+            lastError: {
+              code: error.code,
+              message: error.message,
+              at: now,
+              ...(error.details ? { details: error.details } : {}),
+            },
+          }
+        : this.stateInfo.lastError
+          ? { lastError: this.stateInfo.lastError }
+          : {}),
+    };
+    const level =
+      state === 'ready'
+        ? ServiceStatusLevels.available
+        : state === 'stopped'
+          ? ServiceStatusLevels.unavailable
+          : ServiceStatusLevels.degraded;
+    this.status$.next({
+      level,
+      summary: `SDK plugin "${this.id}" is ${state}${message && state !== 'ready' ? `: ${message}` : ''}`,
+      meta: {
+        pluginId: this.id,
+        version: this.manifest.version,
+        state,
+        manifestHash: this.manifestHash,
+      },
+    });
+  }
+
+  /** Applies a backend readiness change (wired as `BackendContext.onStateChange`). */
+  onReadinessChange(change: ReadinessChange) {
+    if (change.state === 'failed' && change.error?.code === 'incompatible') {
+      this.setState('incompatible', change.reason, change.error.toEnvelope().error);
+      return;
+    }
+    const state: PluginState =
+      change.detail === 'reconnecting' ? 'reconnecting' : (change.state as PluginState);
+    this.setState(
+      state,
+      change.reason,
+      change.state === 'failed' ? { code: 'unavailable', message: change.reason } : undefined
+    );
   }
 
   hasPermission(permission: string) {

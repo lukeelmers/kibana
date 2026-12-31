@@ -32,6 +32,26 @@ export interface BackendContext {
   relog(record: unknown): boolean;
   /** Time allowed for init plus start. */
   startupTimeoutMs: number;
+  /**
+   * Hash of the manifest Kibana loaded at start (`sha256:<hex>` of its canonical JSON). The
+   * process must serve a manifest with the same hash: same artifact.
+   */
+  manifestHash: string;
+  /** Where Kibana loaded the manifest from, for messages. */
+  manifestSource: string;
+  /** Interval of connect attempts after an `incompatible` refusal at connect. */
+  incompatibleRetryIntervalMs: number;
+  /** Told about every readiness change (status, introspection). */
+  onStateChange?(change: ReadinessChange): void;
+}
+
+export interface ReadinessChange {
+  state: ReadinessState;
+  /** `reconnecting` when a plugin that was ready is starting again. */
+  detail: ReadinessState | 'reconnecting';
+  reason: string;
+  /** The failure, for `failed` (e.g. `incompatible` with its details). */
+  error?: PlatformSdkError;
 }
 
 export interface CallOptions {
@@ -55,7 +75,8 @@ export interface PluginBackend {
   start(): void;
   /**
    * Resolves when the plugin is initialized. Rejects with `unavailable` on timeout or failure, and at
-   * once when the plugin was ready before and is currently lost (see `Readiness`).
+   * once when the plugin was ready before and is currently lost (see `Readiness`). A plugin refused
+   * at connect rejects with `incompatible` (and its details) instead.
    */
   whenReady(timeoutMs: number): Promise<void>;
   /** `true` once initialized and started, until it stops or fails. */
@@ -107,8 +128,16 @@ export type ReadinessState = 'stopped' | 'starting' | 'ready' | 'failed';
 export class Readiness {
   private state: ReadinessState = 'stopped';
   private reason = 'not started';
+  private failure?: PlatformSdkError;
   private wasReady = false;
   private waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+
+  constructor(private readonly onChange?: (change: ReadinessChange) => void) {}
+
+  /** The failure of a `failed` state that carries its own code (e.g. `incompatible`). */
+  public get error() {
+    return this.state === 'failed' ? this.failure : undefined;
+  }
 
   public get current() {
     return this.state;
@@ -119,9 +148,18 @@ export class Readiness {
     return this.wasReady;
   }
 
-  set(state: ReadinessState, reason = '') {
+  /**
+   * Moves to `state`. A `failed` state may carry the error callers get (e.g. `incompatible` with
+   * details); otherwise they get `unavailable`.
+   */
+  set(state: ReadinessState, reason = '', error?: PlatformSdkError) {
+    const changed =
+      state !== this.state || reason !== this.reason || error?.message !== this.failure?.message;
+    const detail = state === 'starting' && this.wasReady ? 'reconnecting' : state;
     this.state = state;
     this.reason = reason;
+    this.failure = state === 'failed' ? error : undefined;
+    if (changed) this.onChange?.({ state, detail, reason, ...(error ? { error } : {}) });
     if (state === 'ready') {
       this.wasReady = true;
       this.flush((waiter) => waiter.resolve());
@@ -161,6 +199,7 @@ export class Readiness {
   }
 
   private unavailable() {
+    if (this.state === 'failed' && this.failure) return this.failure;
     const state = this.state === 'starting' && this.wasReady ? 'reconnecting' : this.state;
     return new PlatformSdkError(
       'unavailable',

@@ -24,6 +24,7 @@ import {
 } from '@kbn/platform-sdk';
 import { generateSecret, type PluginDefinition } from '@kbn/platform-sdk-node';
 import type { BackendContext } from '../backends/types';
+import { manifestHash } from '../manifest_source';
 import { CallbackFactory } from '../callbacks';
 import { HostApiDispatcher } from '../host_api/dispatcher';
 import { HOST_MODULES } from '../host_api/modules';
@@ -43,6 +44,9 @@ export const testDescriptor: HostDescriptor = {
   ),
   info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: true, instanceId: 'test' },
 };
+
+/** The module versions this host build serves (the catalog's implemented modules). */
+export const servedModules = () => ({ ...testDescriptor.modules });
 
 export interface HarnessOptions {
   callbackTimeoutMs?: number;
@@ -101,6 +105,7 @@ export function createHarness(options: HarnessOptions = {}) {
       negotiate(manifest, testDescriptor),
       manifest.permissions ?? []
     );
+    plugin.manifestHash = manifestHash(manifest);
     plugins.set(manifest.id, plugin);
     registerManifestRoutes(router, plugin, {
       callbacks,
@@ -120,6 +125,10 @@ export function createHarness(options: HarnessOptions = {}) {
     buildInitRequest: () => plugin.buildInitRequest(testDescriptor),
     openBackground: () => callbacks.openBackground(plugin),
     startupTimeoutMs,
+    manifestHash: plugin.manifestHash,
+    manifestSource: 'test',
+    incompatibleRetryIntervalMs: 200,
+    onStateChange: (change) => plugin.onReadinessChange(change),
   });
 
   /** Finds the handler the host registered for `method path`. */

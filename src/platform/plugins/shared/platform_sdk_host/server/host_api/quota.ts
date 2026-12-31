@@ -19,6 +19,7 @@ export interface QuotaOptions {
 }
 
 interface Bucket {
+  options: QuotaOptions;
   inFlight: number;
   tokens: number;
   refilledAt: number;
@@ -33,30 +34,43 @@ export class PluginQuotas {
   private readonly buckets = new Map<string, Bucket>();
 
   constructor(
-    private readonly options: QuotaOptions,
-    private readonly now: () => number = Date.now
+    private readonly defaults: QuotaOptions,
+    private readonly now: () => number = Date.now,
+    /** Per-plugin overrides of `defaults` (`platformSdkHost.hostApi.quotas.<pluginId>`). */
+    private readonly overrides: Record<string, Partial<QuotaOptions>> = {}
   ) {}
+
+  /** The quota values that apply to `pluginId`. */
+  optionsFor(pluginId: string): QuotaOptions {
+    const override = Object.hasOwn(this.overrides, pluginId) ? this.overrides[pluginId] : {};
+    return {
+      maxInFlight: override.maxInFlight ?? this.defaults.maxInFlight,
+      ratePerSecond: override.ratePerSecond ?? this.defaults.ratePerSecond,
+      burst: override.burst ?? this.defaults.burst,
+    };
+  }
 
   /** Takes 1 call from `pluginId`'s quotas. Call the returned function when the call ends. */
   acquire(pluginId: string): () => void {
     const bucket = this.bucket(pluginId);
+    const { options } = bucket;
     const now = this.now();
     bucket.tokens = Math.min(
-      this.options.burst,
-      bucket.tokens + ((now - bucket.refilledAt) / 1000) * this.options.ratePerSecond
+      options.burst,
+      bucket.tokens + ((now - bucket.refilledAt) / 1000) * options.ratePerSecond
     );
     bucket.refilledAt = now;
-    if (bucket.inFlight >= this.options.maxInFlight) {
+    if (bucket.inFlight >= options.maxInFlight) {
       throw rateLimited(
-        `plugin "${pluginId}" has ${bucket.inFlight} host calls in flight (limit ${this.options.maxInFlight})`,
+        `plugin "${pluginId}" has ${bucket.inFlight} host calls in flight (limit ${options.maxInFlight})`,
         // No way to know when 1 finishes; a short pause lets some complete.
         100
       );
     }
     if (bucket.tokens < 1) {
-      const retryAfterMs = Math.ceil(((1 - bucket.tokens) / this.options.ratePerSecond) * 1000);
+      const retryAfterMs = Math.ceil(((1 - bucket.tokens) / options.ratePerSecond) * 1000);
       throw rateLimited(
-        `plugin "${pluginId}" is over its rate of ${this.options.ratePerSecond} host calls per second`,
+        `plugin "${pluginId}" is over its rate of ${options.ratePerSecond} host calls per second`,
         retryAfterMs
       );
     }
@@ -73,7 +87,8 @@ export class PluginQuotas {
   private bucket(pluginId: string) {
     let bucket = this.buckets.get(pluginId);
     if (!bucket) {
-      bucket = { inFlight: 0, tokens: this.options.burst, refilledAt: this.now() };
+      const options = this.optionsFor(pluginId);
+      bucket = { options, inFlight: 0, tokens: options.burst, refilledAt: this.now() };
       this.buckets.set(pluginId, bucket);
     }
     return bucket;

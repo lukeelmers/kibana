@@ -33,7 +33,15 @@ function validatePluginUrl(value: string) {
 const pluginUrl = schema.uri({ scheme: ['http', 'https'], validate: validatePluginUrl });
 const secret = schema.string({ minLength: 32 });
 
-const urlPlacement = schema.object({ url: pluginUrl, secret });
+/**
+ * Path of the manifest file shipped with the plugin artifact that runs at this placement. Kibana
+ * reads it at start and registers from it, so a plugin release ships its own manifest and never
+ * needs a Kibana build with a matching copy. Without it, Kibana uses the manifest bundled with
+ * the plugin's Kibana shell, and the process must be the same build.
+ */
+const manifestPath = schema.maybe(schema.string({ minLength: 1 }));
+
+const urlPlacement = schema.object({ url: pluginUrl, secret, manifestPath });
 
 /**
  * A managed child process that is any executable (e.g. a Go binary). Kibana spawns `command` with
@@ -44,6 +52,13 @@ const commandPlacement = schema.object({
   command: schema.string({ minLength: 1 }),
   args: schema.arrayOf(schema.string(), { defaultValue: [] }),
   cwd: schema.maybe(schema.string()),
+  manifestPath,
+});
+
+const quotaOverride = schema.object({
+  maxInFlight: schema.maybe(schema.number({ min: 1 })),
+  ratePerSecond: schema.maybe(schema.number({ min: 1 })),
+  burst: schema.maybe(schema.number({ min: 1 })),
 });
 
 const allowPermissions = schema.arrayOf(
@@ -61,7 +76,8 @@ export const configSchema = schema.object({
    * Where each SDK plugin runs, by plugin id. Defaults to `in_process`.
    * - `in_process`: in Kibana's process; every message still goes through JSON
    * - `child_process`: Kibana spawns the plugin's process entry and supervises it
-   * - `{ url, secret }`: an already running service
+   * - `{ url, secret, manifestPath? }`: an already running service
+   * - `{ command, args, cwd?, manifestPath? }`: any executable Kibana spawns and supervises
    */
   placement: schema.recordOf(
     schema.string(),
@@ -124,14 +140,21 @@ export const configSchema = schema.object({
      */
     maxBodyBytes: schema.byteSize({ defaultValue: '1mb' }),
     /**
-     * Per-plugin quotas, so 1 plugin cannot starve the others or Kibana: host calls in flight at
-     * once, and a token bucket of calls per second. Over either: `429 rate_limited`.
+     * Quotas, so 1 plugin cannot starve the others or Kibana: host calls in flight at once, and a
+     * token bucket of calls per second. Over either: `429 rate_limited`. Every plugin has its own
+     * bucket with these values; `quotas.<pluginId>` overrides them for 1 plugin.
+     *
+     * Defaults: a busy plugin's contract call or route makes 3 to 5 host calls (nightshift's
+     * `list`: find, plus logging), so 5000/s sustains about 1000 requests/s per plugin with a 10 s
+     * burst allowance; 256 in flight covers 1 s of 250 ms Elasticsearch calls at that rate.
      */
     perPlugin: schema.object({
-      maxInFlight: schema.number({ defaultValue: 100, min: 1 }),
-      ratePerSecond: schema.number({ defaultValue: 1000, min: 1 }),
-      burst: schema.number({ defaultValue: 2000, min: 1 }),
+      maxInFlight: schema.number({ defaultValue: 256, min: 1 }),
+      ratePerSecond: schema.number({ defaultValue: 5000, min: 1 }),
+      burst: schema.number({ defaultValue: 10000, min: 1 }),
     }),
+    /** Per-plugin overrides of `perPlugin`, by plugin id. */
+    quotas: schema.recordOf(schema.string(), quotaOverride, { defaultValue: {} }),
   }),
   /**
    * Largest response body Kibana reads from a plugin callback (route responses, contract results).
@@ -157,10 +180,22 @@ export const configSchema = schema.object({
   /** Interval of reconnect attempts to a url plugin that was ready and was lost. */
   reconnectInterval: schema.duration({ defaultValue: '1s' }),
   /**
+   * Interval of connect attempts to a plugin process that was refused as incompatible at connect
+   * (it serves another manifest, plugin id or protocol). Deploying a matching process recovers
+   * without restarting Kibana. A manifest Kibana refused at start (validation, negotiation) is
+   * never retried: Kibana registered from it, so only a restart with another manifest changes it.
+   */
+  incompatibleRetryInterval: schema.duration({ defaultValue: '30s' }),
+  /**
    * When a task run finds its plugin unavailable before the callback was delivered, the run is
    * rescheduled this much later without using an attempt (or at the next scheduled run, if sooner).
    */
   taskUnavailableRetryDelay: schema.duration({ defaultValue: '1m' }),
+  /**
+   * When a task run finds its plugin refused (incompatible or disabled), the run is rescheduled
+   * this much later without using an attempt, and logged once per state change.
+   */
+  taskIncompatibleRetryDelay: schema.duration({ defaultValue: '1h' }),
   /**
    * Deadline of a callback when its route declares no `options.timeout.idleSocket`. Matches
    * Kibana's default socket timeout. Lifecycle and event callbacks use it too.

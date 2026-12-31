@@ -100,11 +100,11 @@ describe('toSavedObjectsType', () => {
 });
 
 describe('registerContributions', () => {
-  const setupDeps = () => {
+  const setupDeps = (pluginManifest: PluginManifest = manifest) => {
     const harness = createHarness();
     const core = coreMock.createSetup();
     const taskManager = taskManagerMock.createSetup();
-    const plugin = harness.register(manifest);
+    const plugin = harness.register(pluginManifest);
     registerContributions(plugin, {
       core,
       taskManager,
@@ -112,6 +112,7 @@ describe('registerContributions', () => {
       readyTimeoutMs: 1000,
       maxScopeLifetimeMs: 600_000,
       unavailableRetryDelayMs: 60_000,
+      incompatibleRetryDelayMs: 3_600_000,
       logger: harness.logger,
     });
     const definition = taskManager.registerTaskDefinitions.mock.calls[0][0]['p:count'];
@@ -243,6 +244,111 @@ describe('registerContributions', () => {
         ),
     } as any;
     await expect(runner().run()).rejects.toThrow('ECONNRESET');
+  });
+
+  it('backs off a refused plugin for the incompatible delay and logs once per state change', async () => {
+    const { harness, plugin, definition } = setupDeps();
+    const runner = () =>
+      definition.createTaskRunner({
+        taskInstance: { ...taskInstance, schedule: { interval: '1d' } },
+        signal: new AbortController().signal,
+      } as any);
+    plugin.backend = {
+      whenReady: jest
+        .fn()
+        .mockRejectedValue(new PlatformSdkError('incompatible', 'another release is deployed')),
+      call: jest.fn(),
+    } as any;
+    const before = Date.now();
+    const warn = harness.logger.warn as jest.Mock;
+    warn.mockClear();
+    for (let run = 0; run < 3; run++) {
+      const result: any = await runner().run();
+      expect(result.taskRunError).toBeDefined();
+      expect(result.runAt.getTime()).toBeGreaterThanOrEqual(before + 3_600_000);
+    }
+    const refusalLogs = () =>
+      warn.mock.calls.filter(([message]) => /is incompatible for its tasks/.test(message));
+    expect(refusalLogs()).toHaveLength(1);
+    // Another state is logged once too; recovering resets the gate.
+    plugin.backend = {
+      whenReady: jest.fn().mockRejectedValue(new PlatformSdkError('unavailable', 'reconnecting')),
+      call: jest.fn(),
+    } as any;
+    await runner().run();
+    await runner().run();
+    expect(warn.mock.calls.filter(([m]) => /is unavailable for its tasks/.test(m))).toHaveLength(1);
+    plugin.backend = {
+      whenReady: jest.fn().mockResolvedValue(undefined),
+      call: jest.fn().mockResolvedValue({}),
+    } as any;
+    await runner().run();
+    plugin.backend = {
+      whenReady: jest
+        .fn()
+        .mockRejectedValue(new PlatformSdkError('incompatible', 'another release is deployed')),
+      call: jest.fn(),
+    } as any;
+    await runner().run();
+    expect(refusalLogs()).toHaveLength(2);
+  });
+
+  describe('task state schema versions', () => {
+    const versioned: PluginManifest = {
+      ...manifest,
+      contributes: {
+        ...manifest.contributes,
+        tasks: [{ ...manifest.contributes.tasks![0], stateSchemaVersion: 2 }],
+      },
+    };
+
+    it('registers 1 opaque state schema per version, so Task Manager stores the version', () => {
+      const { definition } = setupDeps(versioned);
+      const versions = definition.stateSchemaByVersion!;
+      expect(Object.keys(versions)).toEqual(['1', '2']);
+      const { schema, up } = versions[2];
+      // Task Manager tightens the schema on writes; any keys still pass.
+      expect(
+        (schema as any).extendsDeep({ unknowns: 'forbid' }).validate({ any: { thing: 1 } })
+      ).toEqual({
+        any: { thing: 1 },
+      });
+      expect(up({ a: 1 })).toEqual({ a: 1 });
+    });
+
+    it('passes the stored version to the plugin and checks the version it returns', async () => {
+      const { plugin, definition } = setupDeps(versioned);
+      const call = jest.fn().mockResolvedValue({ state: { runs: 2 }, stateSchemaVersion: 2 });
+      plugin.backend = { whenReady: jest.fn().mockResolvedValue(undefined), call } as any;
+      const runner = (stateVersion?: number) =>
+        definition.createTaskRunner({
+          taskInstance: { ...taskInstance, stateVersion },
+          signal: new AbortController().signal,
+        } as any);
+      await expect(runner(1).run()).resolves.toMatchObject({ state: { runs: 2 } });
+      expect(call.mock.calls[0][1].task).toMatchObject({ stateSchemaVersion: 1 });
+      await runner().run();
+      expect(call.mock.calls[1][1].task.stateSchemaVersion).toBeUndefined();
+      call.mockResolvedValueOnce({ state: {}, stateSchemaVersion: 3 });
+      await expect(runner(2).run()).rejects.toThrow(
+        'the run returned state at schema version 3; task type "p:count" declares 2'
+      );
+    });
+
+    it('does not run a state written by a newer release, and keeps it', async () => {
+      const { plugin, definition } = setupDeps(versioned);
+      const call = jest.fn();
+      plugin.backend = { whenReady: jest.fn().mockResolvedValue(undefined), call } as any;
+      const result: any = await definition
+        .createTaskRunner({
+          taskInstance: { ...taskInstance, stateVersion: 3 },
+          signal: new AbortController().signal,
+        } as any)
+        .run();
+      expect(call).not.toHaveBeenCalled();
+      expect(result.state).toEqual({ runs: 1 });
+      expect(result.taskRunError).toBeDefined();
+    });
   });
 
   it('refuses a task state over 1 MiB', async () => {

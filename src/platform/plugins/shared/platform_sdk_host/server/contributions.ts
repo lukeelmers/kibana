@@ -31,6 +31,7 @@ import {
 } from '@kbn/task-manager-plugin/server';
 import type { CallbackFactory, OpenCallback } from './callbacks';
 import type { RegisteredPlugin } from './registered_plugin';
+import { opaqueStateSchemas } from './task_state_schemas';
 
 /** Task Manager's default timeout, used when a task type does not declare one. */
 const DEFAULT_TASK_TIMEOUT = '5m';
@@ -61,6 +62,8 @@ export interface ContributionDeps {
   maxScopeLifetimeMs: number;
   /** When the plugin is unavailable before a run was delivered, the run is retried this much later. */
   unavailableRetryDelayMs: number;
+  /** When the plugin is refused (incompatible, disabled), the run is retried this much later. */
+  incompatibleRetryDelayMs?: number;
   logger: Logger;
 }
 
@@ -108,10 +111,12 @@ export function registerContributions(plugin: RegisteredPlugin, deps: Contributi
       );
       return problems;
     }
+    // 1 log gate per plugin: runs that cannot reach it log once per state, not once per run.
+    const gate = new TaskLogGate(deps.logger);
     for (const task of tasks) {
       guard(`task type "${task.type}"`, () =>
         deps.taskManager!.registerTaskDefinitions({
-          [task.type]: taskDefinition(plugin, task, deps),
+          [task.type]: taskDefinition(plugin, task, deps, gate),
         })
       );
     }
@@ -219,7 +224,8 @@ export function toConfigSchema(json: SavedObjectAttributeSchema): Type<any> {
 function taskDefinition(
   plugin: RegisteredPlugin,
   task: TaskTypeDeclaration,
-  deps: ContributionDeps
+  deps: ContributionDeps,
+  gate: TaskLogGate = new TaskLogGate(deps.logger)
 ) {
   const declared = task.timeout ?? DEFAULT_TASK_TIMEOUT;
   const timeout =
@@ -232,16 +238,26 @@ function taskDefinition(
         `using ${timeout} (platformSdkHost.maxScopeLifetime)`
     );
   }
-  const retryLater = (taskInstance: ConcreteTaskInstance, reason: string) => {
-    const retryAt = Date.now() + deps.unavailableRetryDelayMs;
+  const retryLater = (
+    taskInstance: ConcreteTaskInstance,
+    reason: string,
+    kind: 'unavailable' | 'incompatible' = 'unavailable'
+  ) => {
+    const delay =
+      kind === 'incompatible'
+        ? (deps.incompatibleRetryDelayMs ?? deps.unavailableRetryDelayMs)
+        : deps.unavailableRetryDelayMs;
+    const retryAt = Date.now() + delay;
     const interval = taskInstance.schedule?.interval;
     const nextScheduled =
       interval && /^[1-9][0-9]*[smh]$/.test(interval)
         ? Date.now() + durationMs(interval)
         : undefined;
-    deps.logger.warn(
-      `SDK plugin "${plugin.id}" is unavailable for task ${taskInstance.id} (${reason}); ` +
-        `retrying without using an attempt`
+    gate.log(
+      `${kind}: ${reason}`,
+      `SDK plugin "${plugin.id}" is ${kind} for its tasks (${reason}); runs are rescheduled ` +
+        `every ${Math.round(delay / 1000)}s (or at their next scheduled run) without using an ` +
+        `attempt. Logged once until this changes.`
     );
     return {
       state: taskInstance.state,
@@ -258,6 +274,11 @@ function taskDefinition(
     title: task.title,
     ...(task.description ? { description: task.description } : {}),
     timeout,
+    // Task Manager stores the version with the state (`stateVersion`). The schema accepts any
+    // object: the plugin owns its state's shape and migrates older versions itself.
+    ...(task.stateSchemaVersion !== undefined
+      ? { stateSchemaByVersion: opaqueStateSchemas(task.stateSchemaVersion) }
+      : {}),
     ...(task.maxAttempts !== undefined ? { maxAttempts: task.maxAttempts } : {}),
     ...(task.cost ? { cost: TASK_COST[task.cost] } : {}),
     ...(task.priority ? { priority: TASK_PRIORITY[task.priority] } : {}),
@@ -273,8 +294,10 @@ function taskDefinition(
       let callback: OpenCallback | undefined;
       return {
         run: async () => {
-          if (plugin.problem) {
-            throw new PlatformSdkError(plugin.problem.code, plugin.problem.message);
+          const problem = plugin.problem;
+          if (problem) {
+            // Refused at start: nothing changes until Kibana restarts with another manifest.
+            return retryLater(taskInstance, problem.message, 'incompatible');
           }
           const backend = plugin.backend;
           if (!backend) {
@@ -283,8 +306,26 @@ function taskDefinition(
           try {
             await backend.whenReady(deps.readyTimeoutMs);
           } catch (error) {
-            return retryLater(taskInstance, error.message);
+            const incompatible = error instanceof PlatformSdkError && error.code === 'incompatible';
+            return retryLater(
+              taskInstance,
+              error.message,
+              incompatible ? 'incompatible' : 'unavailable'
+            );
           }
+          const declaredVersion = task.stateSchemaVersion;
+          const storedVersion = taskInstance.stateVersion;
+          if (storedVersion !== undefined && storedVersion > (declaredVersion ?? 0)) {
+            // A rollback: this release would read state it does not understand and overwrite it.
+            // The state is kept and the run waits for a release that declares that version.
+            return retryLater(
+              taskInstance,
+              `task type "${task.type}" state is at schema version ${storedVersion}, written by ` +
+                `a newer release; this release declares ${declaredVersion ?? 'none'}`,
+              'incompatible'
+            );
+          }
+          gate.clear();
           callback = await deps.callbacks.openTask(
             plugin,
             { id: taskInstance.id, type: taskInstance.taskType, hasCredentials: !!fakeRequest },
@@ -299,7 +340,13 @@ function taskDefinition(
             try {
               result = await backend.call(
                 'tasks_v1_run',
-                { ...callback.envelope, task: toTaskData(taskInstance) },
+                {
+                  ...callback.envelope,
+                  task: {
+                    ...toTaskData(taskInstance),
+                    ...(storedVersion !== undefined ? { stateSchemaVersion: storedVersion } : {}),
+                  },
+                },
                 { timeoutMs: callback.timeoutMs, ...(signal ? { signal } : {}) }
               );
             } catch (error) {
@@ -311,6 +358,16 @@ function taskDefinition(
                 return retryLater(taskInstance, error.message);
               }
               throw error;
+            }
+            if (
+              result?.stateSchemaVersion !== undefined &&
+              result.stateSchemaVersion !== declaredVersion
+            ) {
+              throw new PlatformSdkError(
+                'internal_error',
+                `the run returned state at schema version ${result.stateSchemaVersion}; task ` +
+                  `type "${task.type}" declares ${declaredVersion ?? 'none'}`
+              );
             }
             const state = result?.state ?? taskInstance.state;
             const stateBytes = Buffer.byteLength(JSON.stringify(state));
@@ -335,6 +392,23 @@ function taskDefinition(
       };
     },
   };
+}
+
+/**
+ * Logs a task-wide condition (plugin refused, unavailable, state too new) once until it changes,
+ * instead of once per run.
+ */
+export class TaskLogGate {
+  private last?: string;
+  constructor(private readonly logger: Logger) {}
+  log(key: string, message: string) {
+    if (this.last === key) return;
+    this.last = key;
+    this.logger.warn(message);
+  }
+  clear() {
+    this.last = undefined;
+  }
 }
 
 function toTaskData(instance: ConcreteTaskInstance): TaskInstanceData {
