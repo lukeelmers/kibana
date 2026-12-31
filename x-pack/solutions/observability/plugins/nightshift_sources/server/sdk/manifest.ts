@@ -72,7 +72,7 @@ export const manifest: PluginManifest = {
   protocol: 1,
   needs: {
     'http.routes': '1.0',
-    elasticsearch: '1.1',
+    elasticsearch: '1.2',
     'savedObjects.types': '1.0',
     'savedObjects.client': '1.0',
     tasks: '1.0',
@@ -80,9 +80,10 @@ export const manifest: PluginManifest = {
     featureFlags: '1.0',
     contract: '1.0',
   },
-  // indices.analyze and ES|QL view writes run as kibana_system; the volume task lists the sources
-  // of every space with an internal repository.
-  permissions: ['elasticsearch.internalUser', 'savedObjects.internalUser'],
+  // indices.analyze and ES|QL view writes run as kibana_system, and metering runs as kibana_system
+  // with the task's user as secondary authorization; the volume task lists the sources of every
+  // space with an internal repository, and is scheduled with the user's credentials.
+  permissions: ['elasticsearch.internalUser', 'savedObjects.internalUser', 'tasks.userCredentials'],
   events: ['featureFlags.changed'],
   contributes: {
     routes: [

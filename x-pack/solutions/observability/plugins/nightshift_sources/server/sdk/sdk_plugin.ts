@@ -17,6 +17,7 @@ import {
 } from '../lib/telemetry/report_source_volumes';
 import { nightshiftSourcesRouteRepository } from '../routes';
 import {
+  allProjects,
   createScopedSourcesClient,
   createTrackingAnalytics,
   internalSourcesRepository,
@@ -84,13 +85,17 @@ export const nightshiftSourcesPlugin = definePlugin({
             throw new Error('Source volume telemetry task has no user credentials');
           }
           const { analytics, flush } = createTrackingAnalytics(scope);
+          // As in the Kibana plugin: routed across linked projects, and metering with Kibana as
+          // the primary credential and the task's user as secondary (elasticsearch 1.2).
           await reportSourceVolumes(
             {
               analytics,
-              esClient: scope.elasticsearch.asTaskUser as any,
-              // Secondary authentication is not in the SDK: on serverless, metering runs as the
-              // task user too (see NIGHTSHIFT.md).
-              meteringEsClient: scope.elasticsearch.asTaskUser as any,
+              esClient: scope.elasticsearch.withOptions({ projectRouting: allProjects })
+                .asTaskUser as any,
+              meteringEsClient: scope.elasticsearch.withOptions({
+                projectRouting: allProjects,
+                secondaryAuth: true,
+              }).asTaskUser as any,
               soRepository: internalSourcesRepository(scope),
               isServerless,
               logger: toCoreLogger(scope.logger).get('source-volume-telemetry'),

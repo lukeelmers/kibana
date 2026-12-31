@@ -21,6 +21,7 @@
     "@kbn/task-manager-plugin",
     "@kbn/zod",
     "@kbn/server-route-repository-utils",
+    "@kbn/cps-server-utils",
     "@kbn/core-spaces-common",
     "@kbn/core-saved-objects-server",
     "@kbn/core-saved-objects-utils-server",

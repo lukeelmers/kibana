@@ -14,6 +14,7 @@ import type {
   SavedObjectsClientContract,
 } from '@kbn/core/server';
 import { SavedObjectsErrorHelpers } from '@kbn/core-saved-objects-server';
+import { PROJECT_ROUTING_ALL } from '@kbn/cps-server-utils';
 import { savedObjectRawId, type Logger as SdkLogger } from '@kbn/platform-sdk';
 import {
   SavedObjectsClientError,
@@ -126,11 +127,15 @@ export const serializer = {
  */
 const es = (client: unknown) => client as ElasticsearchClient;
 
+/** Cross-project routing to every linked project, as core's `PROJECT_ROUTING_ALL`. */
+export const allProjects = { mode: 'expression' as const, value: PROJECT_ROUTING_ALL };
+
 /**
  * Builds the `SourcesClient` the routes and the contract use, for 1 request scope. Same wiring as
- * `createSourcesClient` in the Kibana plugin, with 2 differences, both noted in NIGHTSHIFT.md:
- * `dataEsClient` cannot route across linked projects (no `projectRouting` in the SDK), and
- * `onChange` reaches the shell's emitter through `contract.emit`.
+ * `createSourcesClient` in the Kibana plugin: views live in the origin project, while validation
+ * and health probes read the data behind a source, which under CPS may live in linked projects, so
+ * `dataEsClient` routes across all of them (elasticsearch 1.2 `projectRouting`). `onChange` reaches
+ * the shell's emitter through `contract.emit`.
  */
 export function createScopedSourcesClient(scope: Scope): SourcesClient {
   const logger = toCoreLogger(scope.logger);
@@ -143,7 +148,9 @@ export function createScopedSourcesClient(scope: Scope): SourcesClient {
       userEsClient: es(scope.elasticsearch.asCurrentUser),
       internalEsClient: es(scope.elasticsearch.asInternalUser),
     }),
-    dataEsClient: es(scope.elasticsearch.asCurrentUser),
+    dataEsClient: es(
+      scope.elasticsearch.withOptions({ projectRouting: allProjects }).asCurrentUser
+    ),
     internalEsClient: es(scope.elasticsearch.asInternalUser),
     logger: logger.get('sources'),
     username: scope.principal?.username ?? '<system>',
