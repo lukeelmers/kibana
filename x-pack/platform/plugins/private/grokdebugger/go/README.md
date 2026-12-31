@@ -1,38 +1,32 @@
 # Grok Debugger server plugin in Go (PoC)
 
-The Grok Debugger server plugin as a standalone Go service that Kibana reaches through the platform SDK `url` placement. It was written from the contract in `src/platform/packages/shared/kbn-platform-sdk/` (`README.md` and `spec/`) and answers every grokdebugger request with the same status, headers and body as the TypeScript plugin.
-
-Standard library only.
+The Grok Debugger server plugin as a Go binary that Kibana spawns and supervises (`command` placement), or reaches at a `url`. It was written from the contract in `src/platform/packages/shared/kbn-platform-sdk/` (`README.md` and `spec/`) and uses the Go runtime in `src/platform/packages/shared/kbn-platform-sdk-go`.
 
 | Path | Contents |
 | --- | --- |
-| `platformsdk/` | Reusable plugin side of the contract: process contract, authentication, init and version negotiation, scoped callbacks with deadlines and aborts, host API client (Elasticsearch, licensing, identity, logging), error envelope |
-| `grok/` | The plugin: `manifest.json` (must deep-equal `../server/manifest.ts`), body validation matching `@kbn/config-schema` messages, the simulate handler, Elasticsearch error mapping |
+| `grok/` | The plugin: `manifest.json` (must equal `../server/platform_sdk_manifest.json`), the simulate handler, Elasticsearch error mapping |
 | `cmd/grokdebugger/` | `main` |
+
+Kibana validates the request body itself (`hostValidation`), so the plugin only decodes it.
 
 ## Run
 
 ```sh
-go build -o grokdebugger ./cmd/grokdebugger
-KBN_SDK_SECRET=<at least 32 characters> KBN_SDK_LISTEN_PORT=4640 ./grokdebugger
-```
-
-Then start Kibana with the same secret:
-
-```sh
+go build -trimpath -o bin/grokdebugger ./cmd/grokdebugger
 node scripts/kibana --dev \
-  --platformSdkHost.placement.grokdebugger.url=http://127.0.0.1:4640 \
-  --platformSdkHost.placement.grokdebugger.secret=<same secret>
+  --platformSdkHost.placement.grokdebugger.command=$PWD/bin/grokdebugger
 ```
 
-The service and Kibana can start in any order and restart independently. While the service is down, the route answers `503`.
+Kibana starts the binary, waits for its readiness line, restarts it if it exits (500 ms to 30 s backoff) and stops it with Kibana. While it is down or restarting, the route answers `503` with `retry-after: 1` at once (fail fast).
+
+To run it yourself instead, start it with `KBN_SDK_SECRET=<at least 32 characters> KBN_SDK_LISTEN_PORT=4640` and use `--platformSdkHost.placement.grokdebugger.url=http://127.0.0.1:4640` with `.secret=<same secret>`.
 
 `-manifest <path>` serves another manifest (for `platformSdkHost.remotes` and version tests). `-print-manifest` prints the embedded one.
 
 ## Test
 
 ```sh
-go vet ./... && go test ./...
+go vet ./... && go test -race ./...
 ```
 
-`platformsdk` tests run the server against a fake host. The manifest tests read the contract's example manifests from `spec/examples`.
+The Scout suite `test/scout_platform_sdk_go` runs against Kibana with the `platform_sdk_go` server config set, which spawns `go/bin/grokdebugger` (or `SCOUT_PLATFORM_SDK_GROKDEBUGGER_COMMAND`). Build the binary first.

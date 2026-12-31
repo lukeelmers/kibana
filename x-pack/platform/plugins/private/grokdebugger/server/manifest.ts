@@ -15,6 +15,8 @@ import manifestJson from './platform_sdk_manifest.json';
  *
  * The single source is `platform_sdk_manifest.json`, so a runtime in another language (e.g. the Go service)
  * serves exactly the manifest Kibana registered: the host compares them as JSON values. The route
- * `schemas` are documentation only; validation runs in the plugin with `requestBodySchema`.
+ * sets `hostValidation` (http.routes 1.1): Kibana validates the body against `schemas.body` before
+ * calling the plugin, in every placement and language. The TypeScript handler keeps
+ * `requestBodySchema` for its defaults and types.
  */
 export const manifest = manifestJson as PluginManifest;

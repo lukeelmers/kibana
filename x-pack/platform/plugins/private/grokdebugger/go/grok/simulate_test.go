@@ -11,10 +11,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/elastic/kibana/x-pack/platform/plugins/private/grokdebugger/go/platformsdk"
+	"github.com/elastic/kibana/src/platform/packages/shared/kbn-platform-sdk-go/platformsdk"
 )
 
 func encode(t *testing.T, v any) string {
@@ -28,64 +30,13 @@ func encode(t *testing.T, v any) string {
 	return strings.TrimSpace(buf.String())
 }
 
-// Messages observed from the TypeScript plugin (in_process placement) for the same bodies.
-func TestValidationMessages(t *testing.T) {
-	long := func(c string, n int) string { return strings.Repeat(c, n) }
-	cases := []struct{ body, want string }{
-		{`{"pattern":"%{WORD:w}"}`, "[request body.rawEvent]: expected value of type [string] but got [undefined]"},
-		{`{"rawEvent":"x"}`, "[request body.pattern]: expected value of type [string] but got [undefined]"},
-		{`{}`, "[request body.pattern]: expected value of type [string] but got [undefined]"},
-		{`{"pattern":5,"rawEvent":"x"}`, "[request body.pattern]: expected value of type [string] but got [number]"},
-		{`{"pattern":"x","rawEvent":null}`, "[request body.rawEvent]: expected value of type [string] but got [null]"},
-		{`{"pattern":"x","rawEvent":{"a":1}}`, "[request body.rawEvent]: expected value of type [string] but got [Object]"},
-		{`{"pattern":true,"rawEvent":"x","customPatterns":3}`, "[request body.pattern]: expected value of type [string] but got [boolean]"},
-		{`{"pattern":"` + long("a", 10001) + `","rawEvent":"x"}`, "[request body.pattern]: value has length [10001] but it must have a maximum length of [10000]."},
-		{`{"pattern":"` + long("a", 9999) + `😀","rawEvent":"x"}`, "[request body.pattern]: value has length [10001] but it must have a maximum length of [10000]."},
-		{`{"pattern":"%{WORD:w}","rawEvent":"x","extra":1}`, "[request body.extra]: Additional properties are not allowed ('extra' was unexpected)"},
-		{`{"pattern":"x","rawEvent":"x","b":1,"a":2}`, "[request body.b]: Additional properties are not allowed ('b' was unexpected)"},
-		{`{"zzz":1,"pattern":"x"}`, "[request body.rawEvent]: expected value of type [string] but got [undefined]"},
-		{`{"zz":1,"pattern":5,"rawEvent":"x"}`, "[request body.pattern]: expected value of type [string] but got [number]"},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":[]}`, "[request body.customPatterns]: expected value of type [object] but got [Array]"},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":null}`, "[request body.customPatterns]: expected value of type [object] but got [null]"},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":{"A":1}}`, "[request body.customPatterns.A]: expected value of type [string] but got [number]"},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":{"A":"ok","B":true}}`, "[request body.customPatterns.B]: expected value of type [string] but got [boolean]"},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":{"` + long("K", 1001) + `":"x"}}`, `[request body.customPatterns.key("` + long("K", 1001) + `")]: value has length [1001] but it must have a maximum length of [1000].`},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":{"A":"` + long("b", 10001) + `"}}`, "[request body.customPatterns.A]: value has length [10001] but it must have a maximum length of [10000]."},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":"nope"}`, "[request body.customPatterns]: could not parse record value from json input"},
-		{`{"pattern":"x","rawEvent":"x","customPatterns":"[1]"}`, "[request body.customPatterns]: expected value of type [object] but got [Array]"},
-		{`[]`, "[request body]: expected a plain object value, but found [Array] instead."},
-		{`null`, "[request body]: expected a plain object value, but found [null] instead."},
-		{``, "[request body]: expected a plain object value, but found [undefined] instead."},
-		{`42`, "[request body]: expected a plain object value, but found [number] instead."},
-		{`"hello"`, "[request body]: could not parse object value from json input"},
-		{`"[1,2]"`, "[request body]: expected a plain object value, but found [Array] instead."},
-	}
-	for _, c := range cases {
-		_, got := validateSimulateBody(json.RawMessage(c.body))
-		if got != c.want {
-			name := c.body
-			if len(name) > 60 {
-				name = name[:60] + "..."
-			}
-			t.Errorf("%s:\n got %q\nwant %q", name, got, c.want)
-		}
-	}
-}
-
-func TestValidBodies(t *testing.T) {
-	body, msg := validateSimulateBody(json.RawMessage(`{"pattern":"%{FOO:f}","rawEvent":"abc","customPatterns":"{\"FOO\":\"[a-z]+\"}"}`))
-	if msg != "" || body.Pattern != "%{FOO:f}" || encode(t, body.CustomPatterns) != `{"FOO":"[a-z]+"}` {
-		t.Fatalf("%q %+v", msg, body)
-	}
-	body, msg = validateSimulateBody(json.RawMessage(`"{\"pattern\":\"p\",\"rawEvent\":\"r\"}"`))
-	if msg != "" || body.RawEvent != "r" || encode(t, body.CustomPatterns) != `{}` {
-		t.Fatalf("%q %+v", msg, body)
-	}
-}
-
 func TestUpstreamRequest(t *testing.T) {
-	body, _ := validateSimulateBody(json.RawMessage(`{"pattern":"%{MSG:m}","rawEvent":"<x>","customPatterns":{"Z":"z","A":"a"}}`))
-	got := encode(t, upstreamRequest(body))
+	var body simulateBody
+	req := &platformsdk.Request{Body: json.RawMessage(`{"pattern":"%{MSG:m}","rawEvent":"<x>","customPatterns":{"Z":"z","A":"a"}}`)}
+	if err := req.DecodeBody(&body); err != nil {
+		t.Fatal(err)
+	}
+	got := encode(t, upstreamRequest(&body))
 	want := `{"docs":[{"_id":"grokdebugger","_index":"grokdebugger","_source":{"rawEvent":"<x>"}}],"pipeline":{"description":"this is a grokdebugger simulation","processors":[{"grok":{"field":"rawEvent","pattern_definitions":{"Z":"z","A":"a"},"patterns":["%{MSG:m}"]}}]}}`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
@@ -156,13 +107,25 @@ func TestLicense(t *testing.T) {
 	if err != nil || res.StatusCode != 403 || res.Body != inactiveLicenseMessage {
 		t.Fatalf("inactive: %+v %v", res, err)
 	}
-	// Validation runs before the license check, as in the TypeScript runtime.
-	res, err = route(context.Background(), &platformsdk.Request{Body: json.RawMessage(`{}`)}, inactive)
-	if err != nil || res.StatusCode != 400 {
-		t.Fatalf("invalid body, inactive license: %+v %v", res, err)
+	// Kibana validates the body before the callback (hostValidation), so a 400 still wins over the
+	// license 403 as in the TypeScript plugin. A body that slipped through is a handler failure.
+	if _, err := route(context.Background(), &platformsdk.Request{Body: json.RawMessage(`[]`)}, inactive); err == nil {
+		t.Fatal("expected an error for a body that does not match the schema")
 	}
 	if _, err := route(context.Background(), valid, &platformsdk.Scope{}); err == nil {
 		t.Fatal("expected an error without a license snapshot")
+	}
+}
+
+// The embedded copy must equal the manifest Kibana registers, as a JSON value.
+func TestManifestMatchesKibana(t *testing.T) {
+	registered, err := os.ReadFile("../../server/platform_sdk_manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a, b any
+	if json.Unmarshal(registered, &a) != nil || json.Unmarshal(ManifestJSON(), &b) != nil || !reflect.DeepEqual(a, b) {
+		t.Fatal("grok/manifest.json differs from server/platform_sdk_manifest.json; copy it again")
 	}
 }
 
@@ -171,7 +134,7 @@ func TestManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "grokdebugger" || len(m.Contributes.Routes) != 1 || m.Contributes.Routes[0].ID != "simulate" {
+	if m.ID != "grokdebugger" || len(m.Contributes.Routes) != 1 || m.Contributes.Routes[0].ID != "simulate" || !m.Contributes.Routes[0].HostValidation {
 		t.Fatalf("%+v", m)
 	}
 }

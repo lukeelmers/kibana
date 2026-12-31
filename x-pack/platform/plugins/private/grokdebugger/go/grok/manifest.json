@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "protocol": 1,
   "needs": {
-    "http.routes": "1.0",
+    "http.routes": "1.1",
     "elasticsearch": "1.0",
     "licensing": "1.0"
   },
@@ -19,17 +19,32 @@
             "reason": "Relies on es client for authorization"
           }
         },
+        "hostValidation": true,
         "schemas": {
           "body": {
             "type": "object",
-            "required": ["pattern", "rawEvent"],
+            "required": [
+              "pattern",
+              "rawEvent"
+            ],
             "properties": {
-              "pattern": { "type": "string", "maxLength": 10000 },
-              "rawEvent": { "type": "string", "maxLength": 100000 },
+              "pattern": {
+                "type": "string",
+                "maxLength": 10000
+              },
+              "rawEvent": {
+                "type": "string",
+                "maxLength": 100000
+              },
               "customPatterns": {
                 "type": "object",
-                "propertyNames": { "maxLength": 1000 },
-                "additionalProperties": { "type": "string", "maxLength": 10000 },
+                "propertyNames": {
+                  "maxLength": 1000
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "maxLength": 10000
+                },
                 "default": {}
               }
             },

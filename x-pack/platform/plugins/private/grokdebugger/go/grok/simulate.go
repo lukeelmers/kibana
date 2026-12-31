@@ -16,10 +16,11 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/elastic/kibana/x-pack/platform/plugins/private/grokdebugger/go/platformsdk"
+	"github.com/elastic/kibana/src/platform/packages/shared/kbn-platform-sdk-go/platformsdk"
 )
 
-// manifestJSON must deep-equal server/manifest.ts: Kibana registers that one and refuses a process
+// manifestJSON is a copy of ../server/platform_sdk_manifest.json, the manifest Kibana registers
+// (a test keeps them equal; go:embed cannot reach outside this module). Kibana refuses a process
 // whose manifest differs.
 //
 //go:embed manifest.json
@@ -38,37 +39,35 @@ func NewPlugin(manifest *platformsdk.Manifest) *platformsdk.Plugin {
 	return &platformsdk.Plugin{
 		Manifest: manifest,
 		Routes: map[string]platformsdk.RouteHandler{
-			"simulate": validated(validateSimulateBody, requireActiveLicense(simulate)),
+			"simulate": simulateRoute,
 		},
 	}
 }
 
-// handler is a route handler that gets the validated body.
-type handler[B any] func(ctx context.Context, body B, scope *platformsdk.Scope) (*platformsdk.Response, error)
-
-// validated runs validation first, like the TypeScript runtime does before it calls a handler, and
-// answers a failure with the same 400 body core produces.
-func validated[B any](validate func(json.RawMessage) (B, string), next handler[B]) platformsdk.RouteHandler {
-	return func(ctx context.Context, req *platformsdk.Request, scope *platformsdk.Scope) (*platformsdk.Response, error) {
-		body, message := validate(req.Body)
-		if message != "" {
-			return &platformsdk.Response{StatusCode: 400, Body: map[string]string{"message": message}}, nil
-		}
-		return next(ctx, body, scope)
-	}
+// simulateBody is the route's body. The route sets hostValidation (http.routes 1.1): Kibana checks
+// it against the manifest schema and answers invalid input with 400 before calling us.
+type simulateBody struct {
+	Pattern        string                    `json:"pattern"`
+	RawEvent       string                    `json:"rawEvent"`
+	CustomPatterns platformsdk.OrderedObject `json:"customPatterns"` // values are JSON strings
 }
 
-// requireActiveLicense is the license wrapper of the TypeScript plugin's KibanaFramework.
-func requireActiveLicense[B any](next handler[B]) handler[B] {
-	return func(ctx context.Context, body B, scope *platformsdk.Scope) (*platformsdk.Response, error) {
-		if scope.License == nil {
-			return nil, errors.New("the request scope has no license snapshot; the manifest must need licensing")
-		}
-		if !scope.License.IsActive {
-			return &platformsdk.Response{StatusCode: 403, Body: inactiveLicenseMessage}, nil
-		}
-		return next(ctx, body, scope)
+func simulateRoute(ctx context.Context, req *platformsdk.Request, scope *platformsdk.Scope) (*platformsdk.Response, error) {
+	var body simulateBody
+	if err := req.DecodeBody(&body); err != nil {
+		return nil, fmt.Errorf("body does not match the host-validated schema: %w", err)
 	}
+	if body.CustomPatterns == nil {
+		body.CustomPatterns = platformsdk.OrderedObject{} // the schema's default
+	}
+	// The license wrapper of the TypeScript plugin's KibanaFramework.
+	if scope.License == nil {
+		return nil, errors.New("the request scope has no license snapshot; the manifest must need licensing")
+	}
+	if !scope.License.IsActive {
+		return &platformsdk.Response{StatusCode: 403, Body: inactiveLicenseMessage}, nil
+	}
+	return simulate(ctx, &body, scope)
 }
 
 func simulate(ctx context.Context, body *simulateBody, scope *platformsdk.Scope) (*platformsdk.Response, error) {

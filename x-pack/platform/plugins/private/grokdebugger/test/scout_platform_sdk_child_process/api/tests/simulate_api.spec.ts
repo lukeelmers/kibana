@@ -90,26 +90,25 @@ apiTest.describe(
       expect(response.body.error).toStrictEqual({});
     });
 
-    apiTest(
-      'rejects an invalid body with the same 400 as the in-process route',
-      async ({ apiClient }) => {
-        const response = await apiClient.post('api/grokdebugger/simulate', {
-          headers: {
-            ...COMMON_HEADERS,
-            ...adminApiCredentials.apiKeyHeader,
-          },
-          responseType: 'json',
-          body: JSON.stringify({ pattern: BUILT_IN_PATTERN_TEST_DATA.pattern }),
-        });
+    apiTest('rejects an invalid body with a 400 from Kibana', async ({ apiClient }) => {
+      const response = await apiClient.post('api/grokdebugger/simulate', {
+        headers: {
+          ...COMMON_HEADERS,
+          ...adminApiCredentials.apiKeyHeader,
+        },
+        responseType: 'json',
+        body: JSON.stringify({ pattern: BUILT_IN_PATTERN_TEST_DATA.pattern }),
+      });
 
-        expect(response).toHaveStatusCode(400);
-        expect(response.body).toStrictEqual({
-          statusCode: 400,
-          error: 'Bad Request',
-          message: '[request body.rawEvent]: expected value of type [string] but got [undefined]',
-        });
-      }
-    );
+      // Kibana validates the body from the manifest schema (hostValidation): status and shape
+      // are the contract, the message wording is not.
+      expect(response).toHaveStatusCode(400);
+      expect(response.body).toMatchObject({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: expect.stringContaining('rawEvent'),
+      });
+    });
 
     apiTest(
       'returns the Elasticsearch error for an unknown grok pattern',

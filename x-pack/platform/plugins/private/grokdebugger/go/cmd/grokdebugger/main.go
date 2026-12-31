@@ -15,8 +15,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/elastic/kibana/src/platform/packages/shared/kbn-platform-sdk-go/platformsdk"
 	"github.com/elastic/kibana/x-pack/platform/plugins/private/grokdebugger/go/grok"
-	"github.com/elastic/kibana/x-pack/platform/plugins/private/grokdebugger/go/platformsdk"
 )
 
 func main() {
