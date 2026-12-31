@@ -4,6 +4,19 @@
   "protocol": 1,
   "needs": {},
   "contributes": {
-    "routes": [{ "id": "r", "method": "get", "path": "/api/bad", "security": { "authz": { "requiredPrivileges": ["x"] } } }]
+    "routes": [
+      {
+        "id": "r",
+        "method": "get",
+        "path": "/api/bad",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "x"
+            ]
+          }
+        }
+      }
+    ]
   }
 }

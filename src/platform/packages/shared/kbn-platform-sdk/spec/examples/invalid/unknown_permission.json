@@ -1,0 +1,12 @@
+{
+  "id": "bad",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "elasticsearch": "1.0"
+  },
+  "permissions": [
+    "elasticsearch.superuser"
+  ],
+  "contributes": {}
+}

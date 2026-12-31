@@ -1,0 +1,36 @@
+{
+  "id": "bad",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "http.routes": "1.0"
+  },
+  "contributes": {
+    "routes": [
+      {
+        "id": "a",
+        "method": "get",
+        "path": "/api/a",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "x"
+            ]
+          }
+        }
+      },
+      {
+        "id": "b",
+        "method": "get",
+        "path": "/api/a",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "x"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

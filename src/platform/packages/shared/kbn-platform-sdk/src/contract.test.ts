@@ -7,31 +7,46 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { MODULE_CATALOG, createRemoteToken, getCatalogEntry } from './catalog';
 import {
-  PlatformSdkError,
-  fromErrorEnvelope,
-  isErrorEnvelope,
-  toErrorEnvelope,
-} from './errors';
+  MODULE_CATALOG,
+  SDK_EVENT_TYPES,
+  SDK_PERMISSIONS,
+  createRemoteToken,
+  getCatalogEntry,
+  ownerOf,
+} from './catalog';
+import { PlatformSdkError, fromErrorEnvelope, isErrorEnvelope, toErrorEnvelope } from './errors';
 import { validateManifest, type PluginManifest } from './manifest';
 import { negotiate } from './negotiate';
 import { responseFactory } from './modules/http_routes';
 import { isLicenseAtLeast, type LicenseSnapshot } from './modules/licensing';
 import type { HostDescriptor } from './protocol';
 import { assertJsonSerializable, jsonRoundTrip } from './serialization';
+import { parseModuleVersion } from './versions';
 
 const host: HostDescriptor = {
   protocol: [1],
-  modules: { logging: [1], 'http.routes': [1], elasticsearch: [2, 1], licensing: [1] },
-  info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: false },
+  modules: {
+    logging: ['1.0'],
+    'http.routes': ['1.0'],
+    elasticsearch: ['2.0', '1.3'],
+    licensing: ['1.0'],
+  },
+  info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: false, instanceId: 'i' },
 };
 
-const manifest = (needs: Record<string, number>, protocol = 1): PluginManifest =>
-  ({ id: 'example', version: '1.0.0', protocol, needs, contributes: {} } as PluginManifest);
+const manifest = (needs: Record<string, string>, protocol = 1): PluginManifest =>
+  ({ id: 'example', version: '1.0.0', protocol, needs, contributes: {} }) as PluginManifest;
+
+const route = (id: string, path = `/api/example/${id}`) => ({
+  id,
+  method: 'get',
+  path,
+  security: { authz: { enabled: false, reason: 'test' } },
+});
 
 describe('catalog', () => {
-  it('has 20 modules with unique names, 6 implemented', () => {
+  it('has 20 modules with unique names, 6 implemented, 2 implicit', () => {
     const names = MODULE_CATALOG.map((e) => e.name);
     expect(new Set(names).size).toBe(20);
     expect(MODULE_CATALOG.filter((e) => e.status === 'implemented').map((e) => e.name)).toEqual([
@@ -42,84 +57,154 @@ describe('catalog', () => {
       'licensing',
       'identity',
     ]);
+    expect(MODULE_CATALOG.filter((e) => e.implicit).map((e) => e.name)).toEqual([
+      'logging',
+      'config',
+    ]);
   });
 
-  it('uses remotable-shaped tokens', () => {
+  it('uses remotable-shaped tokens and "<major>.<minor>" versions', () => {
     expect(createRemoteToken('core', 'http.routes')).toEqual({
       owner: 'core',
       name: 'http.routes',
       id: 'core.http.routes',
     });
     expect(getCatalogEntry('elasticsearch')?.token.id).toBe('core.elasticsearch');
+    for (const entry of MODULE_CATALOG) {
+      expect(entry.versions.every((version) => parseModuleVersion(version) !== undefined)).toBe(
+        true
+      );
+    }
+  });
+
+  it('owns permissions and event types', () => {
+    expect(SDK_PERMISSIONS).toEqual(['elasticsearch.internalUser']);
+    expect(SDK_EVENT_TYPES).toEqual(['licensing.changed']);
+    expect(ownerOf('permissions', 'elasticsearch.internalUser')).toBe('elasticsearch');
+    expect(ownerOf('eventTypes', 'licensing.changed')).toBe('licensing');
+  });
+});
+
+describe('module versions', () => {
+  it.each([
+    ['1.0', { major: 1, minor: 0 }],
+    ['12.34', { major: 12, minor: 34 }],
+    ['0.1', undefined],
+    ['1', undefined],
+    ['1.01', undefined],
+    ['1.0.0', undefined],
+    [1, undefined],
+  ])('parses %p', (input, expected) => {
+    expect(parseModuleVersion(input)).toEqual(expected);
   });
 });
 
 describe('negotiate', () => {
-  it('accepts a plugin whose needs are all served', () => {
-    expect(negotiate(manifest({ logging: 1, elasticsearch: 1 }), host)).toEqual({
+  it('accepts a plugin whose needs are all served, and reports the served versions', () => {
+    expect(negotiate(manifest({ logging: '1.0', elasticsearch: '1.2' }), host)).toEqual({
       ok: true,
       protocol: 1,
-      modules: { logging: 1, elasticsearch: 1 },
+      modules: { logging: '1.0', elasticsearch: '1.3' },
     });
   });
 
-  it('serves a previous major side by side with the current one', () => {
-    const result = negotiate(manifest({ elasticsearch: 2 }), host);
-    expect(result.ok && result.modules).toEqual({ elasticsearch: 2 });
+  it('accepts an equal or lower minor of the same major, and serves majors side by side', () => {
+    expect(negotiate(manifest({ elasticsearch: '1.3' }), host).ok).toBe(true);
+    const result = negotiate(manifest({ elasticsearch: '2.0' }), host);
+    expect(result.ok && result.modules).toEqual({ elasticsearch: '2.0' });
   });
 
-  it('reports missing modules, unsupported majors and protocol mismatch together', () => {
-    const result = negotiate(manifest({ tasks: 1, licensing: 2, logging: 1 }, 2), host);
+  it('refuses a higher minor than served', () => {
+    const result = negotiate(manifest({ elasticsearch: '1.4' }), host);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.unsupportedVersions).toEqual([
+      { module: 'elasticsearch', needed: '1.4', served: ['2.0', '1.3'] },
+    ]);
+    expect(result.reasons).toEqual([
+      'plugin needs elasticsearch@1.4, host serves elasticsearch@2.0, elasticsearch@1.3',
+    ]);
+  });
+
+  it('reports missing modules, unsupported versions and protocol mismatch together', () => {
+    const result = negotiate(manifest({ tasks: '1.0', licensing: '2.0', logging: '1.0' }, 2), host);
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.protocolMismatch).toEqual({ plugin: 2, host: [1] });
     expect(result.missingModules).toEqual(['tasks']);
-    expect(result.unsupportedMajors).toEqual([{ module: 'licensing', needed: 2, served: [1] }]);
-    expect(result.reasons).toEqual([
-      'plugin speaks protocol 2, host serves 1',
-      'host does not serve module "tasks"',
-      'plugin needs licensing@2, host serves licensing@1',
+    expect(result.unsupportedVersions).toEqual([
+      { module: 'licensing', needed: '2.0', served: ['1.0'] },
     ]);
+  });
+
+  it('does not read needs through the prototype chain', () => {
+    const result = negotiate(manifest({ constructor: '1.0', toString: '1.0' }), host);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.missingModules).toEqual(['constructor', 'toString']);
   });
 });
 
 describe('validateManifest', () => {
   it('rejects non-objects', () => {
-    expect(validateManifest(null)).toEqual(['manifest must be a JSON object']);
+    expect(validateManifest(null)).toEqual(['"manifest" must be an object']);
   });
 
-  it('requires the owning module for each contribution kind', () => {
+  it('requires the owning module for each contribution kind, event and permission', () => {
     expect(
       validateManifest({
         ...manifest({}),
-        contributes: {
-          routes: [
-            {
-              id: 'a',
-              method: 'get',
-              path: '/api/a',
-              security: { authz: { enabled: false, reason: 'test' } },
-            },
-          ],
-        },
+        permissions: ['elasticsearch.internalUser'],
+        events: ['licensing.changed'],
+        contributes: { routes: [route('a')] },
       })
-    ).toEqual(['"contributes.routes" requires "needs.http.routes"']);
+    ).toEqual([
+      '"contributes.routes" requires "needs.http.routes"',
+      '"events: licensing.changed" requires "needs.licensing"',
+      '"permissions: elasticsearch.internalUser" requires "needs.elasticsearch"',
+    ]);
   });
 
-  it('rejects duplicate method and path', () => {
-    const route = { method: 'get', path: '/api/a', security: { authz: { requiredPrivileges: ['x'] } } };
+  it('rejects duplicate route ids and duplicate method and path', () => {
     expect(
       validateManifest({
-        ...manifest({ 'http.routes': 1 }),
-        contributes: { routes: [{ id: 'a', ...route }, { id: 'b', ...route }] },
+        ...manifest({ 'http.routes': '1.0' }),
+        contributes: {
+          routes: [route('a'), route('a', '/api/example/b'), route('c', '/api/example/b')],
+        },
       })
-    ).toEqual(['duplicate route "get /api/a"']);
+    ).toEqual(['duplicate route id "a"', 'duplicate route "get /api/example/b"']);
+  });
+
+  it('rejects integer versions, unknown permissions and unknown events', () => {
+    expect(
+      validateManifest({
+        ...manifest({ elasticsearch: 1 as unknown as string }),
+        permissions: ['elasticsearch.superuser'],
+        events: ['licensing.removed'],
+      })
+    ).toEqual([
+      '"manifest.needs.elasticsearch" must be a string',
+      '"manifest.permissions[0]" must be one of "elasticsearch.internalUser"',
+      '"manifest.events[0]" must be one of "licensing.changed"',
+    ]);
+  });
+
+  it('rejects prototype keys as fields', () => {
+    expect(
+      validateManifest(
+        JSON.parse(
+          '{"id":"a","version":"1.0.0","protocol":1,"needs":{},"contributes":{},"__proto__":{"x":1}}'
+        )
+      )
+    ).toEqual(['unknown field "manifest.__proto__"']);
   });
 });
 
 describe('error envelope', () => {
   it('round trips a PlatformSdkError', () => {
-    const envelope = new PlatformSdkError('scope_closed', 'gone', { details: { scopeId: 's' } }).toEnvelope();
+    const envelope = new PlatformSdkError('scope_closed', 'gone', {
+      details: { scopeId: 's' },
+    }).toEnvelope();
     expect(envelope).toEqual({
       error: { code: 'scope_closed', message: 'gone', statusCode: 410, details: { scopeId: 's' } },
     });
@@ -136,7 +221,9 @@ describe('error envelope', () => {
       message: 'boom',
       statusCode: 500,
     });
-    expect(toErrorEnvelope(new Error('boom'), { includeStack: true }).error.stack).toContain('boom');
+    expect(toErrorEnvelope(new Error('boom'), { includeStack: true }).error.stack).toContain(
+      'boom'
+    );
   });
 
   it('maps unknown codes from the wire to internal_error', () => {
@@ -152,7 +239,10 @@ describe('response factory', () => {
       responseFactory.ok({ body: { a: 1 } }),
       responseFactory.forbidden({ body: 'no' }),
       responseFactory.badRequest(),
-      responseFactory.customError({ statusCode: 418, body: { message: 'tea', attributes: { x: 1 } } }),
+      responseFactory.customError({
+        statusCode: 418,
+        body: { message: 'tea', attributes: { x: 1 } },
+      }),
     ];
     expect(JSON.parse(JSON.stringify(responses))).toEqual([
       { statusCode: 200, body: { a: 1 } },

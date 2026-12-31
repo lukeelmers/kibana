@@ -1,0 +1,10 @@
+{
+  "id": "hostileNeeds",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "constructor": "1.0",
+    "toString": "1.0"
+  },
+  "contributes": {}
+}

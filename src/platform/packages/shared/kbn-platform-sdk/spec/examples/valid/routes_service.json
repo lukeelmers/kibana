@@ -3,16 +3,27 @@
   "version": "1.4.2",
   "protocol": 1,
   "needs": {
-    "logging": 1,
-    "config": 1,
-    "http.routes": 1,
-    "elasticsearch": 1,
-    "identity": 1,
-    "licensing": 1
+    "logging": "1.0",
+    "config": "1.0",
+    "http.routes": "1.0",
+    "elasticsearch": "1.0",
+    "identity": "1.0",
+    "licensing": "1.0"
   },
+  "permissions": [
+    "elasticsearch.internalUser"
+  ],
+  "events": [
+    "licensing.changed"
+  ],
   "config": {
     "type": "object",
-    "properties": { "index": { "type": "string", "default": "inventory" } },
+    "properties": {
+      "index": {
+        "type": "string",
+        "default": "inventory"
+      }
+    },
     "additionalProperties": false
   },
   "contributes": {
@@ -22,13 +33,32 @@
         "method": "get",
         "path": "/api/inventory/items",
         "access": "public",
-        "versions": ["2023-10-31"],
-        "security": { "authz": { "requiredPrivileges": ["read_inventory"] } },
-        "options": { "timeout": { "idleSocket": 30000 }, "summary": "List inventory items" },
+        "versions": [
+          "2023-10-31"
+        ],
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "read_inventory"
+            ]
+          }
+        },
+        "options": {
+          "timeout": {
+            "idleSocket": 30000
+          },
+          "summary": "List inventory items"
+        },
         "schemas": {
           "query": {
             "type": "object",
-            "properties": { "size": { "type": "integer", "minimum": 1, "maximum": 100 } }
+            "properties": {
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            }
           }
         }
       },
@@ -38,8 +68,13 @@
         "path": "/internal/inventory/whoami",
         "access": "internal",
         "security": {
-          "authz": { "enabled": false, "reason": "Only returns the current user" },
-          "authc": { "enabled": true }
+          "authz": {
+            "enabled": false,
+            "reason": "Only returns the current user"
+          },
+          "authc": {
+            "enabled": true
+          }
         }
       },
       {
@@ -49,13 +84,31 @@
         "security": {
           "authz": {
             "requiredPrivileges": [
-              { "allRequired": ["write_inventory", { "anyOf": ["admin", "editor"] }] }
+              {
+                "allRequired": [
+                  "write_inventory",
+                  {
+                    "anyOf": [
+                      "admin",
+                      "editor"
+                    ]
+                  }
+                ]
+              }
             ]
           }
         },
-        "options": { "body": { "maxBytes": 1048576 } }
+        "options": {
+          "body": {
+            "maxBytes": 1048576
+          }
+        }
       }
     ]
   },
-  "extensions": { "contributes": ["home.TutorialEntry"] }
+  "extensions": {
+    "contributes": [
+      "home.TutorialEntry"
+    ]
+  }
 }

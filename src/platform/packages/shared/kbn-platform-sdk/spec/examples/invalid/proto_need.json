@@ -1,0 +1,9 @@
+{
+  "id": "bad",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "__proto__": "1.0"
+  },
+  "contributes": {}
+}

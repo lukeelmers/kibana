@@ -7,8 +7,10 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { MODULE_CATALOG } from './catalog';
+import manifestSchemaJson from '../spec/manifest.schema.json';
+import { ownerOf } from './catalog';
 import type { JsonSchema, RouteDeclaration } from './modules/http_routes';
+import type { ModuleVersion } from './versions';
 
 /**
  * The plugin manifest. Plain JSON data; `spec/manifest.schema.json` is its normative schema.
@@ -22,8 +24,12 @@ export interface PluginManifest {
   version: string;
   /** Wire protocol version. Always 1 for this SDK. */
   protocol: 1;
-  /** Modules the plugin uses, with the major version it was built against. */
-  needs: Record<string, number>;
+  /** Modules the plugin uses, with the version (`"<major>.<minor>"`) it was built against. */
+  needs: Record<string, ModuleVersion>;
+  /** Elevated capabilities, e.g. `elasticsearch.internalUser`. Each needs its owning module. */
+  permissions?: string[];
+  /** Host events the plugin subscribes to, e.g. `licensing.changed`. Each needs its owning module. */
+  events?: string[];
   /** JSON Schema of the plugin configuration. */
   config?: JsonSchema;
   /** Things the plugin contributes, as data. Each kind is owned by a module the plugin needs. */
@@ -40,196 +46,223 @@ export interface PluginContributions {
   routes?: RouteDeclaration[];
 }
 
-const PLUGIN_ID_PATTERN = /^[a-z][a-zA-Z0-9]*$/;
-const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-const MODULE_NAME_PATTERN = /^[a-z][a-zA-Z0-9]*(?:\.[a-z][a-zA-Z0-9]*)*$/;
-const ROUTE_ID_PATTERN = /^[a-zA-Z0-9_.:-]+$/;
-const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete'];
-const TOP_LEVEL_KEYS = ['id', 'version', 'protocol', 'needs', 'config', 'contributes', 'extensions'];
-const ROUTE_KEYS = ['id', 'method', 'path', 'access', 'security', 'versions', 'options', 'schemas'];
+/**
+ * Validates a manifest. Returns a list of human-readable problems, empty when valid.
+ *
+ * It applies `spec/manifest.schema.json` itself (with the small interpreter below, because Kibana
+ * forbids code generation at runtime, which rules out Ajv), then the cross-field rules JSON Schema
+ * cannot express. A test checks that Ajv and this function agree on a table of manifests.
+ */
+export function validateManifest(input: unknown): string[] {
+  const problems = checkSchema(manifestSchema, input, 'manifest');
+  if (problems.length > 0) {
+    return problems;
+  }
+  return checkCrossFieldRules(input as PluginManifest);
+}
 
-/** Contribution kind to the module that owns it, from the catalog. */
-function contributionOwners(): Record<string, string> {
-  const owners: Record<string, string> = {};
-  for (const entry of MODULE_CATALOG) {
-    for (const kind of entry.contributionKinds ?? []) {
-      owners[kind] = entry.name;
+function checkCrossFieldRules(manifest: PluginManifest): string[] {
+  const problems: string[] = [];
+  const requireOwner = (
+    kind: 'contributionKinds' | 'eventTypes' | 'permissions',
+    value: string,
+    where: string
+  ) => {
+    const owner = ownerOf(kind, value);
+    if (owner !== undefined && !Object.hasOwn(manifest.needs, owner)) {
+      problems.push(`"${where}" requires "needs.${owner}"`);
+    }
+  };
+
+  for (const [kind, value] of Object.entries(manifest.contributes)) {
+    if (Array.isArray(value) && value.length > 0) {
+      requireOwner('contributionKinds', kind, `contributes.${kind}`);
     }
   }
-  return owners;
+  for (const event of manifest.events ?? []) {
+    requireOwner('eventTypes', event, `events: ${event}`);
+  }
+  for (const permission of manifest.permissions ?? []) {
+    requireOwner('permissions', permission, `permissions: ${permission}`);
+  }
+
+  const ids = new Set<string>();
+  const endpoints = new Set<string>();
+  for (const route of manifest.contributes.routes ?? []) {
+    if (ids.has(route.id)) {
+      problems.push(`duplicate route id "${route.id}"`);
+    }
+    ids.add(route.id);
+    const endpoint = `${route.method} ${route.path}`;
+    if (endpoints.has(endpoint)) {
+      problems.push(`duplicate route "${endpoint}"`);
+    }
+    endpoints.add(endpoint);
+  }
+  return problems;
 }
+
+/**
+ * The subset of JSON Schema 2020-12 that `manifest.schema.json` uses. An unknown keyword throws, so
+ * a schema change that needs more fails the tests instead of being ignored.
+ */
+interface SchemaNode {
+  $ref?: string;
+  type?: 'object' | 'array' | 'string' | 'integer' | 'boolean';
+  properties?: Record<string, SchemaNode>;
+  required?: string[];
+  additionalProperties?: boolean | SchemaNode;
+  propertyNames?: SchemaNode;
+  minProperties?: number;
+  items?: SchemaNode;
+  minItems?: number;
+  uniqueItems?: boolean;
+  pattern?: string;
+  minLength?: number;
+  minimum?: number;
+  enum?: unknown[];
+  const?: unknown;
+  oneOf?: SchemaNode[];
+}
+
+const manifestSchema = manifestSchemaJson as unknown as SchemaNode & {
+  $defs: Record<string, SchemaNode>;
+};
+
+const ANNOTATIONS = new Set(['$schema', '$id', '$defs', 'title', 'description']);
+const KEYWORDS = new Set([
+  '$ref',
+  'type',
+  'properties',
+  'required',
+  'additionalProperties',
+  'propertyNames',
+  'minProperties',
+  'items',
+  'minItems',
+  'uniqueItems',
+  'pattern',
+  'minLength',
+  'minimum',
+  'enum',
+  'const',
+  'oneOf',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Validates a manifest. Returns a list of human-readable problems, empty when valid.
- *
- * This mirrors `spec/manifest.schema.json` (a test checks both agree on the examples) and adds the
- * cross-field rules JSON Schema cannot express: unique route ids, unique method+path, and "every
- * contribution kind is owned by a module listed in `needs`".
- */
-export function validateManifest(input: unknown): string[] {
+function resolveRef(ref: string): SchemaNode {
+  const prefix = '#/$defs/';
+  const defs = manifestSchema.$defs;
+  const name = ref.slice(prefix.length);
+  if (!ref.startsWith(prefix) || !Object.hasOwn(defs, name)) {
+    throw new Error(`manifest schema: unsupported $ref ${ref}`);
+  }
+  return defs[name];
+}
+
+function checkSchema(schema: SchemaNode, value: unknown, at: string): string[] {
+  for (const keyword of Object.keys(schema)) {
+    if (!KEYWORDS.has(keyword) && !ANNOTATIONS.has(keyword)) {
+      throw new Error(`manifest schema: unsupported keyword "${keyword}" at ${at}`);
+    }
+  }
+  if (schema.$ref) {
+    return checkSchema(resolveRef(schema.$ref), value, at);
+  }
+
+  if (schema.const !== undefined && value !== schema.const) {
+    return [`"${at}" must be ${JSON.stringify(schema.const)}`];
+  }
+  if (schema.enum && !schema.enum.includes(value)) {
+    return [`"${at}" must be one of ${schema.enum.map((v) => JSON.stringify(v)).join(', ')}`];
+  }
+  if (schema.oneOf) {
+    const matching = schema.oneOf.filter((option) => checkSchema(option, value, at).length === 0);
+    return matching.length === 1 ? [] : [`"${at}" does not match exactly 1 allowed shape`];
+  }
+
+  switch (schema.type) {
+    case 'object':
+      return isRecord(value) ? checkObject(schema, value, at) : [`"${at}" must be an object`];
+    case 'array':
+      return Array.isArray(value) ? checkArray(schema, value, at) : [`"${at}" must be an array`];
+    case 'string':
+      return typeof value === 'string'
+        ? checkString(schema, value, at)
+        : [`"${at}" must be a string`];
+    case 'integer':
+      if (typeof value !== 'number' || !Number.isInteger(value)) {
+        return [`"${at}" must be an integer`];
+      }
+      return schema.minimum !== undefined && value < schema.minimum
+        ? [`"${at}" must be >= ${schema.minimum}`]
+        : [];
+    case 'boolean':
+      return typeof value === 'boolean' ? [] : [`"${at}" must be a boolean`];
+    default:
+      // No `type`: like JSON Schema, keywords apply to the values they are about.
+      if (typeof value === 'string') return checkString(schema, value, at);
+      if (Array.isArray(value)) return checkArray(schema, value, at);
+      if (isRecord(value)) return checkObject(schema, value, at);
+      return [];
+  }
+}
+
+function checkObject(schema: SchemaNode, value: Record<string, unknown>, at: string): string[] {
   const problems: string[] = [];
-  if (!isRecord(input)) {
-    return ['manifest must be a JSON object'];
-  }
-
-  for (const key of Object.keys(input)) {
-    if (!TOP_LEVEL_KEYS.includes(key)) {
-      problems.push(`unknown top-level field "${key}"`);
+  const keys = Object.keys(value);
+  for (const name of schema.required ?? []) {
+    if (!Object.hasOwn(value, name)) {
+      problems.push(`"${at}.${name}" is required`);
     }
   }
-
-  if (typeof input.id !== 'string' || !PLUGIN_ID_PATTERN.test(input.id)) {
-    problems.push('"id" must be a camelCase string');
+  if (schema.minProperties !== undefined && keys.length < schema.minProperties) {
+    problems.push(`"${at}" must have at least ${schema.minProperties} properties`);
   }
-  if (typeof input.version !== 'string' || !SEMVER_PATTERN.test(input.version)) {
-    problems.push('"version" must be a semver string');
-  }
-  if (input.protocol !== 1) {
-    problems.push('"protocol" must be 1');
-  }
-
-  const needs = input.needs;
-  if (!isRecord(needs)) {
-    problems.push('"needs" must be an object of module name to major version');
-  } else {
-    for (const [name, major] of Object.entries(needs)) {
-      if (!MODULE_NAME_PATTERN.test(name)) {
-        problems.push(`"needs.${name}" is not a valid module name`);
-      }
-      if (typeof major !== 'number' || !Number.isInteger(major) || major < 1) {
-        problems.push(`"needs.${name}" must be an integer major version >= 1`);
-      }
+  for (const key of keys) {
+    const child = `${at}.${key}`;
+    if (schema.propertyNames) {
+      problems.push(...checkSchema(schema.propertyNames, key, `${child} (name)`));
+    }
+    if (schema.properties && Object.hasOwn(schema.properties, key)) {
+      problems.push(...checkSchema(schema.properties[key], value[key], child));
+    } else if (schema.additionalProperties === false) {
+      problems.push(`unknown field "${child}"`);
+    } else if (isRecord(schema.additionalProperties)) {
+      problems.push(...checkSchema(schema.additionalProperties, value[key], child));
     }
   }
-
-  if (input.config !== undefined && !isRecord(input.config)) {
-    problems.push('"config" must be a JSON Schema object');
-  }
-
-  if (input.extensions !== undefined) {
-    const ext = input.extensions;
-    if (
-      !isRecord(ext) ||
-      !Array.isArray(ext.contributes) ||
-      ext.contributes.some((id) => typeof id !== 'string')
-    ) {
-      problems.push('"extensions.contributes" must be an array of extension point ids');
-    }
-  }
-
-  const contributes = input.contributes;
-  if (!isRecord(contributes)) {
-    problems.push('"contributes" must be an object');
-    return problems;
-  }
-
-  const owners = contributionOwners();
-  for (const [kind, value] of Object.entries(contributes)) {
-    const owner = owners[kind];
-    if (!owner) {
-      problems.push(`unknown contribution kind "contributes.${kind}"`);
-      continue;
-    }
-    if (!Array.isArray(value)) {
-      problems.push(`"contributes.${kind}" must be an array`);
-      continue;
-    }
-    if (value.length > 0 && isRecord(needs) && needs[owner] === undefined) {
-      problems.push(`"contributes.${kind}" requires "needs.${owner}"`);
-    }
-  }
-
-  if (Array.isArray(contributes.routes)) {
-    problems.push(...validateRoutes(contributes.routes));
-  }
-
   return problems;
 }
 
-function validateRoutes(routes: unknown[]): string[] {
+function checkArray(schema: SchemaNode, value: unknown[], at: string): string[] {
   const problems: string[] = [];
-  const ids = new Set<string>();
-  const endpoints = new Set<string>();
-
-  routes.forEach((route, index) => {
-    const at = `contributes.routes[${index}]`;
-    if (!isRecord(route)) {
-      problems.push(`"${at}" must be an object`);
-      return;
-    }
-    for (const key of Object.keys(route)) {
-      if (!ROUTE_KEYS.includes(key)) {
-        problems.push(`unknown field "${at}.${key}"`);
-      }
-    }
-    if (typeof route.id !== 'string' || !ROUTE_ID_PATTERN.test(route.id)) {
-      problems.push(`"${at}.id" must be a string of letters, digits, "_", ".", ":" or "-"`);
-    } else if (ids.has(route.id)) {
-      problems.push(`duplicate route id "${route.id}"`);
-    } else {
-      ids.add(route.id);
-    }
-    if (typeof route.method !== 'string' || !ROUTE_METHODS.includes(route.method)) {
-      problems.push(`"${at}.method" must be one of ${ROUTE_METHODS.join(', ')}`);
-    }
-    if (typeof route.path !== 'string' || !route.path.startsWith('/')) {
-      problems.push(`"${at}.path" must be a string starting with "/"`);
-    }
-    if (typeof route.method === 'string' && typeof route.path === 'string') {
-      const endpoint = `${route.method} ${route.path}`;
-      if (endpoints.has(endpoint)) {
-        problems.push(`duplicate route "${endpoint}"`);
-      }
-      endpoints.add(endpoint);
-    }
-    if (route.access !== undefined && route.access !== 'public' && route.access !== 'internal') {
-      problems.push(`"${at}.access" must be "public" or "internal"`);
-    }
-    problems.push(...validateSecurity(route.security, `${at}.security`));
-    if (
-      route.versions !== undefined &&
-      (!Array.isArray(route.versions) ||
-        route.versions.length === 0 ||
-        route.versions.some((v) => typeof v !== 'string'))
-    ) {
-      problems.push(`"${at}.versions" must be a non-empty array of strings`);
-    }
-    if (route.options !== undefined && !isRecord(route.options)) {
-      problems.push(`"${at}.options" must be an object`);
-    }
-    if (route.schemas !== undefined && !isRecord(route.schemas)) {
-      problems.push(`"${at}.schemas" must be an object`);
-    }
-  });
-
-  return problems;
-}
-
-function validateSecurity(security: unknown, at: string): string[] {
-  if (!isRecord(security) || !isRecord(security.authz)) {
-    return [`"${at}.authz" is required`];
+  if (schema.minItems !== undefined && value.length < schema.minItems) {
+    problems.push(`"${at}" must have at least ${schema.minItems} items`);
   }
-  const { authz, authc } = security;
-  const problems: string[] = [];
-  if ('requiredPrivileges' in authz) {
-    if (!Array.isArray(authz.requiredPrivileges) || authz.requiredPrivileges.length === 0) {
-      problems.push(`"${at}.authz.requiredPrivileges" must be a non-empty array`);
-    }
-  } else if (authz.enabled !== false || typeof authz.reason !== 'string' || !authz.reason) {
-    problems.push(
-      `"${at}.authz" must have "requiredPrivileges" or "enabled: false" with a "reason"`
+  if (
+    schema.uniqueItems &&
+    new Set(value.map((item) => JSON.stringify(item))).size !== value.length
+  ) {
+    problems.push(`"${at}" must not contain duplicates`);
+  }
+  if (schema.items) {
+    value.forEach((item, index) =>
+      problems.push(...checkSchema(schema.items!, item, `${at}[${index}]`))
     );
   }
-  if (authc !== undefined) {
-    if (!isRecord(authc)) {
-      problems.push(`"${at}.authc" must be an object`);
-    } else if (authc.enabled !== true && (typeof authc.reason !== 'string' || !authc.reason)) {
-      problems.push(`"${at}.authc" needs a "reason" unless "enabled" is true`);
-    }
-  }
   return problems;
+}
+
+function checkString(schema: SchemaNode, value: string, at: string): string[] {
+  if (schema.minLength !== undefined && value.length < schema.minLength) {
+    return [`"${at}" must not be empty`];
+  }
+  if (schema.pattern !== undefined && !new RegExp(schema.pattern, 'u').test(value)) {
+    return [`"${at}" must match ${schema.pattern}`];
+  }
+  return [];
 }
