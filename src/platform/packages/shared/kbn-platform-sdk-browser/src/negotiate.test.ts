@@ -51,7 +51,14 @@ describe('negotiate', () => {
     expect(negotiate(manifest({ needs: { http: '2.0' } }), gapHost)).toMatchObject({
       ok: false,
       reasons: [
-        'remote needs http@2.0, this Kibana serves http@3.0, http@1.0 (this Kibana is too new for it)',
+        'remote needs http@2.0, this Kibana serves http@3.0, http@1.0 (this Kibana does not serve major 2)',
+      ],
+    });
+    const newerHost = { ...host, modules: { http: ['3.0'] } };
+    expect(negotiate(manifest({ needs: { http: '2.0' } }), newerHost)).toMatchObject({
+      ok: false,
+      reasons: [
+        'remote needs http@2.0, this Kibana serves http@3.0 (this Kibana is too new for it)',
       ],
     });
   });
