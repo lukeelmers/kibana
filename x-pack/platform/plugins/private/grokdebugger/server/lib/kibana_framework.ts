@@ -10,9 +10,9 @@ import { i18n } from '@kbn/i18n';
 import type {
   LocalValidator,
   PluginImplementation,
-  RequestScope,
   RouteHandler,
-} from '@kbn/platform-sdk';
+  Scope,
+} from '@kbn/platform-sdk-node';
 
 interface GrokDebuggerRouteConfig<Params, Query, Body> {
   /** Route id declared in `server/manifest.ts`. */
@@ -24,13 +24,18 @@ interface GrokDebuggerRouteConfig<Params, Query, Body> {
   };
 }
 
+/**
+ * Collects the route implementations of the SDK plugin and wraps each with the license check. The
+ * name is kept from the pre-port code (it wrapped Kibana's router then) to keep the diff small.
+ */
 export class KibanaFramework {
   public readonly routes: NonNullable<PluginImplementation['routes']> = {};
 
-  private hasActiveLicense(scope: RequestScope) {
+  private hasActiveLicense(scope: Scope) {
     if (!scope.license) {
+      // The host sends a license snapshot in every scope of a plugin that needs `licensing`.
       throw new Error(
-        "Please set license information in the plugin's setup method before trying to check the status"
+        'The request scope has no license snapshot; the manifest must need licensing'
       );
     }
     return scope.license.isActive;

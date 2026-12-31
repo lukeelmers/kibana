@@ -5,11 +5,12 @@
  * 2.0.
  */
 
+import type { PluginInitializerContext } from '@kbn/core/server';
 import { config } from './config';
 
-export async function plugin() {
+export async function plugin(initContext: PluginInitializerContext) {
   const { Plugin } = await import('./plugin');
-  return new Plugin();
+  return new Plugin(initContext);
 }
 
 export { config };

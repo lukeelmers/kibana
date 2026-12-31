@@ -5,7 +5,7 @@
  * 2.0.
  */
 
-import { definePlugin } from '@kbn/platform-sdk';
+import { definePlugin } from '@kbn/platform-sdk-node';
 import { KibanaFramework } from './lib/kibana_framework';
 import { manifest } from './manifest';
 import { registerGrokdebuggerRoutes } from './routes/api/grokdebugger';

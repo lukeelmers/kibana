@@ -16,9 +16,9 @@ export const manifest: PluginManifest = {
   version: '1.0.0',
   protocol: 1,
   needs: {
-    'http.routes': 1,
-    elasticsearch: 1,
-    licensing: 1,
+    'http.routes': '1.0',
+    elasticsearch: '1.0',
+    licensing: '1.0',
   },
   contributes: {
     routes: [
