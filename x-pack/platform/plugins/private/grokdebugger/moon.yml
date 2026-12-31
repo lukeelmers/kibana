@@ -45,6 +45,7 @@ fileGroups:
     - common/**/*
     - public/**/*
     - server/**/*
+    - server/**/*.json
     - test/scout/**/*
     - test/scout_platform_sdk_child_process/**/*
     - '!target/**/*'
