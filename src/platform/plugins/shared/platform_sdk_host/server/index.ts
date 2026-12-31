@@ -11,9 +11,13 @@ import type { PluginInitializerContext } from '@kbn/core/server';
 import type { PlatformSdkHostConfig } from './config';
 
 export { config } from './config';
+// Lets SDK plugins test that their declared saved object types match what they replace.
+export { toSavedObjectsType } from './contributions';
 export type {
   PlatformSdkHostSetup,
   PlatformSdkHostStart,
+  PlatformSdkPluginHandle,
+  ContractShell,
   RegisterPluginOptions,
 } from './types';
 

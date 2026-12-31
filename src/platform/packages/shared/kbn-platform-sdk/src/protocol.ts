@@ -26,6 +26,48 @@ import type {
   LicensingGetLicenseResponse,
 } from './modules/licensing';
 import type { LogLevel, LoggingWriteRequest, LoggingWriteResponse } from './modules/logging';
+import type {
+  ContractEmitRequest,
+  ContractEmitResponse,
+  ContractInvokeRequest,
+  ContractInvokeResponse,
+} from './modules/contract';
+import type {
+  FeatureFlagsChangedEvent,
+  FeatureFlagsGetValueRequest,
+  FeatureFlagsGetValueResponse,
+} from './modules/feature_flags';
+import type {
+  SavedObjectData,
+  SavedObjectsBulkCreateRequest,
+  SavedObjectsBulkDeleteRequest,
+  SavedObjectsBulkGetRequest,
+  SavedObjectsBulkUpdateRequest,
+  SavedObjectsClosePointInTimeRequest,
+  SavedObjectsCreateRequest,
+  SavedObjectsDeleteRequest,
+  SavedObjectsError,
+  SavedObjectsFindRequest,
+  SavedObjectsFindResult,
+  SavedObjectsGetRequest,
+  SavedObjectsOpenPointInTimeRequest,
+  SavedObjectsOutcome,
+  SavedObjectsUpdateRequest,
+} from './modules/saved_objects';
+import type {
+  TaskScopeData,
+  TasksByIdRequest,
+  TasksEnsureScheduledRequest,
+  TasksEnsureScheduledResponse,
+  TasksRemoveIfExistsResponse,
+  TasksRunRequest,
+  TasksRunResponse,
+  TasksRunSoonResponse,
+} from './modules/tasks';
+import type {
+  TelemetryReportEventRequest,
+  TelemetryReportEventResponse,
+} from './modules/telemetry';
 import type { PluginManifest } from './manifest';
 import type { ModuleVersion } from './versions';
 
@@ -56,7 +98,10 @@ export const SDK_ENV = {
   listenPort: 'KBN_SDK_LISTEN_PORT',
   /** `stdin`: exit when stdin closes (the parent died). Set by hosts that spawn the process. */
   parentWatch: 'KBN_SDK_PARENT_WATCH',
-  /** `stdout` (default) or `host`: where log records produced in a scope go. */
+  /**
+   * `stdout` or `host`: where log records go. Kibana sets `stdout` for processes it spawns. When it
+   * is not set, a runtime follows `stdoutCaptured` from init.
+   */
   logTransport: 'KBN_SDK_LOG_TRANSPORT',
 } as const;
 
@@ -73,10 +118,11 @@ export interface ReadyLine {
 }
 
 /**
- * - `request`: opened for 1 Kibana HTTP request. Has the end user (`principal`), allows
- *   `as: currentUser`.
- * - `background`: opened by the host for a callback with no user request (lifecycle, events).
- *   `principal` is null and user-only operations fail with `not_available`.
+ * - `request`: opened for 1 Kibana request (an HTTP request to a manifest route, or the request a
+ *   consumer passed to a contract method). Has the end user (`principal`), allows `as: currentUser`.
+ * - `background`: opened by the host for a callback with no user request (lifecycle, events, task
+ *   runs, background contract methods). `principal` is null and user-only operations fail with
+ *   `not_available`. A task run scope carries `task`.
  */
 export type ScopeKind = 'request' | 'background';
 
@@ -107,6 +153,8 @@ export interface ScopeEnvelope {
   license?: LicenseSnapshot;
   /** How to reach Elasticsearch in this scope. */
   elasticsearch: ElasticsearchAccess;
+  /** The task being run. Background scopes opened for `tasks_v1_run` only. */
+  task?: TaskScopeData;
 }
 
 /** Where to call back. Sent with every scoped callback; the plugin keeps no host address. */
@@ -114,6 +162,12 @@ export interface CallbackHost {
   /** Base URL of the host API, e.g. `http://127.0.0.1:43123`. */
   url: string;
   protocol: number;
+  /**
+   * Server UUID of the Kibana that sent the callback (`host.info.instanceId` of its init). Several
+   * Kibanas may share 1 plugin process: key per-Kibana state (dev mode, log level, negotiated
+   * modules) by it, never by "the last init".
+   */
+  instanceId: string;
 }
 
 /** The common part of every scoped callback body. */
@@ -140,6 +194,11 @@ export interface PluginInitRequest {
   host: HostDescriptor;
   /** Minimum level Kibana logs for this plugin's context. */
   logLevel: LogLevel;
+  /**
+   * Whether this Kibana reads the process's stdout (child_process placement). When false (url
+   * placement), log records only reach Kibana through `logging_v1_write`, inside a scope.
+   */
+  stdoutCaptured: boolean;
 }
 
 export interface PluginInitResponse {
@@ -163,7 +222,7 @@ export interface PluginLifecycleResponse {
 }
 
 /** A host event. `type` is a value the plugin listed in `manifest.events`. */
-export type SdkEvent = LicensingChangedEvent;
+export type SdkEvent = LicensingChangedEvent | FeatureFlagsChangedEvent;
 
 /** Body of `POST /v1/events`. The scope is a background scope. */
 export interface PluginEventsRequest extends CallbackEnvelope {
@@ -243,6 +302,142 @@ export const HOST_OPERATIONS = {
     auth: 'secret_and_scope',
     scope: 'request',
   },
+  savedObjects_client_v1_get: {
+    operationId: 'savedObjects_client_v1_get',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'get'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_bulkGet: {
+    operationId: 'savedObjects_client_v1_bulkGet',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'bulkGet'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_create: {
+    operationId: 'savedObjects_client_v1_create',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'create'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_bulkCreate: {
+    operationId: 'savedObjects_client_v1_bulkCreate',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'bulkCreate'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_update: {
+    operationId: 'savedObjects_client_v1_update',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'update'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_bulkUpdate: {
+    operationId: 'savedObjects_client_v1_bulkUpdate',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'bulkUpdate'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_delete: {
+    operationId: 'savedObjects_client_v1_delete',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'delete'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_bulkDelete: {
+    operationId: 'savedObjects_client_v1_bulkDelete',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'bulkDelete'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_find: {
+    operationId: 'savedObjects_client_v1_find',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'find'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_openPointInTime: {
+    operationId: 'savedObjects_client_v1_openPointInTime',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'openPointInTime'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  savedObjects_client_v1_closePointInTime: {
+    operationId: 'savedObjects_client_v1_closePointInTime',
+    method: 'POST',
+    path: moduleOperationPath('savedObjects.client', 1, 'closePointInTime'),
+    module: { name: 'savedObjects.client', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  tasks_v1_ensureScheduled: {
+    operationId: 'tasks_v1_ensureScheduled',
+    method: 'POST',
+    path: moduleOperationPath('tasks', 1, 'ensureScheduled'),
+    module: { name: 'tasks', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  tasks_v1_removeIfExists: {
+    operationId: 'tasks_v1_removeIfExists',
+    method: 'POST',
+    path: moduleOperationPath('tasks', 1, 'removeIfExists'),
+    module: { name: 'tasks', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  tasks_v1_runSoon: {
+    operationId: 'tasks_v1_runSoon',
+    method: 'POST',
+    path: moduleOperationPath('tasks', 1, 'runSoon'),
+    module: { name: 'tasks', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  telemetry_v1_reportEvent: {
+    operationId: 'telemetry_v1_reportEvent',
+    method: 'POST',
+    path: moduleOperationPath('telemetry', 1, 'reportEvent'),
+    module: { name: 'telemetry', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  featureFlags_v1_getValue: {
+    operationId: 'featureFlags_v1_getValue',
+    method: 'POST',
+    path: moduleOperationPath('featureFlags', 1, 'getValue'),
+    module: { name: 'featureFlags', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
+  contract_v1_emit: {
+    operationId: 'contract_v1_emit',
+    method: 'POST',
+    path: moduleOperationPath('contract', 1, 'emit'),
+    module: { name: 'contract', major: 1 },
+    auth: 'secret_and_scope',
+    scope: 'any',
+  },
 } as const satisfies Record<string, OperationDescriptor>;
 
 export type HostOperationId = keyof typeof HOST_OPERATIONS;
@@ -260,6 +455,67 @@ export interface HostOperationTypes {
     request: IdentityGetCurrentUserRequest;
     response: IdentityGetCurrentUserResponse;
   };
+  savedObjects_client_v1_get: {
+    request: SavedObjectsGetRequest;
+    response: SavedObjectsOutcome<SavedObjectData>;
+  };
+  savedObjects_client_v1_bulkGet: {
+    request: SavedObjectsBulkGetRequest;
+    response: SavedObjectsOutcome<{ saved_objects: SavedObjectData[] }>;
+  };
+  savedObjects_client_v1_create: {
+    request: SavedObjectsCreateRequest;
+    response: SavedObjectsOutcome<SavedObjectData>;
+  };
+  savedObjects_client_v1_bulkCreate: {
+    request: SavedObjectsBulkCreateRequest;
+    response: SavedObjectsOutcome<{ saved_objects: SavedObjectData[] }>;
+  };
+  savedObjects_client_v1_update: {
+    request: SavedObjectsUpdateRequest;
+    response: SavedObjectsOutcome<SavedObjectData>;
+  };
+  savedObjects_client_v1_bulkUpdate: {
+    request: SavedObjectsBulkUpdateRequest;
+    response: SavedObjectsOutcome<{ saved_objects: SavedObjectData[] }>;
+  };
+  savedObjects_client_v1_delete: {
+    request: SavedObjectsDeleteRequest;
+    response: SavedObjectsOutcome<Record<string, never>>;
+  };
+  savedObjects_client_v1_bulkDelete: {
+    request: SavedObjectsBulkDeleteRequest;
+    response: SavedObjectsOutcome<{
+      statuses: Array<{ id: string; type: string; success: boolean; error?: SavedObjectsError }>;
+    }>;
+  };
+  savedObjects_client_v1_find: {
+    request: SavedObjectsFindRequest;
+    response: SavedObjectsOutcome<SavedObjectsFindResult>;
+  };
+  savedObjects_client_v1_openPointInTime: {
+    request: SavedObjectsOpenPointInTimeRequest;
+    response: SavedObjectsOutcome<{ id: string }>;
+  };
+  savedObjects_client_v1_closePointInTime: {
+    request: SavedObjectsClosePointInTimeRequest;
+    response: SavedObjectsOutcome<{ succeeded: boolean }>;
+  };
+  tasks_v1_ensureScheduled: {
+    request: TasksEnsureScheduledRequest;
+    response: TasksEnsureScheduledResponse;
+  };
+  tasks_v1_removeIfExists: { request: TasksByIdRequest; response: TasksRemoveIfExistsResponse };
+  tasks_v1_runSoon: { request: TasksByIdRequest; response: TasksRunSoonResponse };
+  telemetry_v1_reportEvent: {
+    request: TelemetryReportEventRequest;
+    response: TelemetryReportEventResponse;
+  };
+  featureFlags_v1_getValue: {
+    request: FeatureFlagsGetValueRequest;
+    response: FeatureFlagsGetValueResponse;
+  };
+  contract_v1_emit: { request: ContractEmitRequest; response: ContractEmitResponse };
 }
 
 /** Operations served by the plugin (host calls plugin). Source of truth: `spec/plugin.openapi.yaml`. */
@@ -311,6 +567,23 @@ export const PLUGIN_OPERATIONS = {
     auth: 'secret',
     scope: 'request',
   },
+  tasks_v1_run: {
+    operationId: 'tasks_v1_run',
+    method: 'POST',
+    path: moduleOperationPath('tasks', 1, 'run'),
+    module: { name: 'tasks', major: 1 },
+    auth: 'secret',
+    scope: 'background',
+  },
+  contract_v1_invoke: {
+    operationId: 'contract_v1_invoke',
+    method: 'POST',
+    path: moduleOperationPath('contract', 1, 'invoke'),
+    module: { name: 'contract', major: 1 },
+    auth: 'secret',
+    // A request scope for `scope: request` methods, a background scope otherwise.
+    scope: 'any',
+  },
 } as const satisfies Record<string, OperationDescriptor>;
 
 export type PluginOperationId = keyof typeof PLUGIN_OPERATIONS;
@@ -324,4 +597,6 @@ export interface PluginOperationTypes {
   plugin_stop: { request: PluginLifecycleRequest; response: PluginLifecycleResponse };
   plugin_deliverEvents: { request: PluginEventsRequest; response: PluginEventsResponse };
   http_routes_v1_invoke: { request: HttpRoutesInvokeRequest; response: HttpRoutesInvokeResponse };
+  tasks_v1_run: { request: TasksRunRequest; response: TasksRunResponse };
+  contract_v1_invoke: { request: ContractInvokeRequest; response: ContractInvokeResponse };
 }

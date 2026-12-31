@@ -7,6 +7,8 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import Http from 'http';
+import Https from 'https';
 import {
   HOST_OPERATIONS,
   PlatformSdkError,
@@ -38,52 +40,136 @@ export interface HostTransport {
   ): Promise<HostOperationTypes[K]['response']>;
 }
 
-/** HTTP + JSON client of the host API (`spec/host.openapi.yaml`). Holds no host address. */
+/** Sockets kept per Kibana host for host calls; more calls queue in the agent. */
+const MAX_SOCKETS_PER_HOST = 64;
+
+/**
+ * HTTP + JSON client of the host API (`spec/host.openapi.yaml`). Holds no host address: each call
+ * goes to the URL of the callback it is made for, so several Kibanas can share 1 plugin process.
+ * Connections are kept alive and reused (up to 64 per Kibana). Redirects are never followed: a 3xx
+ * is an error.
+ */
 export class HttpHostTransport implements HostTransport {
+  private readonly agents = {
+    'http:': new Http.Agent({ keepAlive: true, maxSockets: MAX_SOCKETS_PER_HOST }),
+    'https:': new Https.Agent({ keepAlive: true, maxSockets: MAX_SOCKETS_PER_HOST }),
+  };
+
   constructor(private readonly secret: string) {}
 
-  async call<K extends HostOperationId>(
+  /** Closes idle connections (on stop). */
+  destroy() {
+    this.agents['http:'].destroy();
+    this.agents['https:'].destroy();
+  }
+
+  call<K extends HostOperationId>(
     operationId: K,
     body: HostOperationTypes[K]['request'],
     { hostUrl, scopeToken, signal }: HostCallOptions
   ): Promise<HostOperationTypes[K]['response']> {
     const operation = HOST_OPERATIONS[operationId];
-    let response: Response;
-    try {
-      response = await fetch(`${hostUrl.replace(/\/$/, '')}${operation.path}`, {
-        method: operation.method,
-        headers: {
-          [SDK_HEADERS.authorization]: `Bearer ${this.secret}`,
-          [SDK_HEADERS.scope]: scopeToken,
-          ...(operation.method === 'POST' ? { 'content-type': 'application/json' } : {}),
-        },
-        body: operation.method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
-        signal,
-      });
-    } catch (error) {
+    const url = new URL(`${hostUrl.replace(/\/$/, '')}${operation.path}`);
+    const protocol = url.protocol as 'http:' | 'https:';
+    const payload = operation.method === 'POST' ? JSON.stringify(body ?? {}) : undefined;
+    return new Promise((resolve, reject) => {
       if (signal?.aborted) {
-        throw new PlatformSdkError('aborted', `host call ${operationId} was aborted`);
+        reject(new PlatformSdkError('aborted', `host call ${operationId} was aborted`));
+        return;
       }
-      throw new PlatformSdkError(
-        'unavailable',
-        `host call ${operationId} failed: ${error.message}`
+      if (protocol !== 'http:' && protocol !== 'https:') {
+        reject(new PlatformSdkError('bad_request', `unsupported host URL ${hostUrl}`));
+        return;
+      }
+      let settled = false;
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        fn();
+      };
+      const request = (protocol === 'https:' ? Https : Http).request(
+        url,
+        {
+          method: operation.method,
+          agent: this.agents[protocol],
+          headers: {
+            [SDK_HEADERS.authorization]: `Bearer ${this.secret}`,
+            [SDK_HEADERS.scope]: scopeToken,
+            ...(payload !== undefined
+              ? {
+                  'content-type': 'application/json',
+                  'content-length': Buffer.byteLength(payload),
+                }
+              : {}),
+          },
+        },
+        (response) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk: Buffer) => chunks.push(chunk));
+          response.on('error', (error) => fail(error));
+          response.on('end', () =>
+            settle(() => {
+              try {
+                resolve(
+                  parseHostResponse(
+                    operationId,
+                    response.statusCode ?? 0,
+                    Buffer.concat(chunks).toString('utf8')
+                  )
+                );
+              } catch (error) {
+                reject(error);
+              }
+            })
+          );
+        }
       );
-    }
-    const text = await response.text();
-    let parsed: unknown;
-    try {
-      parsed = text ? JSON.parse(text) : undefined;
-    } catch {
-      throw new PlatformSdkError('internal_error', `host returned non-JSON for ${operationId}`);
-    }
-    if (!response.ok) {
-      if (isErrorEnvelope(parsed)) {
-        throw fromErrorEnvelope(parsed);
-      }
-      throw new PlatformSdkError('internal_error', `host returned ${response.status}`, {
-        statusCode: response.status,
-      });
-    }
-    return parsed as HostOperationTypes[K]['response'];
+      const fail = (error: Error) =>
+        settle(() =>
+          reject(
+            signal?.aborted
+              ? new PlatformSdkError('aborted', `host call ${operationId} was aborted`)
+              : new PlatformSdkError(
+                  'unavailable',
+                  `host call ${operationId} failed: ${(error as NodeJS.ErrnoException).code ?? error.message}`
+                )
+          )
+        );
+      const onAbort = () => {
+        settle(() =>
+          reject(new PlatformSdkError('aborted', `host call ${operationId} was aborted`))
+        );
+        request.destroy();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      request.on('error', fail);
+      request.end(payload);
+    });
   }
+}
+
+function parseHostResponse<K extends HostOperationId>(
+  operationId: K,
+  status: number,
+  text: string
+): HostOperationTypes[K]['response'] {
+  let parsed: unknown;
+  try {
+    parsed = text ? JSON.parse(text) : undefined;
+  } catch {
+    throw new PlatformSdkError('internal_error', `host returned non-JSON for ${operationId}`);
+  }
+  if (status < 200 || status >= 300) {
+    if (isErrorEnvelope(parsed)) {
+      throw fromErrorEnvelope(parsed);
+    }
+    throw new PlatformSdkError(
+      'internal_error',
+      `host returned ${status}` +
+        (status >= 300 && status < 400 ? ' (redirects are not followed)' : ''),
+      { statusCode: status }
+    );
+  }
+  return parsed as HostOperationTypes[K]['response'];
 }

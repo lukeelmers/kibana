@@ -2,10 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://elastic.co/kibana/platform-sdk/manifest/1.json",
   "title": "Kibana platform SDK plugin manifest (protocol 1)",
-  "description": "Static, plain-data description of a plugin. Kibana registers everything in it at setup without running plugin code. Cross-field rules that JSON Schema cannot express are listed in the README (Manifest) and enforced by validateManifest: route ids are unique, method + path pairs are unique, and every contribution kind, event type and permission requires its owning module in needs.",
+  "description": "Static, plain-data description of a plugin. Kibana registers everything in it at setup without running plugin code. Cross-field rules that JSON Schema cannot express are numbered R1-R9 in the README (Manifest rules) and enforced by validateManifest.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "version", "protocol", "needs", "contributes"],
+  "required": [
+    "id",
+    "version",
+    "protocol",
+    "needs",
+    "contributes"
+  ],
   "properties": {
     "id": {
       "description": "Plugin id, camelCase, unique in the deployment.",
@@ -24,33 +30,112 @@
     "needs": {
       "description": "Modules the plugin uses, mapped to the version it was built against (\"<major>.<minor>\"). A host satisfies a need when it serves the same major with an equal or higher minor. The host only serves host calls for these modules (logging and config are implicit).",
       "type": "object",
-      "propertyNames": { "pattern": "^[a-z][a-zA-Z0-9]*(?:\\.[a-z][a-zA-Z0-9]*)*$" },
-      "additionalProperties": { "$ref": "#/$defs/moduleVersion" }
+      "propertyNames": {
+        "pattern": "^[a-z][a-zA-Z0-9]*(?:\\.[a-z][a-zA-Z0-9]*)*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/moduleVersion"
+      }
     },
     "permissions": {
-      "description": "Elevated capabilities the plugin asks for. Each is owned by a module that must be in needs. The host refuses calls that need a permission the plugin did not declare (and, for plugins without a Kibana plugin shell, that the operator did not allow).",
+      "description": "Elevated capabilities the plugin asks for. Each is owned by a module that must be in needs. The host refuses calls that need a permission the plugin did not declare (and, for plugins without a Kibana plugin shell, that the operator did not allow). elasticsearch.internalUser: Elasticsearch as Kibana's internal user, and secondaryAuth. elasticsearch.security: security and cluster administration APIs (elasticsearch 1.2). savedObjects.internalUser: an internal repository for the plugin's own types. savedObjects.readTypes / writeTypes: the types in savedObjectTypeAccess (savedObjects.client 1.1). tasks.userCredentials: schedule tasks with the requesting user's credentials.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["elasticsearch.internalUser"] }
+      "items": {
+        "enum": [
+          "elasticsearch.internalUser",
+          "elasticsearch.security",
+          "savedObjects.internalUser",
+          "savedObjects.readTypes",
+          "savedObjects.writeTypes",
+          "tasks.userCredentials"
+        ]
+      }
     },
     "events": {
       "description": "Host events the plugin subscribes to. Each is owned by a module that must be in needs.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["licensing.changed"] }
+      "items": {
+        "enum": [
+          "licensing.changed",
+          "featureFlags.changed"
+        ]
+      }
+    },
+    "savedObjectTypeAccess": {
+      "description": "savedObjects.client 1.1. Saved object types of other owners the plugin may use as the current user: read needs the savedObjects.readTypes permission, write (includes read) needs savedObjects.writeTypes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$"
+          }
+        },
+        "write": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*$"
+          }
+        }
+      }
     },
     "config": {
       "description": "JSON Schema of the plugin configuration.",
       "type": "object"
     },
     "contributes": {
-      "description": "Contributions as data. Each kind is owned by a module (routes: http.routes).",
+      "description": "Contributions as data. Each kind is owned by a module: routes (http.routes), savedObjectTypes (savedObjects.types), tasks (tasks), telemetryEvents (telemetry), featureFlags (featureFlags), contractMethods and contractEvents (contract).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "routes": {
           "type": "array",
-          "items": { "$ref": "#/$defs/route" }
+          "items": {
+            "$ref": "#/$defs/route"
+          }
+        },
+        "savedObjectTypes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/savedObjectType"
+          }
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/taskType"
+          }
+        },
+        "telemetryEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/telemetryEventType"
+          }
+        },
+        "featureFlags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/featureFlag"
+          }
+        },
+        "contractMethods": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contractMethod"
+          }
+        },
+        "contractEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/contractEvent"
+          }
         }
       }
     },
@@ -58,9 +143,16 @@
       "description": "Registry extension contributions (field from the Registry Extensions design). Specified only.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["contributes"],
+      "required": [
+        "contributes"
+      ],
       "properties": {
-        "contributes": { "type": "array", "items": { "type": "string" } }
+        "contributes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     }
   },
@@ -73,25 +165,47 @@
     "route": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "method", "path", "security"],
+      "required": [
+        "id",
+        "method",
+        "path",
+        "security"
+      ],
       "properties": {
         "id": {
           "description": "Stable id used to dispatch the callback. Unique within the plugin.",
           "type": "string",
           "pattern": "^[a-zA-Z0-9_.:-]+$"
         },
-        "method": { "enum": ["get", "post", "put", "patch", "delete"] },
+        "method": {
+          "enum": [
+            "get",
+            "post",
+            "put",
+            "patch",
+            "delete"
+          ]
+        },
         "path": {
           "description": "Kibana route path, e.g. /api/my_plugin/items/{id}. No query string or fragment.",
           "type": "string",
           "pattern": "^/[^?#\\s]*$"
         },
-        "access": { "enum": ["public", "internal"] },
-        "security": { "$ref": "#/$defs/routeSecurity" },
+        "access": {
+          "enum": [
+            "public",
+            "internal"
+          ]
+        },
+        "security": {
+          "$ref": "#/$defs/routeSecurity"
+        },
         "versions": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         },
         "options": {
           "type": "object",
@@ -102,36 +216,73 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "payload": { "type": "integer", "minimum": 1 },
-                "idleSocket": { "type": "integer", "minimum": 1 }
+                "payload": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "idleSocket": {
+                  "type": "integer",
+                  "minimum": 1
+                }
               }
             },
             "body": {
               "description": "maxBytes limits the end user request body and raises the host API body limit for calls made in this route's scopes.",
               "type": "object",
               "additionalProperties": false,
-              "properties": { "maxBytes": { "type": "integer", "minimum": 1 } }
+              "properties": {
+                "maxBytes": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
             },
-            "xsrfRequired": { "type": "boolean" },
-            "tags": { "type": "array", "items": { "type": "string" } },
-            "summary": { "type": "string" },
-            "description": { "type": "string" }
+            "xsrfRequired": {
+              "type": "boolean"
+            },
+            "tags": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "summary": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            }
           }
         },
         "schemas": {
-          "description": "JSON Schemas for documentation (e.g. OpenAPI generation). Not enforced by the host in protocol 1.",
+          "description": "JSON Schemas of params, query, body and response. Documentation unless hostValidation is true; then params, query and body are enforced by Kibana and may use only the keywords listed in the README (Route validation).",
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "params": { "type": "object" },
-            "query": { "type": "object" },
-            "body": { "type": "object" },
-            "response": { "type": "object" }
+            "params": {
+              "type": "object"
+            },
+            "query": {
+              "type": "object"
+            },
+            "body": {
+              "type": "object"
+            },
+            "response": {
+              "type": "object"
+            }
           }
+        },
+        "hostValidation": {
+          "description": "http.routes 1.1. Kibana validates params, query and body against schemas before calling the plugin and answers 400 itself.",
+          "type": "boolean"
         }
       }
     },
-    "privilege": { "type": "string", "minLength": 1 },
+    "privilege": {
+      "type": "string",
+      "minLength": 1
+    },
     "privilegeSet": {
       "type": "object",
       "additionalProperties": false,
@@ -141,12 +292,23 @@
           "type": "array",
           "items": {
             "oneOf": [
-              { "$ref": "#/$defs/privilege" },
+              {
+                "$ref": "#/$defs/privilege"
+              },
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["allOf"],
-                "properties": { "allOf": { "type": "array", "items": { "$ref": "#/$defs/privilege" } } }
+                "required": [
+                  "allOf"
+                ],
+                "properties": {
+                  "allOf": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/privilege"
+                    }
+                  }
+                }
               }
             ]
           }
@@ -155,12 +317,23 @@
           "type": "array",
           "items": {
             "oneOf": [
-              { "$ref": "#/$defs/privilege" },
+              {
+                "$ref": "#/$defs/privilege"
+              },
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["anyOf"],
-                "properties": { "anyOf": { "type": "array", "items": { "$ref": "#/$defs/privilege" } } }
+                "required": [
+                  "anyOf"
+                ],
+                "properties": {
+                  "anyOf": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/privilege"
+                    }
+                  }
+                }
               }
             ]
           }
@@ -171,20 +344,31 @@
       "description": "Same shape as Kibana's RouteSecurity.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["authz"],
+      "required": [
+        "authz"
+      ],
       "properties": {
         "authz": {
           "oneOf": [
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["requiredPrivileges"],
+              "required": [
+                "requiredPrivileges"
+              ],
               "properties": {
                 "requiredPrivileges": {
                   "type": "array",
                   "minItems": 1,
                   "items": {
-                    "oneOf": [{ "$ref": "#/$defs/privilege" }, { "$ref": "#/$defs/privilegeSet" }]
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/privilege"
+                      },
+                      {
+                        "$ref": "#/$defs/privilegeSet"
+                      }
+                    ]
                   }
                 }
               }
@@ -192,10 +376,18 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["enabled", "reason"],
+              "required": [
+                "enabled",
+                "reason"
+              ],
               "properties": {
-                "enabled": { "const": false },
-                "reason": { "type": "string", "minLength": 1 }
+                "enabled": {
+                  "const": false
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             }
           ]
@@ -205,21 +397,553 @@
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["enabled"],
-              "properties": { "enabled": { "const": true } }
+              "required": [
+                "enabled"
+              ],
+              "properties": {
+                "enabled": {
+                  "const": true
+                }
+              }
             },
             {
               "type": "object",
               "additionalProperties": false,
-              "required": ["enabled", "reason"],
+              "required": [
+                "enabled",
+                "reason"
+              ],
               "properties": {
-                "enabled": { "enum": ["minimal", "optional", false] },
-                "reason": { "type": "string", "minLength": 1 }
+                "enabled": {
+                  "enum": [
+                    "minimal",
+                    "optional",
+                    false
+                  ]
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             }
           ]
         }
       }
+    },
+    "savedObjectType": {
+      "description": "A saved object type, registered by the host at setup. Only declarative model versions: changes that need a function (data_backfill, unsafe_transform), legacy migrations and management callbacks are not expressible and make the manifest invalid.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "namespaceType",
+        "mappings"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]*$"
+        },
+        "namespaceType": {
+          "enum": [
+            "single",
+            "multiple",
+            "multiple-isolated",
+            "agnostic"
+          ]
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "mappings": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "properties"
+          ],
+          "properties": {
+            "dynamic": {
+              "enum": [
+                false,
+                "strict"
+              ]
+            },
+            "properties": {
+              "description": "Elasticsearch field mappings, as Kibana expects them.",
+              "type": "object"
+            }
+          }
+        },
+        "management": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "importableAndExportable": {
+              "type": "boolean"
+            }
+          }
+        },
+        "modelVersions": {
+          "description": "Keys are consecutive integers from \"1\".",
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/modelVersion"
+          }
+        }
+      }
+    },
+    "modelVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "changes"
+      ],
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/modelVersionChange"
+          }
+        },
+        "schemas": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "attributes": {
+              "description": "Attributes at this version. The host uses it as the create schema (unknown attributes rejected) and derives the forwardCompatibility schema (unknown attributes dropped).",
+              "$ref": "#/$defs/attributeObjectSchema"
+            }
+          }
+        }
+      }
+    },
+    "modelVersionChange": {
+      "description": "Declarative changes only. data_backfill and unsafe_transform need a function and are not part of the contract.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "addedMappings"
+          ],
+          "properties": {
+            "type": {
+              "const": "mappings_addition"
+            },
+            "addedMappings": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "deprecatedMappings"
+          ],
+          "properties": {
+            "type": {
+              "const": "mappings_deprecation"
+            },
+            "deprecatedMappings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "removedAttributePaths"
+          ],
+          "properties": {
+            "type": {
+              "const": "data_removal"
+            },
+            "removedAttributePaths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "attributeObjectSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/attributeSchema"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "attributeSchema": {
+      "description": "Subset of JSON Schema for saved object attributes. A property not listed in required is optional.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "string"
+            },
+            "minLength": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "maxLength": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "enum": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "integer",
+                "number"
+              ]
+            },
+            "minimum": {
+              "type": "number"
+            },
+            "maximum": {
+              "type": "number"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ],
+          "properties": {
+            "type": {
+              "const": "array"
+            },
+            "items": {
+              "$ref": "#/$defs/attributeSchema"
+            },
+            "minItems": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "maxItems": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "$ref": "#/$defs/attributeObjectSchema"
+        }
+      ]
+    },
+    "taskType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title"
+      ],
+      "properties": {
+        "type": {
+          "description": "\"<pluginId>:<name>\".",
+          "type": "string",
+          "pattern": "^[a-z][a-zA-Z0-9]*:[a-zA-Z0-9_.:-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Run timeout: <n>s, <n>m or <n>h.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]*[smh]$"
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cost": {
+          "enum": [
+            "tiny",
+            "normal",
+            "large",
+            "extraLarge"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "maintenance",
+            "deferrable",
+            "standard",
+            "userInteractive"
+          ]
+        }
+      }
+    },
+    "telemetryEventType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eventType",
+        "schema"
+      ],
+      "properties": {
+        "eventType": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+        },
+        "schema": {
+          "description": "EBT schema of the payload in the format of Kibana's analytics client: field name to a leaf ({type, _meta: {description, optional?}}), pass_through, array ({type: array, items}) or object ({properties}).",
+          "$ref": "#/$defs/ebtProperties"
+        }
+      }
+    },
+    "featureFlag": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "type",
+        "fallback"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "enum": [
+            "boolean",
+            "string",
+            "number"
+          ]
+        },
+        "fallback": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        }
+      }
+    },
+    "contractMethod": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "scope"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_.]*$"
+        },
+        "scope": {
+          "enum": [
+            "request",
+            "background"
+          ]
+        },
+        "schemas": {
+          "description": "JSON Schemas of the arguments (an array) and of the result. Documentation only: Kibana does not validate contract calls.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "args": {
+              "type": "object"
+            },
+            "result": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "contractEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_.]*$"
+        }
+      }
+    },
+    "ebtProperties": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ebtValue"
+      }
+    },
+    "ebtValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "_meta"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "keyword",
+                "text",
+                "date",
+                "boolean",
+                "long",
+                "integer",
+                "short",
+                "byte",
+                "double",
+                "float",
+                "pass_through"
+              ]
+            },
+            "_meta": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "description"
+              ],
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "optional": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "items"
+          ],
+          "properties": {
+            "type": {
+              "const": "array"
+            },
+            "items": {
+              "$ref": "#/$defs/ebtValue"
+            },
+            "_meta": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "optional": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "properties"
+          ],
+          "properties": {
+            "properties": {
+              "$ref": "#/$defs/ebtProperties"
+            },
+            "_meta": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "optional": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

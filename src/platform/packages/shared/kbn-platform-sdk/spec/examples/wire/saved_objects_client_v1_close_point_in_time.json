@@ -1,0 +1,18 @@
+{
+  "operationId": "savedObjects_client_v1_closePointInTime",
+  "document": "host",
+  "description": "Only points in time this plugin opened.",
+  "request": {
+    "as": "currentUser",
+    "id": "pit_abc"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "succeeded": true
+      }
+    }
+  },
+  "errors": []
+}

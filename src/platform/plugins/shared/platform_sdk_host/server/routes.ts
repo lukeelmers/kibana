@@ -23,6 +23,7 @@ import {
   ALLOWED_RESPONSE_HEADERS,
   FORWARDED_REQUEST_HEADERS,
   PlatformSdkError,
+  compileRouteSchema,
   type HttpRoutesInvokeRequest,
   type RouteDeclaration,
   type SdkErrorBody,
@@ -36,6 +37,18 @@ const STRUCTURED_ERROR_CODES = ['unavailable', 'incompatible', 'timeout', 'abort
 
 /** Accepts any value: validation runs in the plugin, with the plugin's own schemas. */
 const passThrough: RouteValidationFunction<unknown> = (data, { ok }) => ok(data);
+
+/** Seconds a client should wait before retrying a `503 unavailable` (the reconnect interval). */
+const RETRY_AFTER_SECONDS = 1;
+
+/** Validates against a route JSON Schema (http.routes 1.1 `hostValidation`). */
+function schemaValidation(schema: unknown, namespace: string): RouteValidationFunction<unknown> {
+  const validate = compileRouteSchema(schema, namespace);
+  return (data, { ok, badRequest }) => {
+    const problem = validate(data ?? (namespace === 'request body' ? null : {}));
+    return problem ? badRequest(problem) : ok(data);
+  };
+}
 
 export interface RouteDeps {
   callbacks: CallbackFactory;
@@ -71,11 +84,20 @@ function routeOptions(route: RouteDeclaration): RouteConfigOptions<'post'> {
   return result;
 }
 
+/**
+ * Kibana's request validation for a route. By default everything passes and the plugin validates.
+ * With `hostValidation` (http.routes 1.1), Kibana validates against the route's JSON Schemas and
+ * answers `400 { statusCode, error: "Bad Request", message }` itself, the same in every placement
+ * and language. The message wording is not part of the contract.
+ */
 function validation(route: RouteDeclaration) {
+  const schemas = route.hostValidation ? (route.schemas ?? {}) : {};
   return {
-    params: passThrough,
-    query: passThrough,
-    ...(route.method === 'get' ? {} : { body: passThrough }),
+    params: schemas.params ? schemaValidation(schemas.params, 'request params') : passThrough,
+    query: schemas.query ? schemaValidation(schemas.query, 'request query') : passThrough,
+    ...(route.method === 'get'
+      ? {}
+      : { body: schemas.body ? schemaValidation(schemas.body, 'request body') : passThrough }),
   };
 }
 
@@ -131,6 +153,10 @@ function errorResponse(response: KibanaResponseFactory, error: SdkErrorBody) {
       message: error.message,
       attributes: { code: error.code, ...(error.details ? { details: error.details } : {}) },
     },
+    // A lost plugin is retried in the background: tell clients when to come back.
+    ...(error.code === 'unavailable'
+      ? { headers: { 'retry-after': String(RETRY_AFTER_SECONDS) } }
+      : {}),
   });
 }
 
@@ -276,6 +302,7 @@ function createHandler(
 
 function toErrorBody(error: unknown): SdkErrorBody {
   if (error instanceof PlatformSdkError) {
+    // `details` stay in Kibana's log: they may describe the plugin's internals.
     return { code: error.code, message: error.message, statusCode: error.statusCode };
   }
   return { code: 'internal_error', message: String(error), statusCode: 500 };

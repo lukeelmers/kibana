@@ -1,0 +1,138 @@
+{
+  "id": "sourcesService",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "logging": "1.0",
+    "http.routes": "1.0",
+    "elasticsearch": "1.1",
+    "savedObjects.types": "1.0",
+    "savedObjects.client": "1.0",
+    "tasks": "1.0",
+    "telemetry": "1.0",
+    "featureFlags": "1.0",
+    "contract": "1.0"
+  },
+  "permissions": ["savedObjects.internalUser"],
+  "events": ["featureFlags.changed"],
+  "contributes": {
+    "savedObjectTypes": [
+      {
+        "name": "sources-service-source",
+        "namespaceType": "single",
+        "hidden": true,
+        "mappings": {
+          "dynamic": false,
+          "properties": {
+            "title": {
+              "type": "keyword",
+              "fields": {
+                "text": {
+                  "type": "text"
+                }
+              }
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "modelVersions": {
+          "1": {
+            "changes": [],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["title", "enabled"]
+              }
+            }
+          },
+          "2": {
+            "changes": [
+              {
+                "type": "mappings_addition",
+                "addedMappings": {
+                  "view_name": {
+                    "type": "keyword"
+                  }
+                }
+              }
+            ],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "view_name": {
+                    "type": "string"
+                  }
+                },
+                "required": ["title", "enabled"]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "tasks": [
+      {
+        "type": "otherPlugin:volumeTelemetry",
+        "title": "Source volume telemetry",
+        "timeout": "10m",
+        "maxAttempts": 1,
+        "cost": "tiny",
+        "priority": "deferrable"
+      }
+    ],
+    "telemetryEvents": [
+      {
+        "eventType": "sources_service_volume",
+        "schema": {
+          "bytes": {
+            "type": "long",
+            "_meta": {
+              "description": "Bytes in the source"
+            }
+          }
+        }
+      }
+    ],
+    "featureFlags": [
+      {
+        "key": "sourcesService.multiSpace.enabled",
+        "type": "boolean",
+        "fallback": false
+      }
+    ],
+    "contractMethods": [
+      {
+        "name": "list",
+        "scope": "request"
+      },
+      {
+        "name": "removeTask",
+        "scope": "background"
+      }
+    ],
+    "contractEvents": [
+      {
+        "name": "sourceChanged"
+      }
+    ]
+  }
+}

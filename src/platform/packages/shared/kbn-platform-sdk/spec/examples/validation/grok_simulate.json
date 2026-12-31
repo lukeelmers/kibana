@@ -1,0 +1,105 @@
+{
+  "description": "Body of grokdebugger's simulate route. Status and shape are normative; message wording is not.",
+  "namespace": "request body",
+  "schema": {
+    "type": "object",
+    "required": [
+      "rawEvent",
+      "pattern"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "rawEvent": {
+        "type": "string",
+        "maxLength": 102400
+      },
+      "pattern": {
+        "type": "string",
+        "minLength": 1
+      },
+      "customPatterns": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "invalidResponse": {
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "error": "Bad Request",
+      "message": "[request body.<field>]: <reason> (wording not normative)"
+    }
+  },
+  "cases": [
+    {
+      "name": "valid",
+      "value": {
+        "rawEvent": "55.3.244.1 GET",
+        "pattern": "%{IP:client} %{WORD:method}"
+      },
+      "valid": true
+    },
+    {
+      "name": "custom patterns",
+      "value": {
+        "rawEvent": "x",
+        "pattern": "%{A:a}",
+        "customPatterns": {
+          "A": "x"
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "missing field",
+      "value": {
+        "rawEvent": "x"
+      },
+      "valid": false
+    },
+    {
+      "name": "wrong type",
+      "value": {
+        "rawEvent": 1,
+        "pattern": "x"
+      },
+      "valid": false
+    },
+    {
+      "name": "empty pattern",
+      "value": {
+        "rawEvent": "x",
+        "pattern": ""
+      },
+      "valid": false
+    },
+    {
+      "name": "unknown field",
+      "value": {
+        "rawEvent": "x",
+        "pattern": "x",
+        "extra": true
+      },
+      "valid": false
+    },
+    {
+      "name": "nested type",
+      "value": {
+        "rawEvent": "x",
+        "pattern": "x",
+        "customPatterns": {
+          "A": 1
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "null body",
+      "value": null,
+      "valid": false
+    }
+  ]
+}

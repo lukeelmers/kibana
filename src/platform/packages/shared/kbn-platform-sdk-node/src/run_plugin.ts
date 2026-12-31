@@ -106,12 +106,19 @@ export async function runPlugin(
     throw new Error(`${SDK_ENV.secret} is required (at least 32 characters)`);
   }
   const pluginId = definition.manifest.id;
+  const transport = new HttpHostTransport(secret);
   const runtime = new PluginRuntime({
     definition,
     secret,
-    transport: new HttpHostTransport(secret),
+    transport,
     logSink: stdoutLogSink,
-    logToHost: env[SDK_ENV.logTransport] === 'host',
+    // Kibana sets `stdout` for processes it spawns. Unset: follow `stdoutCaptured` from init.
+    logToHost:
+      env[SDK_ENV.logTransport] === 'host'
+        ? true
+        : env[SDK_ENV.logTransport] === 'stdout'
+          ? false
+          : undefined,
   });
 
   const server = Http.createServer(async (req, res) => {
@@ -123,6 +130,7 @@ export async function runPlugin(
 
     const path = (req.url ?? '/').split('?')[0];
     const operationId = ROUTES.get(`${req.method} ${path}`);
+    let body: any;
     try {
       if (!operationId) {
         throw new PlatformSdkError('not_found', `no operation for ${req.method} ${path}`);
@@ -131,12 +139,12 @@ export async function runPlugin(
       if (PLUGIN_OPERATIONS[operationId].auth !== 'none') {
         runtime.authenticate(bearerValue(req.headers[SDK_HEADERS.authorization]));
       }
-      const body = req.method === 'POST' ? await readBody(req) : undefined;
+      body = req.method === 'POST' ? await readBody(req) : undefined;
       sendJson(res, 200, await runtime.handle(operationId, body as any, controller.signal));
     } catch (error) {
       const authenticated = !(error instanceof PlatformSdkError && error.code === 'unauthorized');
       const envelope = toErrorEnvelope(error, {
-        includeStack: authenticated && runtime.includeStacks,
+        includeStack: authenticated && runtime.includeStacksFor(body?.host?.instanceId),
       });
       if (envelope.error.code === 'internal_error') {
         runtime.logger.error(error instanceof Error ? error : String(error), { path });
@@ -159,6 +167,7 @@ export async function runPlugin(
       closing = new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
+        transport.destroy();
       });
     }
     return closing;

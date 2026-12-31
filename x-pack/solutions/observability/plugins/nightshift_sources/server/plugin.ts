@@ -13,83 +13,49 @@ import type {
   Plugin,
   PluginInitializerContext,
 } from '@kbn/core/server';
-import { PROJECT_ROUTING_ALL } from '@kbn/cps-server-utils';
 import type { FeaturesPluginStart } from '@kbn/features-plugin/server';
-import { NIGHTSHIFT_FEATURE_ID, NIGHTSHIFT_MULTI_SPACE_ENABLED_FLAG } from '@kbn/nightshift-shared';
-import { registerRoutes } from '@kbn/server-route-repository';
+import { NIGHTSHIFT_FEATURE_ID } from '@kbn/nightshift-shared';
 import type {
-  TaskManagerSetupContract,
-  TaskManagerStartContract,
-} from '@kbn/task-manager-plugin/server';
-import { EsqlViewsClient } from './lib/esql_views_client';
-import { nightshiftSpaceGate } from './lib/nightshift_space_gate';
-import { createSourceChangeEmitter, type SourceChangeEmitter } from './lib/source_change_emitter';
-import { SourcesClient } from './lib/sources_client';
-import { registerSourceVolumeEvent } from './lib/telemetry/source_volume_event';
+  PlatformSdkHostSetup,
+  PlatformSdkPluginHandle,
+} from '@kbn/platform-sdk-host-plugin/server';
 import {
-  registerSourceVolumeTask,
-  removeSourceVolumeTask,
-  scheduleSourceVolumeTask,
-} from './lib/telemetry/source_volume_task';
-import { nightshiftSourcesRouteRepository } from './routes';
-import {
-  NIGHTSHIFT_SOURCE_SO_TYPE,
-  nightshiftSourceSavedObjectType,
-} from './saved_objects/nightshift_source_saved_object';
-import type {
-  GetSourcesClient,
-  NightshiftSourcesServerSetup,
-  NightshiftSourcesServerStart,
-} from './types';
+  createSourceChangeEmitter,
+  type SourceChange,
+  type SourceChangeEmitter,
+} from './lib/source_change_emitter';
+import type { SourcesClient } from './lib/sources_client';
+import { manifest } from './sdk/manifest';
+import type { NightshiftSourcesServerSetup, NightshiftSourcesServerStart } from './types';
 
 interface SetupDeps {
-  taskManager: TaskManagerSetupContract;
+  platformSdkHost: PlatformSdkHostSetup;
 }
 
 interface StartDeps {
   features?: FeaturesPluginStart;
-  taskManager: TaskManagerStartContract;
 }
 
-const createSourcesClient = (
-  core: CoreStart,
-  request: KibanaRequest,
-  logger: Logger,
-  sourceChangeEmitter: SourceChangeEmitter
-): SourcesClient => {
-  // Hidden types are left out of the scoped client unless named. Nightshift `all` / `read`
-  // grant this type, so the security extension authorizes the call and writes the audit event.
-  // `configure_nightshift` does not include it. The spaces extension stays on.
-  const soClient = core.savedObjects.getScopedClient(request, {
-    includedHiddenTypes: [NIGHTSHIFT_SOURCE_SO_TYPE],
-  });
+/** Kept in sync with `SOURCES_CLIENT_METHODS` in `sdk/sdk_plugin.ts` (checked by a test). */
+export const REMOTE_SOURCES_CLIENT_METHODS = [
+  'validateQuery',
+  'create',
+  'update',
+  'get',
+  'assertReadable',
+  'list',
+  'delete',
+  'setEnabled',
+  'getHealth',
+] as const;
 
-  // Views live in the origin project. Reads run as the user; writes run as kibana_system, so the
-  // views stay in sync with their saved objects. The write routes require the `manage` privilege.
-  // Validation and health probes read the data behind a source, which under CPS may live in
-  // linked projects, so they route across all of them.
-  const userViewsEsClient = core.elasticsearch.client.asScoped(request).asCurrentUser;
-  const dataEsClient = core.elasticsearch.client.asScoped(request, {
-    projectRouting: 'expression',
-    value: PROJECT_ROUTING_ALL,
-  }).asCurrentUser;
-
-  return new SourcesClient({
-    soClient,
-    serializer: core.savedObjects.createSerializer(),
-    viewsClient: new EsqlViewsClient({
-      userEsClient: userViewsEsClient,
-      internalEsClient: core.elasticsearch.client.asInternalUser,
-    }),
-    dataEsClient,
-    internalEsClient: core.elasticsearch.client.asInternalUser,
-    logger,
-    username: core.security.authc.getCurrentUser(request)?.username ?? '<system>',
-    spaceId: request.spaceId,
-    onChange: (change) => sourceChangeEmitter.emit({ ...change, request }),
-  });
-};
-
+/**
+ * The Kibana side of nightshiftSources. The plugin itself runs on the platform SDK (in process, in
+ * a child process or as a service, per `platformSdkHost.placement.nightshiftSources`); this shell
+ * registers it and keeps the setup/start contract other plugins use, forwarding calls through the
+ * `contract` module. Saved object type, task definition and EBT event type are registered by the
+ * host from the manifest.
+ */
 export class NightshiftSourcesPlugin implements Plugin<
   NightshiftSourcesServerSetup,
   NightshiftSourcesServerStart,
@@ -97,66 +63,38 @@ export class NightshiftSourcesPlugin implements Plugin<
   StartDeps
 > {
   private readonly logger: Logger;
-  private readonly isDev: boolean;
-  private readonly isServerless: boolean;
   private readonly sourceChangeEmitter: SourceChangeEmitter;
+  private sdkPlugin?: PlatformSdkPluginHandle;
 
   constructor(context: PluginInitializerContext) {
     this.logger = context.logger.get();
-    this.isDev = context.env.mode.dev;
-    this.isServerless = context.env.packageInfo.buildFlavor === 'serverless';
     this.sourceChangeEmitter = createSourceChangeEmitter(this.logger.get('source-changes'));
   }
 
   public setup(core: CoreSetup, plugins: SetupDeps): NightshiftSourcesServerSetup {
-    core.savedObjects.registerType(nightshiftSourceSavedObjectType);
-    registerSourceVolumeEvent(core.analytics);
-    registerSourceVolumeTask({
-      taskManager: plugins.taskManager,
-      getDeps: async (request) => {
-        const [coreStart] = await core.getStartServices();
-        const scopedEsClient = coreStart.elasticsearch.client.asScoped(request, {
-          projectRouting: 'expression',
-          value: PROJECT_ROUTING_ALL,
-        });
-        return {
-          analytics: coreStart.analytics,
-          esClient: scopedEsClient.asCurrentUser,
-          meteringEsClient: scopedEsClient.asSecondaryAuthUser,
-          soRepository: coreStart.savedObjects.createInternalRepository([
-            NIGHTSHIFT_SOURCE_SO_TYPE,
-          ]),
-          isServerless: this.isServerless,
-          logger: this.logger.get('source-volume-telemetry'),
-        };
-      },
-    });
-
-    const getSourcesClient: GetSourcesClient = async ({ request }) => {
-      const [coreStart] = await core.getStartServices();
-      return createSourcesClient(
-        coreStart,
-        request,
-        this.logger.get('sources'),
-        this.sourceChangeEmitter
-      );
-    };
-
-    registerRoutes({
-      repository: nightshiftSourcesRouteRepository,
-      dependencies: { getSourcesClient },
-      core,
+    this.sdkPlugin = plugins.platformSdkHost.registerPlugin({
+      manifest,
+      // The routes stay owned by nightshiftSources and its logs stay under its logger.
+      router: core.http.createRouter(),
       logger: this.logger,
-      runDevModeChecks: this.isDev,
+      load: async () => (await import('./sdk/sdk_plugin')).nightshiftSourcesPlugin,
+      entry: require.resolve('./sdk/process_entry'),
+      contract: {
+        onEvent: async (event, data, { request }) => {
+          if (event !== 'sourceChanged') return;
+          if (!request) {
+            this.logger.warn('Ignoring a source change emitted outside a request scope');
+            return;
+          }
+          await this.sourceChangeEmitter.emit({ ...(data as SourceChange), request });
+        },
+      },
     });
 
     return { onSourceChange: this.sourceChangeEmitter.subscribe };
   }
 
   public start(core: CoreStart, plugins: StartDeps): NightshiftSourcesServerStart {
-    nightshiftSpaceGate.followMultiSpaceFlag(
-      core.featureFlags.getBooleanValue$(NIGHTSHIFT_MULTI_SPACE_ENABLED_FLAG, false)
-    );
     if (plugins.features) {
       const hasFeature = plugins.features
         .getKibanaFeatures()
@@ -170,13 +108,35 @@ export class NightshiftSourcesPlugin implements Plugin<
       }
     }
 
+    const sdkPlugin = this.sdkPlugin!;
     return {
-      getSourcesClient: async ({ request }) =>
-        createSourcesClient(core, request, this.logger.get('sources'), this.sourceChangeEmitter),
-      scheduleSourceVolumeTask: (request) => scheduleSourceVolumeTask(plugins.taskManager, request),
-      removeSourceVolumeTask: () => removeSourceVolumeTask(plugins.taskManager),
+      getSourcesClient: async ({ request }) => createRemoteSourcesClient(sdkPlugin, request),
+      scheduleSourceVolumeTask: async (request) => {
+        await sdkPlugin.invoke('scheduleSourceVolumeTask', [], { request });
+      },
+      removeSourceVolumeTask: async () => {
+        await sdkPlugin.invoke('removeSourceVolumeTask', []);
+      },
     };
   }
 
   public stop() {}
+}
+
+/**
+ * A `SourcesClient` for other plugins whose methods run in the SDK plugin, as the user of
+ * `request`. Arguments and results are JSON; errors keep their HTTP status (Boom).
+ */
+function createRemoteSourcesClient(
+  sdkPlugin: PlatformSdkPluginHandle,
+  request: KibanaRequest
+): SourcesClient {
+  const client = Object.fromEntries(
+    REMOTE_SOURCES_CLIENT_METHODS.map((name) => [
+      name,
+      (...args: unknown[]) => sdkPlugin.invoke(`sourcesClient.${name}`, args, { request }),
+    ])
+  );
+  // The contract types the client as the class; consumers only call its public methods.
+  return client as unknown as SourcesClient;
 }

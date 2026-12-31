@@ -1,0 +1,66 @@
+{
+  "operationId": "savedObjects_client_v1_find",
+  "document": "host",
+  "description": "KQL filter on declared fields; paging with a point in time this plugin opened.",
+  "request": {
+    "as": "currentUser",
+    "type": "nightshift-source",
+    "perPage": 100,
+    "sortField": "updated_at",
+    "sortOrder": "desc",
+    "filter": "nightshift-source.attributes.enabled: true",
+    "pit": {
+      "id": "pit_abc",
+      "keepAlive": "1m"
+    },
+    "searchAfter": [
+      1767088800000,
+      "github"
+    ]
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "saved_objects": [
+          {
+            "id": "github",
+            "type": "nightshift-source",
+            "attributes": {
+              "name": "GitHub",
+              "enabled": true
+            },
+            "references": [],
+            "version": "WzEsMV0=",
+            "namespaces": [
+              "default"
+            ],
+            "created_at": "2026-12-30T10:00:00.000Z",
+            "updated_at": "2026-12-30T10:00:00.000Z",
+            "score": 1,
+            "sort": [
+              1767088800000,
+              "github"
+            ]
+          }
+        ],
+        "total": 1,
+        "page": 1,
+        "per_page": 100,
+        "pit_id": "pit_abc"
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 403,
+      "body": {
+        "error": {
+          "code": "forbidden",
+          "message": "savedObjects: point in time pit_other was not opened by this plugin",
+          "statusCode": 403
+        }
+      }
+    }
+  ]
+}

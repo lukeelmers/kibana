@@ -1,0 +1,60 @@
+{
+  "operationId": "savedObjects_client_v1_bulkGet",
+  "document": "host",
+  "description": "savedObjects.client 1.1: a foreign type listed in savedObjectTypeAccess.read.",
+  "request": {
+    "as": "currentUser",
+    "objects": [
+      {
+        "type": "nightshift-source",
+        "id": "github"
+      },
+      {
+        "type": "dashboard",
+        "id": "d1",
+        "fields": [
+          "title"
+        ]
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "saved_objects": [
+          {
+            "id": "github",
+            "type": "nightshift-source",
+            "attributes": {
+              "name": "GitHub",
+              "enabled": true
+            },
+            "references": [],
+            "version": "WzEsMV0=",
+            "namespaces": [
+              "default"
+            ],
+            "created_at": "2026-12-30T10:00:00.000Z",
+            "updated_at": "2026-12-30T10:00:00.000Z"
+          },
+          {
+            "id": "d1",
+            "type": "dashboard",
+            "attributes": {
+              "title": "Overview"
+            },
+            "references": [],
+            "version": "WzEsMV0=",
+            "namespaces": [
+              "default"
+            ],
+            "created_at": "2026-12-30T10:00:00.000Z",
+            "updated_at": "2026-12-30T10:00:00.000Z"
+          }
+        ]
+      }
+    }
+  },
+  "errors": []
+}

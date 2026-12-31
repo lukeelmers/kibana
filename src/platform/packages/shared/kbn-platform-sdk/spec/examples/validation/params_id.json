@@ -1,0 +1,49 @@
+{
+  "description": "Path params.",
+  "namespace": "request params",
+  "schema": {
+    "type": "object",
+    "required": [
+      "id"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[a-z0-9-]+$"
+      }
+    }
+  },
+  "invalidResponse": {
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "error": "Bad Request",
+      "message": "[request params.<field>]: <reason> (wording not normative)"
+    }
+  },
+  "cases": [
+    {
+      "name": "valid",
+      "value": {
+        "id": "github"
+      },
+      "valid": true
+    },
+    {
+      "name": "bad chars",
+      "value": {
+        "id": "GitHub!"
+      },
+      "valid": false
+    },
+    {
+      "name": "too long",
+      "value": {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "valid": false
+    }
+  ]
+}

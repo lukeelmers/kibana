@@ -53,7 +53,10 @@ export interface PluginBackend {
   readonly placement: 'in_process' | 'child_process' | 'url';
   /** Starts the plugin in the background. Progress is visible through `whenReady`. */
   start(): void;
-  /** Resolves when the plugin is initialized. Rejects with `unavailable` on timeout or failure. */
+  /**
+   * Resolves when the plugin is initialized. Rejects with `unavailable` on timeout or failure, and at
+   * once when the plugin was ready before and is currently lost (see `Readiness`).
+   */
   whenReady(timeoutMs: number): Promise<void>;
   /** `true` once initialized and started, until it stops or fails. */
   readonly isReady: boolean;
@@ -94,29 +97,42 @@ export async function runBackgroundCallback(
 
 export type ReadinessState = 'stopped' | 'starting' | 'ready' | 'failed';
 
-/** Small state holder with waiters, shared by the backends. */
+/**
+ * Small state holder with waiters, shared by the backends.
+ *
+ * Fail fast: only the first start is waited for (Kibana starting, the process booting). Once the
+ * plugin was ready and is lost, `wait` rejects at once with `unavailable` while the backend
+ * reconnects or restarts in the background, so callers never queue behind a dead plugin.
+ */
 export class Readiness {
   private state: ReadinessState = 'stopped';
   private reason = 'not started';
+  private wasReady = false;
   private waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 
   public get current() {
     return this.state;
   }
 
+  /** `true` once the plugin was ready at least once. */
+  public get hasBeenReady() {
+    return this.wasReady;
+  }
+
   set(state: ReadinessState, reason = '') {
     this.state = state;
     this.reason = reason;
     if (state === 'ready') {
+      this.wasReady = true;
       this.flush((waiter) => waiter.resolve());
-    } else if (state === 'failed' || state === 'stopped') {
+    } else if (state === 'failed' || state === 'stopped' || this.wasReady) {
       this.flush((waiter) => waiter.reject(this.unavailable()));
     }
   }
 
   wait(timeoutMs: number): Promise<void> {
     if (this.state === 'ready') return Promise.resolve();
-    if (this.state === 'failed' || this.state === 'stopped') {
+    if (this.state === 'failed' || this.state === 'stopped' || this.wasReady) {
       return Promise.reject(this.unavailable());
     }
     return new Promise((resolve, reject) => {
@@ -135,7 +151,8 @@ export class Readiness {
         reject(
           new PlatformSdkError(
             'unavailable',
-            `plugin is not ready after ${timeoutMs} ms (${this.state})`
+            `plugin is not ready after ${timeoutMs} ms (${this.state})`,
+            { details: { delivered: false, state: this.state } }
           )
         );
       }, timeoutMs);
@@ -144,7 +161,12 @@ export class Readiness {
   }
 
   private unavailable() {
-    return new PlatformSdkError('unavailable', `plugin is ${this.state}: ${this.reason}`);
+    const state = this.state === 'starting' && this.wasReady ? 'reconnecting' : this.state;
+    return new PlatformSdkError(
+      'unavailable',
+      `plugin is ${state}${this.reason ? `: ${this.reason}` : ''}`,
+      { details: { delivered: false, state } }
+    );
   }
 
   private flush(fn: (waiter: { resolve: () => void; reject: (error: Error) => void }) => void) {

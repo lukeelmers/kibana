@@ -1,0 +1,29 @@
+{
+  "operationId": "contract_v1_emit",
+  "document": "host",
+  "description": "Listeners have 5 s; after that 504 timeout.",
+  "request": {
+    "event": "sourceSynced",
+    "data": {
+      "id": "github"
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true
+    }
+  },
+  "errors": [
+    {
+      "status": 504,
+      "body": {
+        "error": {
+          "code": "timeout",
+          "message": "contract: listeners of sourceSynced did not finish within 5000 ms",
+          "statusCode": 504
+        }
+      }
+    }
+  ]
+}

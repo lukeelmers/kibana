@@ -22,16 +22,23 @@ This is proof of concept code. See "What is PoC-grade" at the end.
 | `spec/host.openapi.yaml` | API served by Kibana (the host) and called by plugins |
 | `spec/plugin.openapi.yaml` | API served by a plugin process and called by the host, plus the process contract |
 | `spec/manifest.schema.json` | JSON Schema (draft 2020-12) for the plugin manifest |
-| `spec/examples/` | Valid and invalid manifests, used by the tests on both validators |
-| `scripts/check_spec.js` | Validates the OpenAPI documents (swagger-parser) and manifests (Ajv) |
+| `spec/examples/valid`, `invalid`, `invalid_semantic` | Manifests, used by the tests on both validators |
+| `spec/examples/wire/<operation_id>.json` | 1 request and response per operation of both documents, plus error examples (illustrative messages) |
+| `spec/examples/validation/` | Route validation fixtures: schema, cases, expected verdict and 400 shape |
+| `scripts/check_spec.js` | Validates the OpenAPI documents (swagger-parser), manifests, wire examples and validation fixtures (Ajv) |
+| `scripts/check_manifest_compat.js` | Saved object compatibility check between 2 releases of a manifest, for a plugin's CI |
 | `src/catalog.ts` | Module catalog, with the permissions and event types each module owns |
-| `src/manifest.ts` | Manifest type and `validateManifest` (the JSON Schema plus cross-field rules) |
+| `src/manifest.ts` | Manifest type and `validateManifest` (the JSON Schema plus cross-field rules R1 to R9) |
+| `src/naming.ts` | The naming rule for names in Kibana-wide registries |
+| `src/features.ts` | Fields and operations added by module minors, and the minor each needs |
+| `src/json_schema.ts` | Interpreters for host-validated route schemas and EBT schemas (no code generation) |
+| `src/compat.ts` | `checkManifestCompatibility` for saved object types |
 | `src/negotiate.ts`, `src/versions.ts` | Version negotiation |
 | `src/protocol.ts` | Operation tables, envelopes, headers, readiness line, environment variables |
 | `src/errors.ts` | Error codes, statuses and envelope |
 | `src/modules/*.ts` | Per-module types and header allowlists |
 
-Tests: `src/*.test.ts` (unit) check the TS bindings against the documents. `integration_tests/spec.test.ts` runs `scripts/check_spec.js` in a plain Node process (Kibana's Jest setup forbids the code generation Ajv and swagger-parser use) and checks that both OpenAPI documents are valid and that Ajv and `validateManifest` agree on every example.
+Tests: `src/*.test.ts` (unit) check the TS bindings against the documents. `integration_tests/spec.test.ts` runs `scripts/check_spec.js` in a plain Node process (Kibana's Jest setup forbids the code generation Ajv and swagger-parser use) and checks that both OpenAPI documents are valid, that Ajv and `validateManifest` agree on every manifest example, that every operation has a wire example matching its schemas, and that Ajv, the fixtures and Kibana's route validator agree on every validation case.
 
 ## Module catalog
 
@@ -41,23 +48,24 @@ A module has a dotted name and versions of the form `"<major>.<minor>"`. Modules
 | --- | --- | --- |
 | `logging` | implemented, implicit | Structured logger in the plugin; records are re-logged by Kibana under the plugin's logger |
 | `config` | implemented, implicit | Plugin configuration delivered at init |
-| `http.routes` | implemented | Routes declared in the manifest, served by callback |
-| `elasticsearch` | implemented | Requests as the current user, or as the internal user with the `elasticsearch.internalUser` permission |
+| `http.routes` | implemented (1.1) | Routes declared in the manifest, served by callback; (1.1) optional validation by Kibana (`hostValidation`) |
+| `elasticsearch` | implemented (1.2) | Requests as the current user, as the internal user with the `elasticsearch.internalUser` permission, (1.1) as the task's user in a task run, (1.2) with cross-project routing (`projectRouting`) and secondary authentication (`secondaryAuth`) |
 | `licensing` | implemented | License snapshot in each request scope, a host call, and the `licensing.changed` event |
 | `identity` | implemented | Current user of a request scope |
-| `savedObjects.client` | planned | Scoped and internal saved objects CRUD |
-| `savedObjects.types` | planned | Saved object type declarations |
+| `savedObjects.types` | implemented | Saved object types as manifest data (declarative model versions only), registered by Kibana at setup |
+| `savedObjects.client` | implemented (1.1) | Saved objects CRUD, bulk, find and point in time as the current user or as an internal repository (`savedObjects.internalUser`), both confined to the plugin's own types; (1.1) other types declared in `savedObjectTypeAccess` |
+| `tasks` | implemented | Task types as manifest data; Task Manager stays in Kibana and calls the plugin back to run each attempt; host calls to schedule and remove |
+| `telemetry` | implemented | EBT event types as manifest data and a host call to report events. Usage collectors and counters are not covered |
+| `featureFlags` | implemented | Declared flags, evaluated by Kibana; a host call to read and the `featureFlags.changed` event |
+| `contract` | implemented | Compatibility layer for plugins with setup/start contracts used by other Kibana plugins: methods the Kibana shell forwards to the plugin, events the plugin emits to the shell |
 | `uiSettings` | planned | Advanced settings declarations and reads |
-| `telemetry` | planned | Usage collectors, counters, EBT events |
 | `features.privileges` | planned | Feature and privilege declarations |
-| `tasks` | planned | Task type declarations and scheduling |
 | `agentic.extensions` | planned | Agent Builder tools, skills, attachments; workflow steps |
 | `capabilities` | planned | Capability providers and switchers |
 | `spaces` | planned | Active space and space metadata |
 | `security.authz` | planned | Privilege checks |
 | `actions.connectorTypes` | planned | Connector type declarations and execution |
 | `alerting.ruleTypes` | planned | Rule type declarations and executor services |
-| `featureFlags` | planned | Feature flag reads |
 | `encryptedSavedObjects` | planned | Encrypted type declarations and decrypting client |
 
 Implicit modules (`logging`, `config`) are available to every plugin without a `needs` entry. Planned entries reserve the name. Their interfaces are not defined yet. Each entry also records how it crosses the boundary (`manifest`, `callback`, `host_call`, `local_lib`, `direct_es`).
@@ -84,14 +92,42 @@ Implicit modules (`logging`, `config`) are available to every plugin without a `
 ```
 
 - `needs` maps a module name to the version the plugin was built against.
-- `permissions` lists privileged capabilities. Today there is 1, `elasticsearch.internalUser`. Leave it out unless the plugin needs it (grokdebugger does not).
-- `events` lists host events the plugin wants (`licensing.changed`).
+- `permissions` lists privileged capabilities. Leave it out unless the plugin needs it (grokdebugger does not):
+
+  | Permission | Module | Grants |
+  | --- | --- | --- |
+  | `elasticsearch.internalUser` | elasticsearch | `as: internalUser`, and `secondaryAuth` (1.2) |
+  | `elasticsearch.security` | elasticsearch (1.2) | the restricted endpoint families (see the security model), with any `as` |
+  | `savedObjects.internalUser` | savedObjects.client | `as: internalUser` (own types only) |
+  | `savedObjects.readTypes` | savedObjects.client (1.1) | reading the types in `savedObjectTypeAccess.read` as the current user |
+  | `savedObjects.writeTypes` | savedObjects.client (1.1) | every operation on the types in `savedObjectTypeAccess.write` as the current user |
+  | `tasks.userCredentials` | tasks | `credentials: request` (an API key for the end user, kept by Task Manager) |
+
+  For `platformSdkHost.remotes` the operator must also list the permission in `allowPermissions`.
+- `events` lists host events the plugin wants (`licensing.changed`, `featureFlags.changed`).
 - Each contribution kind, permission and event type is owned by a module, and that module must be in `needs`.
 - Route `security` is required and uses core's shape. Disabling authz requires a reason. Route ids are unique, and so are method and path pairs.
-- `schemas` on a route are documentation. The plugin validates its own input, so 400 responses match what core would produce.
+- `schemas` on a route are documentation unless the route sets `hostValidation: true` (http.routes 1.1). Then Kibana validates params, query and body before calling the plugin and answers `400 { statusCode, error: "Bad Request", message }` itself, the same for every runtime. Host-validated schemas use the keywords `type`, `properties`, `required`, `additionalProperties`, `propertyNames`, `items`, `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength`, `pattern`, `enum`, `const`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `oneOf`, `anyOf` (plus annotations). Without it, the plugin validates and answers a normal `400` response. The status and shape are the contract. The message wording is not (Kibana's style is `[request body.<field>]: <reason>`); `spec/examples/validation` has fixtures.
+- `savedObjectTypes`, `tasks`, `telemetryEvents`, `featureFlags`, `contractMethods` and `contractEvents` are registration as data. See "Modules for stateful plugins" below.
 - `extensions.contributes` is reserved for contributions to other plugins' extension points. It is specified and not implemented.
 
-`validateManifest` interprets `spec/manifest.schema.json` itself (a small interpreter of the keywords the schema uses; it throws on any other keyword), then applies the cross-field rules. The host refuses an invalid manifest at registration and logs why. Names in `needs` that the host does not know are not a validation error: negotiation reports them as missing, so a newer plugin gets a clear `incompatible` answer from an older Kibana.
+`validateManifest` interprets `spec/manifest.schema.json` itself (a small interpreter of the keywords the schema uses; it throws on any other keyword), then applies the cross-field rules:
+
+| Rule | Checks |
+| --- | --- |
+| R1 | every contribution kind, event type and permission has its owning module in `needs` |
+| R2 | names are unique within their kind (route ids, method and path pairs, types, event types, flags, contract names) |
+| R3 | task types start with `<id>:`; a task `timeout` is at most 1h |
+| R4 | saved object types: consecutive model versions, mapping limits (100 fields, depth 5), added fields are mapped |
+| R5 | a feature flag fallback has the flag's type |
+| R6 | EBT schemas are in the analytics client's format |
+| R7 | a field added by a module minor (e.g. `hostValidation`, `savedObjectTypeAccess`) needs that minor in `needs` |
+| R8 | host-validated route schemas use only the supported keywords |
+| R9 | `savedObjectTypeAccess.read`/`write` and `savedObjects.readTypes`/`writeTypes` go together; no own types listed |
+
+**Admission.** The host checks each manifest before it registers anything of it. A plugin whose manifest is invalid, collides with another SDK plugin (id, saved object type, task type, EBT event type, feature flag key), or breaks the naming rule (remotes only) is disabled alone: its routes answer `503 incompatible` with `details.reason: "invalid_manifest"`, the reasons are logged once, and Kibana keeps running. A registration that Kibana itself refuses (e.g. a saved object type a Kibana plugin already registered) disables that plugin the same way.
+
+**Naming rule.** Names in Kibana-wide registries (saved object types, EBT event types, feature flag keys, task ids) must be in the plugin's namespace: equal to 1 of its prefixes, or a prefix followed by `:`, `-`, `_` or `.`. The prefixes of `nightshiftSources` are `nightshiftSources`, `nightshift-sources`, `nightshift_sources` and `nightshiftsources`. Kibana refuses other names for remotes; plugins with a Kibana plugin shell (in this repository) may keep older names, and the host logs them. Names in `needs` that the host does not know are not a validation error: negotiation reports them as missing, so a newer plugin gets a clear `incompatible` answer from an older Kibana.
 
 ## Wire protocol
 
@@ -106,6 +142,13 @@ Host API, served by Kibana on a separate loopback listener (every call needs the
 | `elasticsearch_v1_request` | `POST /v1/elasticsearch@1/request` | any; `as: currentUser` needs a request scope, `as: internalUser` needs the permission |
 | `licensing_v1_getLicense` | `POST /v1/licensing@1/getLicense` | any |
 | `identity_v1_getCurrentUser` | `POST /v1/identity@1/getCurrentUser` | request |
+| `savedObjects_client_v1_<op>` | `POST /v1/savedObjects.client@1/<op>` for get, bulkGet, create, bulkCreate, update, bulkUpdate, delete, bulkDelete, find, openPointInTime, closePointInTime | any; `as: currentUser` needs a request scope, `as: internalUser` needs the permission |
+| `tasks_v1_ensureScheduled` | `POST /v1/tasks@1/ensureScheduled` | any; `credentials: request` needs a request scope |
+| `tasks_v1_removeIfExists` | `POST /v1/tasks@1/removeIfExists` | any |
+| `tasks_v1_runSoon` | `POST /v1/tasks@1/runSoon` | any |
+| `telemetry_v1_reportEvent` | `POST /v1/telemetry@1/reportEvent` | any |
+| `featureFlags_v1_getValue` | `POST /v1/featureFlags@1/getValue` | any |
+| `contract_v1_emit` | `POST /v1/contract@1/emit` | any |
 
 Plugin API, served by the plugin process (every call except health needs the secret):
 
@@ -118,12 +161,52 @@ Plugin API, served by the plugin process (every call except health needs the sec
 | `plugin_stop` | `POST /v1/stop` | background scope |
 | `plugin_deliverEvents` | `POST /v1/events` | background scope |
 | `http_routes_v1_invoke` | `POST /v1/http.routes@1/invoke` | request scope |
+| `tasks_v1_run` | `POST /v1/tasks@1/run` | background scope with `scope.task` |
+| `contract_v1_invoke` | `POST /v1/contract@1/invoke` | request or background scope, per the method's declaration |
 
 Lifecycle, for every Kibana that connects: health, manifest check, init, start, then callbacks, and stop when that Kibana stops. Init is safe to repeat (reconnects, Kibana restarts, several Kibanas sharing 1 plugin process). The plugin runs its own setup once, at the first init, and refuses a later init with a different config.
 
-Every scoped callback body carries 2 parts. `host` says where to call back (`url`, `protocol`), so the plugin keeps no host address between callbacks. `scope` carries the scope `id` (for logs), the opaque `token`, `kind`, `deadline`, `principal`, `space`, `requestId`, `locale`, the license snapshot and Elasticsearch access.
+Every scoped callback body carries 2 parts. `host` says where to call back (`url`, `protocol`) and which Kibana sent it (`instanceId`), so the plugin keeps no host address between callbacks and keeps per-Kibana state (negotiated modules, `dev`, log level) by `instanceId`. `scope` carries the scope `id` (for logs), the opaque `token`, `kind`, `deadline`, `principal`, `space`, `requestId`, `locale`, the license snapshot and Elasticsearch access.
+
+Transport rules, both directions:
+- Clients keep connections alive (bounded pools) and never follow redirects; a 3xx is an error.
+- Kibana caps plugin responses at 16 MiB. The invoke request body may be the route's `maxBytes` (default 1 MiB) plus 1 MiB of envelope; init may carry config of the same size.
+- Bodies are I-JSON (RFC 7493): numbers within IEEE 754 double precision (send 64-bit integers as strings), no duplicate keys. Kibana re-serializes responses, so `3.0` becomes `3`. Member order is kept as sent, except that JavaScript moves integer-like keys first; runtimes should keep the order of their maps.
+- `scope.deadline` is epoch milliseconds, so clocks must be synchronized (NTP) when the plugin runs on another host. A runtime answers `504 timeout` without running the handler when the deadline has passed, and checks it again before each host call.
+
+Error mapping on the plugin side: a handler failure is `500 internal_error`. `timeout` and `aborted` only at the deadline or on disconnect. `unavailable` is reserved for "not initialized": before the first init every scoped callback answers `503 unavailable`, and Kibana reconnects (health, manifest, init, start) when it sees one, so a plugin must never pass a failed host call's `unavailable` through. `incompatible` means negotiation failed.
+
+Availability: after a plugin was ready once and its connection is lost, Kibana answers its routes at once with `503 unavailable` and `retry-after: 1` while it reconnects every second; it waits up to `requestReadyTimeout` only during the first start. Task runs in that window are rescheduled (see tasks).
 
 Errors use 1 envelope everywhere, `{"error":{"code","message","statusCode?","details?"}}`. Elasticsearch responses are data: any HTTP response from Elasticsearch comes back as `200` with `{statusCode, headers, body}`. The Node runtime wraps this in the official `@elastic/elasticsearch` client, so plugin code sees the usual `ResponseError`.
+
+## Modules for stateful plugins
+
+These modules let a plugin with saved objects, a background task, telemetry and flags run out of process. All registration is manifest data; Kibana registers it at setup, before any plugin process is ready, so saved object migrations and task definitions never wait for a child.
+
+**savedObjects.types.** Each type declares `name`, `namespaceType`, `hidden`, `mappings`, `management.importableAndExportable` and `modelVersions`. A model version may only contain `mappings_addition`, `mappings_deprecation` and `data_removal` changes, plus an attribute schema (a small JSON Schema subset). Kibana turns the schema into the `create` schema and a forward compatibility schema that drops unknown attributes. Anything that needs a function (`data_backfill`, `unsafe_transform`, migrations, hooks, `management` callbacks such as `getTitle`) is out of scope and fails validation. A plugin that needs one keeps that type in a Kibana shell.
+
+**savedObjects.client.** Every operation takes `as`. `currentUser` uses Kibana's scoped client for the request scope's user, so the security extension applies the user's privileges, and it is confined to the plugin's own types plus (1.1) the types in `savedObjectTypeAccess.read` (get, bulkGet, find, points in time) and `savedObjectTypeAccess.write` (every operation). Hidden types are included only when they are among those. `internalUser` needs `savedObjects.internalUser` and uses an internal repository built for the plugin's own types only. Any other type is `403 forbidden`, and so is closing or paging with a point in time the plugin did not open. Unknown request fields are `400`. Saved objects outcomes (not found, conflict, forbidden by the security extension) are data: `200` with `{ error: { code, statusCode, error, message } }`. Kuery node trees and `createPointInTimeFinder` do not cross; the Node runtime builds a finder from `openPointInTime`, `find` and `closePointInTime`.
+
+**tasks.** Task Manager stays in Kibana. Each declared task type becomes a Task Manager definition whose runner waits until the plugin is ready, opens a background scope with `scope.task`, calls `tasks_v1_run`, and returns `{ state, runAt }`. Task Manager's cancellation (the type's `timeout`) closes the scope, which aborts the callback and any host call in flight. A failed attempt is retried by Task Manager up to `maxAttempts`. Runs are at least once: make them idempotent. The returned `state` is at most 1 MiB, and a declared `timeout` above the host's `maxScopeLifetime` is capped (logged).
+
+Retry policy. When the plugin cannot be reached (not ready, reconnecting, or the call was never delivered), the attempt is rescheduled after `taskUnavailableRetryDelay` (1m) without consuming an attempt, the same way Task Manager treats its own credential retries. Errors the plugin returns, and calls that may have reached it, consume an attempt.
+
+`tasks_v1_ensureScheduled` with `credentials: request` (request scope only, `tasks.userCredentials` permission) asks Task Manager to create an API key for that user; runs of that task get `as: taskUser` in `elasticsearch` 1.1. The key keeps the user's privileges after the session ends, and after the user is deleted, until the task is removed or the key invalidated. That is Task Manager's own behavior, made explicit by the permission. Kibana logs each such scheduling to the plugin's `audit` logger.
+
+Task ids live in the plugin's namespace. An id that starts with 1 of its prefixes is kept (unless another SDK plugin with a longer id owns it); any other id is stored as `<pluginId>:<id>`. Responses and runs carry the stored id, and passing it again maps to itself. No prefix is needed, existing ids keep working, and no plugin can claim or block another's ids. The plugin only schedules, runs and removes its own task types.
+
+**Saved objects outside the repo.** Kibana's own CI checks saved object types in this repository (`node scripts/check_saved_objects`). For a remote, nothing in Kibana's CI sees the manifest, so:
+- At start the host compares each type with the mappings in Elasticsearch (`_meta.mappingVersions`). When the model version is the same, missing or retyped fields disable the plugin (`invalid_manifest`), and removed fields are a warning. A newer or older model version is a warning: migrations bring the index up to date.
+- Several Kibanas must run the same manifest. The SDK does not coordinate them: the one that migrates first wins, and the others refuse the plugin until they run the same release. Roll out remote manifests like a Kibana upgrade.
+- Documents of a type whose plugin is removed stay in the index, unreadable through the SDK. Removing a type is a breaking change: keep it declared, or delete the documents before removing it.
+- Run `node scripts/check_manifest_compat.js <previous.json> <next.json>` in the plugin's CI. It applies Kibana's model version rules (consecutive versions, no mapping removals or type changes, additions mapped).
+
+**telemetry.** EBT event types (`eventType`, `schema`) are registered with Kibana's analytics client at setup. `telemetry_v1_reportEvent` refuses undeclared event types and validates `data` against the declared schema in every build (the analytics client only validates in development), at most 64 KiB.
+
+**featureFlags.** Flags are declared with `key`, `type` and `fallback`, so Kibana evaluates them with the declared fallback. `featureFlags_v1_getValue` reads 1 declared flag; any other key is `403 forbidden`. A plugin that subscribes to `featureFlags.changed` gets an event whenever Kibana's flag observable emits a new value. Events are best effort: read the value at start and treat events as updates.
+
+**contract.** Some plugins expose a setup/start contract that other Kibana plugins call with a `KibanaRequest`. Those consumers stay in Kibana, so the plugin keeps a thin Kibana shell that implements the same TypeScript contract. Shell methods call `contract_v1_invoke` with JSON `args`. A method declared `scope: request` runs in a request scope opened from the consumer's `KibanaRequest` (that user's permissions); `scope: background` runs with no user. Events the plugin emits with `contract_v1_emit` are delivered to the shell, which the host awaits for at most 5 s (then `504 timeout`), so listeners in Kibana have run when the call returns. A method may document `schemas.args` and `schemas.result`; Kibana does not validate them. Shell calls always fail with a Boom error carrying the SDK status and `{ code, details }`. This is a migration aid. The target is for consumers to call the plugin through its routes or through Extensions.
 
 ## Versioning
 
@@ -147,35 +230,65 @@ Credentials:
 - A host call needs both: the scope token must name an open scope Kibana opened for the plugin whose secret is presented. All comparisons are constant time, and every failure has the same message. Authentication happens before any body is read.
 
 Authority:
-- There are only 2 kinds of scope. A request scope belongs to 1 end user request. A background scope is used for lifecycle and event callbacks (and later, tasks) and has no user, so `asCurrentUser` and identity are `not_available` there.
+- There are 3 kinds of scope. `scope.kind` names 2 of them; the third is a background scope with `scope.task.hasCredentials: true`.
+  - A **request scope** belongs to 1 end user request (or, for `contract` methods, to the consumer plugin's `KibanaRequest`): `as: currentUser` acts as that user.
+  - A **background scope** is used for lifecycle, events and tasks without credentials. It has no user, so `asCurrentUser` and identity are `not_available`.
+  - A **task scope with a delegated user** is the background scope of a run whose task was scheduled with `credentials: request`. `as: taskUser` acts with the API key Task Manager keeps for the user who scheduled it.
+- The envelope fields (`principal`, `space`, `task`, `kind`) are hints for the plugin. Authorization never comes from them: the host decides from its own scope table, looked up by the token.
+- Scope ids are unique while open; a runtime refuses a duplicate with `400 bad_request`.
 - A scope lives exactly as long as its callback, capped by a deadline (the route's `idleSocket` timeout, otherwise `callbackTimeout`, at most `maxScopeLifetime`). Afterwards its token gives `scope_closed`, and in-flight host calls for it are aborted.
 - There is no unscoped host call. Outside a callback the plugin cannot reach Kibana.
-- `needs` is enforced on every call, and `elasticsearch.internalUser` is checked on every internal user call. For `remotes` (plugins with no Kibana plugin shell) the operator must also allow the permission in `kibana.yml`.
+- `needs` is enforced on every call, permissions on every call that needs one, and a field or operation of a module minor only for plugins that declare that minor (`403 forbidden`). For `remotes` (plugins with no Kibana plugin shell) the operator must also allow the permission in `kibana.yml`.
+- Restricted Elasticsearch endpoints need `elasticsearch.security` with any `as`, because each one mints or reads credentials, changes who may do what, or can destroy or exfiltrate data beyond the plugin's own: `_security/**` and `_xpack/security/**` (except the self checks `_security/_authenticate`, `_security/user/_has_privileges` and `_security/user/_privileges`), `_snapshot/**` and `_slm/**`, writes to `_cluster/settings` and `_cluster/voting_config_exclusions`, writes to `_license`, `_nodes/**/reload_secure_settings` and `_nodes/**/shutdown`, `_fleet/secret/**` and `_connector/_secret/**`. Paths are matched decoded and case folded; `.` and `..` segments are `400`.
+- Quotas: each plugin has at most 100 host calls in flight and 1000 calls per second (burst 2000), configurable per plugin. Over quota is `429 rate_limited` with `retry-after`. Health and manifest probes from Kibana to the plugin use their own connections, so a flood of callbacks does not starve them.
+- Kibana logs plugin records with the scope id it verified from the token (`platform_sdk.scope_id`); the id the plugin reported is kept as `reported_scope_id`, and the record's own time as `timestamp`.
 
 What the plugin never sees: the `KibanaRequest`, cookies, `authorization` and other credential headers (only an allowlist of request headers is forwarded), and Elasticsearch credentials. The host attaches the end user's credentials to Elasticsearch calls itself. Response headers from the plugin are allowlisted too, and `location` must stay on the same Kibana.
 
 Limits of this model, by design for the PoC:
 - Internal user access is proxied as Kibana's own internal user (kibana_system). That is PoC-grade. The target is a restricted credential owned by the plugin (an API key with the plugin's declared privileges), which would also enable `direct` Elasticsearch access.
 - A `child_process` plugin runs as the same OS user as Kibana with an allowlisted environment. It is a fault, resource and API boundary. It is not a sandbox against hostile code, which could read Kibana's files.
-- Whoever holds a plugin's secret can impersonate Kibana to that plugin and act as that plugin toward Kibana within open scopes. The secret goes to the plugin endpoint, so `url` placement over plain http is accepted only on loopback. There is no rotation and no mTLS yet.
+- The shared secret is how Kibana authenticates to the plugin. A plugin must not trust an envelope from a caller that did not present it. Whoever holds the secret can send forged envelopes (any `principal`, `space` or `task`) and act as that plugin toward Kibana within open scopes, but cannot open a scope: host calls with a forged envelope fail, because Kibana authorizes from its own scope table. The threat is a plugin that trusts envelope fields for its own decisions (e.g. trusting `principal.roles` without calling Kibana). Keep the secret as safe as a Kibana credential. The secret goes to the plugin endpoint, so `url` placement over plain http is accepted only on loopback. There is no rotation and no mTLS yet.
+- `as: internalUser` (kibana_system) can still reach `.kibana*` indices directly. Only the restricted families above are refused.
 
 ## Implementing a plugin in another language
 
-Everything needed is in `spec/` and this README. A conforming plugin:
+Everything needed is in `spec/` and this README. `spec/examples/wire` has a request and response for every operation. A conforming plugin:
 
-1. Ships a manifest that validates against `spec/manifest.schema.json` and the cross-field rules above (`spec/examples/` has valid and invalid cases).
+1. Ships a manifest that validates against `spec/manifest.schema.json` and the cross-field rules above (`spec/examples/` has valid and invalid cases). Kibana is authoritative: a runtime may skip schema validation. Serve the manifest from the same file Kibana registers (`GET /v1/manifest` must equal it as a JSON value; key order and whitespace do not matter).
 2. Reads `KBN_SDK_SECRET` (refuse to start if it is shorter than 32 characters), `KBN_SDK_LISTEN_HOST` (default `127.0.0.1`) and `KBN_SDK_LISTEN_PORT` (default `0`). If `KBN_SDK_PARENT_WATCH=stdin`, exits when stdin reaches end of file.
-3. Listens, then prints `{"type":"ready","pluginId":"<id>","protocol":1,"port":<port>}` as 1 line on stdout. Logs are further stdout lines `{"type":"log","@timestamp":"...","level":"info","message":"..."}` (or `logging_v1_write` when nobody reads stdout).
+3. Listens, then prints `{"type":"ready","pluginId":"<id>","protocol":1,"port":<port>}` as 1 line on stdout. That line is the whole handshake for a spawned process, in any language: Kibana waits for it (`startupTimeout`), then checks health, the manifest, init and start. Logs: when `KBN_SDK_LOG_TRANSPORT=stdout` (Kibana spawned the process and reads stdout; init also says `stdoutCaptured: true`), write further stdout lines `{"type":"log","@timestamp":"...","level":"info","message":"..."}`. Otherwise (`url`, remotes) use `logging_v1_write` in a scope, and keep records logged outside a scope in a bounded queue for the next scope. Never write anything else to stdout.
 4. Serves `spec/plugin.openapi.yaml`:
    - `GET /v1/health` without credentials.
    - Everything else only after comparing `authorization: Bearer <secret>` with its secret in constant time, before reading the body. Failure: `401` with `{"error":{"code":"unauthorized","message":"unauthorized","statusCode":401}}`.
-   - `POST /v1/init`: check `pluginId`, `protocol` and that every served module version satisfies the need; store config; run setup once; answer `{"ok":true}`. A repeated init with the same config is a no-op; a different config is `incompatible`.
+   - `authorization`: the scheme is case-insensitive (RFC 9110), followed by exactly 1 space; the value is compared as is.
+   - `POST /v1/init`: check `pluginId` (a mismatch is `incompatible`), `protocol` and that every served module version satisfies the need; store config; run setup once; answer `{"ok":true}`. A repeated init with the same config is a no-op; a different config is `incompatible`. Health must answer while setup runs.
    - `POST /v1/start`, `/v1/stop`, `/v1/events`: background scope callbacks; answer `{"ok":true}`. Start must be idempotent.
    - `POST /v1/http.routes@1/invoke`: look up `routeId` (as an own key, never through a prototype), validate the input, run the handler, answer `{"response":{"statusCode":...,"body":...,"headers":...}}`. A validation failure is a normal `400` response with `{"message":"[request body.<field>]: <reason>"}`.
 5. While serving a callback, calls `spec/host.openapi.yaml` at `host.url` from that callback's envelope, with `authorization: Bearer <secret>` and `kbn-sdk-scope: <scope.token>`. It stops using the token when the callback returns, aborts work at `scope.deadline`, and aborts when Kibana closes the HTTP connection.
-6. Treats every non-2xx response as an `ErrorEnvelope` and switches on `code`, never on `message`.
+6. Treats every non-2xx response as an `ErrorEnvelope` and switches on `code`, never on `message`. Retries only `unavailable`, `upstream_error` and `rate_limited` (after `retry-after`), and only while the scope is open.
 
-Run it under Kibana with `platformSdkHost.remotes` (manifest on disk, `url`, `secret`, optionally `allowPermissions`), or give it a Kibana plugin shell and use `placement.<id>: { url, secret }`. Routes of a remote must be under `/api/<id>` or `/internal/<id>`.
+Placement, in `kibana.yml`:
+
+```yaml
+platformSdkHost:
+  placement:
+    grokdebugger: child_process          # Node entry of a plugin with a Kibana shell
+    nightshiftSources: { url: "http://127.0.0.1:7001", secret: "<32+ chars>" }
+    otherPlugin: { command: "/opt/plugins/other", args: ["--quiet"] }   # any executable
+  remotes:                               # plugins with no Kibana shell
+    - manifestPath: /opt/plugins/acme/manifest.json
+      command: /opt/plugins/acme/acme    # or url + secret
+      config: { region: eu }
+      allowPermissions: [elasticsearch.internalUser]
+```
+
+Kibana spawns a `command` with its `args` and `cwd`, the environment allowlist and the SDK variables, and supervises it like a Node child (readiness line, health, restarts, stop). Routes of a remote must be under `/api/<id>` or `/internal/<id>`, and its registry names follow the naming rule.
+
+Porting notes:
+- Elasticsearch responses with status 400 or more are data on the wire. The JS client turns them into `ResponseError`; other runtimes should do the same by convention, and build messages from `body.error.type` and `body.error.reason`. The `message` format is not normative.
+- Callbacks may arrive concurrently and from several Kibanas; keep no per-call state outside the scope.
+- A Go `net/http` server reads part of an unread body before closing; answering 401 before the body with `connection: close` is fine.
 
 ## Relationship to remotable and Extensions
 
@@ -185,10 +298,14 @@ This package explores 1 more backend, an `http` boundary, and adds what that bou
 
 ## What is PoC-grade
 
-- Only the 6 implemented modules have interfaces. The 14 planned modules are names.
+- Only the 12 implemented modules have interfaces. The 9 planned modules are names.
+- Saved object types with function-based migrations, hooks or management callbacks cannot be declared. Collisions with saved object types of Kibana plugins that set up after the host are only caught when Kibana refuses the registration. Removed types are not checked at start.
+- Quotas are per Kibana instance; the host API listener's 512 connections are shared by all plugins. Points in time are tracked in memory per Kibana.
+- A remote whose id equals a Kibana plugin id is not detected.
 - Bodies are JSON only. Streaming, file uploads and binary bodies are not supported.
 - Internal user access is proxied as kibana_system (see the security model). `direct` Elasticsearch access is specified in the types and not implemented.
 - The shared secret is the only long-lived key. There is no rotation and no mTLS.
 - Translations are not loaded in plugin processes. The locale reaches them in every envelope (`scope.locale`), so a plugin can choose its own message catalog; messages from the Node runtime are English.
 - Remote plugin config is passed through without schema validation.
-- Events are best effort and at most once. Only `licensing.changed` exists.
+- `scope.deadline` assumes synchronized clocks.
+- Events are best effort and at most once. `licensing.changed` and `featureFlags.changed` exist.

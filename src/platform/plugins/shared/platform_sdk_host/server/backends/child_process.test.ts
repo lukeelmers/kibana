@@ -28,6 +28,7 @@ describe('child process environment and flags', () => {
       KBN_SDK_LISTEN_HOST: '127.0.0.1',
       KBN_SDK_LISTEN_PORT: '0',
       KBN_SDK_PARENT_WATCH: 'stdin',
+      KBN_SDK_LOG_TRANSPORT: 'stdout',
     });
   });
 

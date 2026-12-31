@@ -61,6 +61,7 @@ export interface CatalogEntry {
 }
 
 interface EntryOptions {
+  versions?: ModuleVersion[];
   implicit?: boolean;
   contributionKinds?: string[];
   eventTypes?: string[];
@@ -77,11 +78,11 @@ function entry(
   return {
     name,
     token: createRemoteToken('core', name),
-    versions: ['1.0'],
     status,
     description,
     dispositions,
     ...options,
+    versions: options.versions ?? ['1.0'],
   };
 }
 
@@ -109,16 +110,19 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
   entry(
     'http.routes',
     'implemented',
-    'Routes declared in the manifest and registered by the host; requests are served by a callback.',
+    'Routes declared in the manifest and registered by the host; requests are served by a callback. 1.1: optional host-side validation from route JSON Schemas.',
     ['manifest', 'callback'],
-    { contributionKinds: ['routes'] }
+    { versions: ['1.1'], contributionKinds: ['routes'] }
   ),
   entry(
     'elasticsearch',
     'implemented',
-    'Elasticsearch requests as the current user or, with a declared permission, the internal user (proxy mode; direct mode specified).',
+    'Elasticsearch requests as the current user, the task user (1.1) or, with a declared permission, the internal user (proxy mode; direct mode specified). 1.2: CPS project routing and secondary authentication. Security APIs need a permission.',
     ['direct_es', 'host_call'],
-    { permissions: ['elasticsearch.internalUser'] }
+    {
+      versions: ['1.2'],
+      permissions: ['elasticsearch.internalUser', 'elasticsearch.security'],
+    }
   ),
   entry(
     'licensing',
@@ -129,15 +133,57 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
   ),
   entry('identity', 'implemented', 'Current user of a request scope as plain data.', ['host_call']),
 
-  // Planned. Names and majors are reserved; interfaces are not defined yet.
-  entry('savedObjects.client', 'planned', 'Scoped and internal saved objects CRUD.', ['host_call']),
   entry(
     'savedObjects.types',
-    'planned',
-    'Declare saved object types (mappings, migrations as data) and read the type registry.',
-    ['manifest', 'host_call'],
+    'implemented',
+    'Saved object types declared as data (mappings, declarative model versions), registered by the host at setup.',
+    ['manifest'],
     { contributionKinds: ['savedObjectTypes'] }
   ),
+  entry(
+    'savedObjects.client',
+    'implemented',
+    "Saved objects CRUD, find, bulk and point in time on the plugin's own types, as the current user or as an internal repository. 1.1: declared access to other types.",
+    ['host_call'],
+    {
+      versions: ['1.1'],
+      permissions: [
+        'savedObjects.internalUser',
+        'savedObjects.readTypes',
+        'savedObjects.writeTypes',
+      ],
+    }
+  ),
+  entry(
+    'tasks',
+    'implemented',
+    "Task types declared as data and run by Task Manager in Kibana through a callback; schedule and remove calls. Scheduling with the requesting user's credentials needs a permission.",
+    ['manifest', 'callback', 'host_call'],
+    { contributionKinds: ['tasks'], permissions: ['tasks.userCredentials'] }
+  ),
+  entry(
+    'telemetry',
+    'implemented',
+    'EBT event types declared as data and reported with a host call (usage collectors and counters planned).',
+    ['manifest', 'host_call'],
+    { contributionKinds: ['telemetryEvents'] }
+  ),
+  entry(
+    'featureFlags',
+    'implemented',
+    'Declared feature flags, evaluated by Kibana: a host call and a change event.',
+    ['manifest', 'host_call', 'callback'],
+    { contributionKinds: ['featureFlags'], eventTypes: ['featureFlags.changed'] }
+  ),
+  entry(
+    'contract',
+    'implemented',
+    "Serves the plugin's existing in-process setup and start contract from its Kibana shell: method callbacks and events.",
+    ['manifest', 'callback', 'host_call'],
+    { contributionKinds: ['contractMethods', 'contractEvents'] }
+  ),
+
+  // Planned. Names and majors are reserved; interfaces are not defined yet.
   entry(
     'uiSettings',
     'planned',
@@ -145,22 +191,9 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
     ['manifest', 'host_call'],
     { contributionKinds: ['uiSettings'] }
   ),
-  entry(
-    'telemetry',
-    'planned',
-    'Usage collectors (fetch callback), usage counters and EBT events.',
-    ['manifest', 'callback', 'host_call']
-  ),
   entry('features.privileges', 'planned', 'Declare Kibana features and privileges.', ['manifest'], {
     contributionKinds: ['features'],
   }),
-  entry(
-    'tasks',
-    'planned',
-    'Declare task types (runner callback) and schedule, run and remove tasks.',
-    ['manifest', 'callback', 'host_call'],
-    { contributionKinds: ['tasks'] }
-  ),
   entry(
     'agentic.extensions',
     'planned',
@@ -168,7 +201,12 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
     ['manifest', 'callback']
   ),
   entry('capabilities', 'planned', 'Capability providers and switchers.', ['manifest', 'callback']),
-  entry('spaces', 'planned', 'Active space and space metadata for a request.', ['host_call']),
+  entry(
+    'spaces',
+    'planned',
+    'Space metadata (the active space is already in every request scope).',
+    ['host_call']
+  ),
   entry(
     'security.authz',
     'planned',
@@ -187,7 +225,6 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
     'Declare rule types (executor callback) and the executor services.',
     ['manifest', 'callback', 'host_call']
   ),
-  entry('featureFlags', 'planned', 'Feature flag reads.', ['host_call']),
   entry(
     'encryptedSavedObjects',
     'planned',

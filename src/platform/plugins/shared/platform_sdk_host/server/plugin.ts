@@ -19,25 +19,33 @@ import type {
 import { i18n } from '@kbn/i18n';
 import type { Logger } from '@kbn/logging';
 import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
+import type {
+  TaskManagerSetupContract,
+  TaskManagerStartContract,
+} from '@kbn/task-manager-plugin/server';
 import {
   MODULE_CATALOG,
   PROTOCOL_VERSION,
   PlatformSdkError,
   negotiate,
-  validateManifest,
   type HostDescriptor,
   type PluginManifest,
 } from '@kbn/platform-sdk';
 import { generateSecret, type PluginDefinition } from '@kbn/platform-sdk-node';
+import { Admission } from './admission';
 import type { PlatformSdkHostConfig } from './config';
 import { ChildProcessBackend } from './backends/child_process';
 import { InProcessBackend } from './backends/in_process';
 import type { BackendContext, PluginBackend } from './backends/types';
 import { UrlBackend } from './backends/url';
 import { CallbackFactory } from './callbacks';
-import { subscribeToLicenseChanges } from './events';
+import { registerContributions } from './contributions';
+import { invokeContract, toBoom } from './contract_client';
+import { checkSavedObjectDrift } from './drift';
+import { subscribeToFeatureFlagChanges, subscribeToLicenseChanges } from './events';
 import { HostApiDispatcher } from './host_api/dispatcher';
 import { HOST_MODULES } from './host_api/modules';
+import { PluginQuotas } from './host_api/quota';
 import { HostApiServer } from './host_api/server';
 import { RegisteredPlugin } from './registered_plugin';
 import { registerManifestRoutes } from './routes';
@@ -46,11 +54,17 @@ import type {
   Placement,
   PlatformSdkHostSetup,
   PlatformSdkHostStart,
+  PlatformSdkPluginHandle,
   RegisterPluginOptions,
 } from './types';
 
+interface SetupDeps {
+  taskManager?: TaskManagerSetupContract;
+}
+
 interface StartDeps {
   licensing?: LicensingPluginStart;
+  taskManager?: TaskManagerStartContract;
 }
 
 interface Registration {
@@ -65,7 +79,7 @@ const IN_PROCESS_HOST_URL = 'in-process:';
 export class PlatformSdkHostPlugin implements Plugin<
   PlatformSdkHostSetup,
   PlatformSdkHostStart,
-  object,
+  SetupDeps,
   StartDeps
 > {
   private readonly logger: Logger;
@@ -77,11 +91,16 @@ export class PlatformSdkHostPlugin implements Plugin<
   private readonly dispatcher: HostApiDispatcher;
   private readonly apiServer: HostApiServer;
   private readonly callbacks: CallbackFactory;
+  private readonly admission: Admission;
   private apiServerStarted = false;
   private setupDone = false;
   private coreStart?: CoreStart;
   private licensing?: LicensingPluginStart;
+  private taskManager?: TaskManagerStartContract;
   private licenseSubscription?: Subscription;
+  private featureFlagSubscription?: Subscription;
+  private coreSetup?: CoreSetup<StartDeps>;
+  private taskManagerSetup?: TaskManagerSetupContract;
   private hostRouter?: IRouter;
   private getStartServices?: CoreSetup<StartDeps>['getStartServices'];
 
@@ -106,11 +125,16 @@ export class PlatformSdkHostPlugin implements Plugin<
         instanceId: instanceUuid,
       },
     };
+    this.admission = new Admission({
+      maxScopeLifetimeMs: this.config.maxScopeLifetime.asMilliseconds(),
+    });
     this.dispatcher = new HostApiDispatcher({
       modules: HOST_MODULES,
       getTarget: (pluginId) => this.registrations.get(pluginId)?.plugin,
       scopes: this.scopes,
+      quotas: new PluginQuotas(this.config.hostApi.perPlugin),
       services: {
+        sdkPluginIds: () => [...this.registrations.keys()],
         coreStart: () => {
           if (!this.coreStart) {
             throw new PlatformSdkError('unavailable', 'Kibana has not started yet');
@@ -118,6 +142,7 @@ export class PlatformSdkHostPlugin implements Plugin<
           return this.coreStart;
         },
         getLicensing: () => this.licensing,
+        getTaskManager: () => this.taskManager,
         descriptor: this.descriptor,
       },
     });
@@ -130,6 +155,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     this.callbacks = new CallbackFactory({
       scopes: this.scopes,
       hostUrl: () => (this.apiServerStarted ? this.apiServer.url : IN_PROCESS_HOST_URL),
+      instanceId: instanceUuid,
       getLicensing: () => this.licensing,
       locale: () => i18n.getLocale(),
       callbackTimeoutMs: this.config.callbackTimeout.asMilliseconds(),
@@ -138,9 +164,11 @@ export class PlatformSdkHostPlugin implements Plugin<
     });
   }
 
-  setup(core: CoreSetup<StartDeps>): PlatformSdkHostSetup {
+  setup(core: CoreSetup<StartDeps>, { taskManager }: SetupDeps): PlatformSdkHostSetup {
     this.hostRouter = core.http.createRouter();
     this.getStartServices = core.getStartServices;
+    this.coreSetup = core;
+    this.taskManagerSetup = taskManager;
 
     for (const remote of this.config.remotes) {
       this.registerRemote(remote);
@@ -160,36 +188,36 @@ export class PlatformSdkHostPlugin implements Plugin<
       return;
     }
     const id = (manifest as PluginManifest)?.id;
-    const outside = ((manifest as PluginManifest)?.contributes?.routes ?? []).filter(
-      (route) => !isOwnedPath(id, route?.path)
-    );
-    if (outside.length > 0) {
-      this.logger.error(
-        `ignoring remote manifest ${remote.manifestPath}: a plugin without a Kibana plugin shell may ` +
-          `only declare routes under /api/${id}/ or /internal/${id}/ (got ${outside
-            .map((route) => route.path)
-            .join(', ')})`
-      );
-      return;
-    }
     this.registerInternal({
       manifest: manifest as PluginManifest,
-      placement: { mode: 'url', url: remote.url, secret: remote.secret },
+      placement: remote.command
+        ? {
+            mode: 'child_process',
+            executable: {
+              command: remote.command,
+              args: remote.args,
+              ...(remote.cwd ? { cwd: remote.cwd } : {}),
+            },
+          }
+        : { mode: 'url', url: remote.url!, secret: remote.secret! },
       config: remote.config,
       router: this.hostRouter!,
-      logger: this.logger.get(String(id)),
+      logger: this.logger.get(
+        typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id) ? id : 'remote'
+      ),
       allowPermissions: remote.allowPermissions,
       source: remote.manifestPath,
+      remote: true,
     });
   }
 
-  private register(options: RegisterPluginOptions) {
+  private register(options: RegisterPluginOptions): PlatformSdkPluginHandle {
     if (this.setupDone) {
       throw new Error(
         `platformSdkHost.registerPlugin(${options.manifest?.id}) must be called during setup`
       );
     }
-    this.registerInternal({
+    const plugin = this.registerInternal({
       manifest: options.manifest,
       placement: this.placementFor(options.manifest?.id),
       config: options.config,
@@ -199,12 +227,40 @@ export class PlatformSdkHostPlugin implements Plugin<
       entry: options.entry,
       source: 'registerPlugin',
     });
+    if (plugin) plugin.contractShell = options.contract;
+    return {
+      invoke: async (method, args, invokeOptions = {}) => {
+        if (!plugin) {
+          throw toBoom(
+            new PlatformSdkError(
+              'unavailable',
+              `SDK plugin "${options.manifest?.id}" was not registered (see the error logged at setup)`
+            )
+          );
+        }
+        return invokeContract(plugin, method, args, invokeOptions, {
+          callbacks: this.callbacks,
+          getCoreStart: async () => (await this.getStartServices!())[0],
+          readyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+        });
+      },
+    };
   }
 
   private placementFor(pluginId: string): Placement {
     const configured = this.config.placement[pluginId];
     if (configured === undefined || configured === 'in_process') return { mode: 'in_process' };
     if (configured === 'child_process') return { mode: 'child_process' };
+    if ('command' in configured) {
+      return {
+        mode: 'child_process',
+        executable: {
+          command: configured.command,
+          args: configured.args,
+          ...(configured.cwd ? { cwd: configured.cwd } : {}),
+        },
+      };
+    }
     return { mode: 'url', url: configured.url, secret: configured.secret };
   }
 
@@ -218,6 +274,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     load,
     entry,
     source,
+    remote = false,
   }: {
     manifest: PluginManifest;
     placement: Placement;
@@ -229,21 +286,29 @@ export class PlatformSdkHostPlugin implements Plugin<
     load?: () => Promise<PluginDefinition<any>>;
     entry?: string;
     source: string;
-  }) {
-    const problems = validateManifest(manifest);
-    if (problems.length > 0) {
+    /** No Kibana plugin shell: held to the naming and route rules. */
+    remote?: boolean;
+  }): RegisteredPlugin | undefined {
+    // Nothing is registered before the manifest passed admission, so a bad manifest disables
+    // only its own plugin and Kibana keeps booting.
+    const admission = this.admission.check(manifest, { remote, label: source });
+    for (const warning of admission.warnings) {
+      this.logger.warn(`SDK plugin manifest from ${source}: ${warning}`);
+    }
+    if (admission.problems.length > 0) {
       this.logger.error(
-        `ignoring invalid SDK plugin manifest from ${source}: ${problems.join('; ')}`
+        `SDK plugin "${manifest?.id}" from ${source} is disabled, its manifest was refused: ` +
+          admission.problems.join('; ')
       );
-      return;
+      if (!admission.routesRegistrable) return undefined;
     }
     if (this.registrations.has(manifest.id)) {
       this.logger.error(`SDK plugin "${manifest.id}" is already registered; ignoring ${source}`);
-      return;
+      return undefined;
     }
     if (placement.mode === 'in_process' && !load) {
       this.logger.error(`SDK plugin "${manifest.id}" has no loader, so it cannot run in_process`);
-      return;
+      return undefined;
     }
 
     const declared = manifest.permissions ?? [];
@@ -268,29 +333,60 @@ export class PlatformSdkHostPlugin implements Plugin<
       negotiation,
       permissions
     );
-    if (!negotiation.ok) {
+    plugin.stdoutCaptured = placement.mode === 'child_process';
+    plugin.manifestProblems.push(...admission.problems);
+    if (!negotiation.ok && admission.problems.length === 0) {
       // Logged once. The routes are still registered and answer 503 with the reason.
       this.logger.error(plugin.problem!.message);
     }
     this.registrations.set(manifest.id, { plugin, load, entry });
+    if (admission.problems.length === 0) {
+      this.admission.claim(manifest);
+      // Registration as data, at setup: saved object types, task definitions, EBT event types.
+      // Done even when negotiation failed, so stored objects keep a known type.
+      const failed = registerContributions(plugin, {
+        core: this.coreSetup!,
+        taskManager: this.taskManagerSetup,
+        callbacks: this.callbacks,
+        readyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+        maxScopeLifetimeMs: this.config.maxScopeLifetime.asMilliseconds(),
+        unavailableRetryDelayMs: this.config.taskUnavailableRetryDelay.asMilliseconds(),
+        logger: this.logger,
+      });
+      if (failed.length > 0) {
+        plugin.manifestProblems.push(...failed);
+        this.logger.error(
+          `SDK plugin "${manifest.id}" from ${source} is disabled: ${failed.join('; ')}`
+        );
+      }
+    }
 
-    registerManifestRoutes(router, plugin, {
-      callbacks: this.callbacks,
-      getCoreStart: async () => (await this.getStartServices!())[0],
-      requestReadyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
-    });
+    try {
+      registerManifestRoutes(router, plugin, {
+        callbacks: this.callbacks,
+        getCoreStart: async () => (await this.getStartServices!())[0],
+        requestReadyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+      });
+    } catch (error) {
+      plugin.manifestProblems.push(`cannot register its routes: ${error.message}`);
+      this.logger.error(
+        `SDK plugin "${manifest.id}" from ${source} is disabled: cannot register its routes: ${error.message}`
+      );
+    }
     this.logger.debug(
       `registered SDK plugin ${manifest.id}@${manifest.version} (${placement.mode}, ` +
         `${manifest.contributes.routes?.length ?? 0} routes)`
     );
+    return plugin;
   }
 
-  start(core: CoreStart, { licensing }: StartDeps): PlatformSdkHostStart {
+  start(core: CoreStart, { licensing, taskManager }: StartDeps): PlatformSdkHostStart {
     this.setupDone = true;
     this.coreStart = core;
     this.licensing = licensing;
+    this.taskManager = taskManager;
 
-    const runnable = [...this.registrations.values()].filter((r) => r.plugin.negotiation.ok);
+    const runnable = [...this.registrations.values()].filter((r) => !r.plugin.problem);
     // Backends exist right away so early requests wait for readiness instead of failing.
     const backends: PluginBackend[] = [];
     for (const registration of runnable) {
@@ -307,7 +403,10 @@ export class PlatformSdkHostPlugin implements Plugin<
     apiReady.then(
       () => {
         this.apiServerStarted = needsApiServer;
-        backends.forEach((backend) => backend.start());
+        for (const registration of runnable) {
+          const backend = registration.plugin.backend;
+          if (backend) this.startAfterDriftCheck(registration.plugin, backend, core);
+        }
       },
       (error) => {
         const reason = `the platform SDK host API listener could not start: ${error.message}`;
@@ -328,7 +427,42 @@ export class PlatformSdkHostPlugin implements Plugin<
         this.logger
       );
     }
+    this.featureFlagSubscription = subscribeToFeatureFlagChanges(
+      core.featureFlags,
+      [...this.registrations.values()].map((r) => r.plugin),
+      this.callbacks,
+      this.logger
+    );
     return {};
+  }
+
+  /**
+   * Starts the backend once the plugin's saved object types match what the cluster stores
+   * (`checkSavedObjectDrift`). Drift disables the plugin: its routes answer 503 from then on.
+   */
+  private startAfterDriftCheck(plugin: RegisteredPlugin, backend: PluginBackend, core: CoreStart) {
+    const types = plugin.manifest.contributes.savedObjectTypes ?? [];
+    if (types.length === 0) {
+      backend.start();
+      return;
+    }
+    checkSavedObjectDrift(types, core).then(
+      ({ problems, warnings }) => {
+        warnings.forEach((warning) => plugin.logger.warn(warning));
+        if (problems.length === 0) {
+          backend.start();
+          return;
+        }
+        plugin.manifestProblems.push(...problems);
+        this.logger.error(`SDK plugin "${plugin.id}" is disabled: ${problems.join('; ')}`);
+        backend.fail('saved object mappings drifted');
+      },
+      (error) => {
+        // Not a verdict on the manifest: start, and say the check did not run.
+        plugin.logger.warn(`could not compare saved object mappings: ${error.message}`);
+        backend.start();
+      }
+    );
   }
 
   private createBackend({ plugin, load, entry }: Registration): PluginBackend | undefined {
@@ -346,7 +480,7 @@ export class PlatformSdkHostPlugin implements Plugin<
       case 'in_process':
         return new InProcessBackend(context, this.dispatcher, load!);
       case 'child_process':
-        if (!entry) {
+        if (!entry && !plugin.placement.executable) {
           this.logger.error(
             `SDK plugin "${plugin.id}" has no process entry; cannot use child_process`
           );
@@ -354,6 +488,8 @@ export class PlatformSdkHostPlugin implements Plugin<
         }
         return new ChildProcessBackend(context, {
           entry,
+          executable: plugin.placement.executable,
+          maxResponseBytes: this.config.maxPluginResponseBytes.getValueInBytes(),
           dist: this.dist,
           startupTimeoutMs: this.config.childProcess.startupTimeout.asMilliseconds(),
           maxRestarts: this.config.childProcess.maxRestarts,
@@ -361,12 +497,16 @@ export class PlatformSdkHostPlugin implements Plugin<
           maxOldSpaceSize: this.config.childProcess.maxOldSpaceSize,
         });
       case 'url':
-        return new UrlBackend(context, plugin.placement.url);
+        return new UrlBackend(context, plugin.placement.url, {
+          reconnectIntervalMs: this.config.reconnectInterval.asMilliseconds(),
+          maxResponseBytes: this.config.maxPluginResponseBytes.getValueInBytes(),
+        });
     }
   }
 
   async stop() {
     this.licenseSubscription?.unsubscribe();
+    this.featureFlagSubscription?.unsubscribe();
     this.scopes.closeAll();
     // Backends run the plugins' stop callbacks, which may call the host: stop the listener last.
     await Promise.all(
@@ -374,12 +514,4 @@ export class PlatformSdkHostPlugin implements Plugin<
     );
     await this.apiServer.stop();
   }
-}
-
-/** Whether `path` is under `/api/<id>` or `/internal/<id>`. */
-function isOwnedPath(id: unknown, path: unknown) {
-  if (typeof id !== 'string' || typeof path !== 'string') return false;
-  return [`/api/${id}`, `/internal/${id}`].some(
-    (prefix) => path === prefix || path.startsWith(`${prefix}/`)
-  );
 }

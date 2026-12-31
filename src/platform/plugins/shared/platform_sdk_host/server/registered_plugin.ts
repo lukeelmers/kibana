@@ -7,6 +7,7 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import type { KibanaRequest } from '@kbn/core/server';
 import type { LogMeta, Logger } from '@kbn/logging';
 import {
   LOG_LEVELS,
@@ -20,7 +21,7 @@ import {
   type SdkErrorBody,
 } from '@kbn/platform-sdk';
 import type { PluginBackend } from './backends/types';
-import type { Placement } from './types';
+import type { ContractShell, Placement } from './types';
 
 /** Longest log message kept from a plugin; the rest is cut. */
 const MAX_LOG_MESSAGE_LENGTH = 8 * 1024;
@@ -30,6 +31,15 @@ const LOGGER_SEGMENT = /^[a-zA-Z0-9_-]+$/;
 /** Everything the host knows about 1 SDK plugin. */
 export class RegisteredPlugin {
   public backend?: PluginBackend;
+  /** What the plugin's Kibana shell handles (contract events). */
+  public contractShell?: ContractShell;
+  /**
+   * Why the host refused the manifest (admission, a failed registration, saved object mapping
+   * drift). The plugin does not run; its routes answer `503 incompatible`.
+   */
+  public manifestProblems: string[] = [];
+  /** Whether Kibana reads the plugin's stdout (sent in init as `stdoutCaptured`). */
+  public stdoutCaptured = false;
 
   constructor(
     public readonly manifest: PluginManifest,
@@ -50,8 +60,27 @@ export class RegisteredPlugin {
     return this.permissions.includes(permission);
   }
 
+  /** Delivers a contract event to the shell's handler and waits for it. No handler: nothing happens. */
+  async emitContractEvent(event: string, data: unknown, request?: KibanaRequest) {
+    await this.contractShell?.onEvent?.(event, data, request ? { request } : {});
+  }
+
+  /** Logs a security-relevant action of the plugin. */
+  audit(message: string) {
+    this.logger.get('audit').info(message);
+  }
+
   /** Why the plugin cannot run, or undefined when it can. */
   public get problem(): SdkErrorBody | undefined {
+    if (this.manifestProblems.length > 0) {
+      return {
+        code: 'incompatible',
+        // The problems themselves are in Kibana's log (operator-facing), not in responses.
+        message: `plugin "${this.id}" is disabled because Kibana refused its manifest`,
+        statusCode: 503,
+        details: { reason: 'invalid_manifest' },
+      };
+    }
     if (this.negotiation.ok) return undefined;
     return {
       code: 'incompatible',
@@ -72,14 +101,27 @@ export class RegisteredPlugin {
    * process, so it is checked: unknown levels are dropped, control characters are removed (no
    * forged log lines), long messages are cut, and the context only takes well-formed segments.
    */
-  relog(record: unknown) {
+  relog(record: unknown, scopeId?: string) {
     if (!isLogRecord(record)) return false;
     const segments = (record.logger ?? '').split('.').filter((part) => LOGGER_SEGMENT.test(part));
     const logger = segments.length > 0 ? this.logger.get(...segments) : this.logger;
-    const meta =
-      record.meta || record.scopeId
-        ? ({ platform_sdk: { scope_id: record.scopeId, meta: record.meta } } as unknown as LogMeta)
+    // `scope_id` is the scope the host saw the record in (logging_v1_write), never the plugin's
+    // claim. A record queued in another scope keeps its own id as `reported_scope_id`. Records
+    // from stdout have no verified scope.
+    const reported = record.scopeId !== undefined && record.scopeId !== scopeId;
+    const timestamp =
+      typeof record['@timestamp'] === 'string' && !Number.isNaN(Date.parse(record['@timestamp']))
+        ? record['@timestamp']
         : undefined;
+    const meta = {
+      platform_sdk: {
+        ...(scopeId !== undefined ? { scope_id: scopeId } : {}),
+        ...(reported ? { reported_scope_id: record.scopeId } : {}),
+        // Kibana stamps the line when it relogs it; the plugin's own time is kept here.
+        ...(timestamp ? { timestamp } : {}),
+        ...(record.meta ? { meta: record.meta } : {}),
+      },
+    } as unknown as LogMeta;
     logger[record.level](sanitizeLogText(record.message), meta);
     return true;
   }
@@ -98,6 +140,7 @@ export class RegisteredPlugin {
       config: this.config ?? {},
       host: descriptor,
       logLevel: this.logLevel(),
+      stdoutCaptured: this.stdoutCaptured,
     };
   }
 }

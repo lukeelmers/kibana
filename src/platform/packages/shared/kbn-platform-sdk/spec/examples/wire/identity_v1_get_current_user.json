@@ -1,0 +1,44 @@
+{
+  "operationId": "identity_v1_getCurrentUser",
+  "document": "host",
+  "description": "Empty body; user is null in background scopes.",
+  "request": {},
+  "response": {
+    "status": 200,
+    "body": {
+      "user": {
+        "username": "elastic",
+        "roles": [
+          "superuser"
+        ],
+        "full_name": null,
+        "email": null,
+        "enabled": true,
+        "profile_uid": "u_1",
+        "authentication_realm": {
+          "name": "reserved",
+          "type": "reserved"
+        },
+        "lookup_realm": {
+          "name": "reserved",
+          "type": "reserved"
+        },
+        "authentication_provider": {
+          "name": "basic",
+          "type": "basic"
+        },
+        "authentication_type": "realm",
+        "elastic_cloud_user": false
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 200,
+      "description": "Background scope.",
+      "body": {
+        "user": null
+      }
+    }
+  ]
+}

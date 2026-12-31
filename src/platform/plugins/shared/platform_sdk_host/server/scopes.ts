@@ -9,7 +9,7 @@
 
 import { randomBytes } from 'crypto';
 import type { KibanaRequest } from '@kbn/core/server';
-import type { ScopeKind } from '@kbn/platform-sdk';
+import type { ScopeKind, TaskScopeData } from '@kbn/platform-sdk';
 import { generateSecret } from '@kbn/platform-sdk-node';
 
 /** How many closed scope tokens to remember, to answer `scope_closed` instead of `unauthorized`. */
@@ -30,6 +30,13 @@ export interface HostScope {
   readonly kind: ScopeKind;
   /** The end user request. Request scopes only. */
   readonly request?: KibanaRequest;
+  /** The task a background scope was opened for (tasks_v1_run). */
+  readonly task?: TaskScopeData;
+  /**
+   * The fake request Task Manager built from the task's API key. Background task scopes only; used
+   * only for `as: taskUser`, never as a request scope.
+   */
+  readonly taskRequest?: KibanaRequest;
   /** Epoch milliseconds at which the scope closes on its own. */
   readonly deadline: number;
   /** Largest host API body accepted for calls in this scope. */
@@ -42,6 +49,8 @@ export interface OpenScopeOptions {
   pluginId: string;
   kind: ScopeKind;
   request?: KibanaRequest;
+  task?: TaskScopeData;
+  taskRequest?: KibanaRequest;
   /** Scope lifetime in milliseconds. The scope closes when it elapses, even if never closed. */
   lifetimeMs: number;
   maxBodyBytes: number;
@@ -57,9 +66,20 @@ export class ScopeStore {
   /** Closed token to plugin id, so a late call can be authenticated and told `scope_closed`. */
   private readonly closed = new Map<string, string>();
 
-  openScope({ pluginId, kind, request, lifetimeMs, maxBodyBytes }: OpenScopeOptions): HostScope {
+  openScope({
+    pluginId,
+    kind,
+    request,
+    task,
+    taskRequest,
+    lifetimeMs,
+    maxBodyBytes,
+  }: OpenScopeOptions): HostScope {
     if (kind === 'request' && !request) {
       throw new Error('a request scope needs a KibanaRequest');
+    }
+    if (kind === 'request' && (task || taskRequest)) {
+      throw new Error('a task scope is a background scope');
     }
     const scope: HostScope = {
       id: randomBytes(8).toString('hex'),
@@ -67,6 +87,8 @@ export class ScopeStore {
       pluginId,
       kind,
       ...(request ? { request } : {}),
+      ...(task ? { task } : {}),
+      ...(taskRequest ? { taskRequest } : {}),
       deadline: Date.now() + lifetimeMs,
       maxBodyBytes,
       controller: new AbortController(),

@@ -1,0 +1,58 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "http.routes": "1.1"
+  },
+  "contributes": {
+    "routes": [
+      {
+        "id": "r",
+        "method": "post",
+        "path": "/api/example/r",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "example"
+          }
+        },
+        "hostValidation": true,
+        "schemas": {
+          "body": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 10
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 3
+              }
+            }
+          },
+          "query": {
+            "type": "object",
+            "properties": {
+              "dry_run": {
+                "enum": [
+                  "true",
+                  "false"
+                ]
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

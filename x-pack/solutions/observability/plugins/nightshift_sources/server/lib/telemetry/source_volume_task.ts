@@ -5,132 +5,28 @@
  * 2.0.
  */
 
-import type {
-  AnalyticsServiceStart,
-  ElasticsearchClient,
-  ISavedObjectsRepository,
-  KibanaRequest,
-  Logger,
-} from '@kbn/core/server';
+import type { KibanaRequest } from '@kbn/core/server';
 import {
   TaskCost,
   TaskPriority,
   type TaskManagerSetupContract,
   type TaskManagerStartContract,
 } from '@kbn/task-manager-plugin/server';
-import pLimit from 'p-limit';
 import {
-  NIGHTSHIFT_SOURCE_SO_TYPE,
-  type NightshiftSourceAttributes,
-} from '../../saved_objects/nightshift_source_saved_object';
-import { measureSourceVolume } from './measure_source_volume';
-import { SOURCE_VOLUME_EVENT_TYPE, type SourceVolumeEntry } from './source_volume_event';
+  reportSourceVolumes,
+  SOURCE_VOLUME_TASK_ID,
+  SOURCE_VOLUME_TASK_TYPE,
+  TASK_INTERVAL,
+  TASK_TIMEOUT,
+  type SourceVolumeTaskDeps,
+} from './report_source_volumes';
 
-export const SOURCE_VOLUME_TASK_TYPE = 'nightshiftSources:sourceVolumeTelemetry';
-export const SOURCE_VOLUME_TASK_ID = 'nightshift-sources:source-volume-telemetry';
-const TASK_INTERVAL = '24h';
-const TASK_TIMEOUT = '10m';
-const WINDOW_MS = 24 * 60 * 60 * 1000;
-const PAGE_SIZE = 100;
-const MAX_CONCURRENT_MEASUREMENTS = 5;
-
-export interface SourceVolumeTaskDeps {
-  analytics: AnalyticsServiceStart;
-  esClient: ElasticsearchClient;
-  meteringEsClient: ElasticsearchClient;
-  soRepository: ISavedObjectsRepository;
-  isServerless: boolean;
-  logger: Logger;
-}
-
-interface ConfiguredSource {
-  id: string;
-  spaceId: string;
-  attributes: Pick<NightshiftSourceAttributes, 'enabled' | 'esql' | 'type'>;
-}
-
-// Hidden type: the repository must be created with it included.
-const listSources = async (
-  soRepository: ISavedObjectsRepository,
-  signal: AbortSignal
-): Promise<ConfiguredSource[]> => {
-  const finder = soRepository.createPointInTimeFinder<NightshiftSourceAttributes>({
-    type: NIGHTSHIFT_SOURCE_SO_TYPE,
-    namespaces: ['*'],
-    perPage: PAGE_SIZE,
-    fields: ['enabled', 'esql', 'type'],
-  });
-  const sources: ConfiguredSource[] = [];
-  try {
-    for await (const { saved_objects: savedObjects } of finder.find()) {
-      signal.throwIfAborted();
-      for (const { id, attributes, namespaces } of savedObjects) {
-        sources.push({ id, spaceId: namespaces?.[0] ?? 'default', attributes });
-      }
-    }
-  } finally {
-    // The finder only closes its point in time when it reaches the last page.
-    await finder.close();
-  }
-  return sources;
-};
-
-export const reportSourceVolumes = async (
-  {
-    analytics,
-    esClient,
-    meteringEsClient,
-    soRepository,
-    isServerless,
-    logger,
-  }: SourceVolumeTaskDeps,
-  signal: AbortSignal
-): Promise<void> => {
-  const end = Date.now();
-  const window = {
-    start: new Date(end - WINDOW_MS).toISOString(),
-    end: new Date(end).toISOString(),
-  };
-
-  const sources = await listSources(soRepository, signal);
-  if (sources.length === 0) {
-    logger.debug('No source to report');
-    return;
-  }
-
-  const limit = pLimit(MAX_CONCURRENT_MEASUREMENTS);
-  const entries: SourceVolumeEntry[] = await Promise.all(
-    sources.map(({ id, spaceId, attributes: { enabled, esql, type } }) =>
-      limit(async () => {
-        signal.throwIfAborted();
-        return {
-          space_id: spaceId,
-          source_id: id,
-          source_type: type,
-          enabled,
-          ...(await measureSourceVolume({
-            esClient,
-            meteringEsClient,
-            esql,
-            isServerless,
-            window,
-            signal,
-            logger,
-          })),
-        };
-      })
-    )
-  );
-  // Do not report an event when cancellation races completed measurements.
-  signal.throwIfAborted();
-
-  analytics.reportEvent(SOURCE_VOLUME_EVENT_TYPE, {
-    window_start: window.start,
-    window_end: window.end,
-    sources: entries,
-  });
-  logger.debug(`Reported the volume of ${entries.length} source(s)`);
-};
+export {
+  reportSourceVolumes,
+  SOURCE_VOLUME_TASK_ID,
+  SOURCE_VOLUME_TASK_TYPE,
+  type SourceVolumeTaskDeps,
+} from './report_source_volumes';
 
 export const registerSourceVolumeTask = ({
   taskManager,

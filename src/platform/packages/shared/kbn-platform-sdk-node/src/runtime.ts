@@ -15,7 +15,10 @@ import {
   parseModuleVersion,
   responseFactory,
   type CallbackEnvelope,
+  type ContractInvokeRequest,
+  type ContractInvokeResponse,
   type HostInfo,
+  type LogLevel,
   type HostOperationId,
   type HostOperationTypes,
   type HttpRoutesInvokeRequest,
@@ -32,6 +35,8 @@ import {
   type PluginOperationId,
   type PluginOperationTypes,
   type SdkResponse,
+  type TasksRunRequest,
+  type TasksRunResponse,
 } from '@kbn/platform-sdk';
 import { credentialsMatch } from './auth';
 import type {
@@ -44,6 +49,7 @@ import type {
 import { ProxyElasticsearchClient, type ProxyCallContext } from './elasticsearch_client';
 import type { HostTransport } from './host_transport';
 import { createJsonLogger, stdoutLogSink, type JsonLogger, type LogSink } from './logger';
+import { SdkSavedObjectsClient, type SavedObjectsCall } from './saved_objects_client';
 
 /** Kibana's validation namespaces, so 400 messages match Kibana's own router. */
 const VALIDATION_NAMESPACES = {
@@ -55,12 +61,26 @@ const VALIDATION_NAMESPACES = {
 /** How many closed scope ids to remember, to answer `scope_closed` instead of "unknown scope". */
 const CLOSED_SCOPE_MEMORY = 1000;
 
+/** The longest delay setTimeout accepts. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
 /** With `logToHost`, a scope's queued records are sent early once this many are waiting. */
 const LOG_BATCH_SIZE = 50;
+
+/**
+ * With `logToHost`, records produced outside any scope wait here (oldest dropped past this) and
+ * are sent with the next scope's records.
+ */
+const MAX_UNSCOPED_LOGS = 1000;
+
+/** Most verbose first, as in `LOG_LEVELS`. */
+const LEVEL_ORDER: LogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
 
 interface ScopeState {
   hostUrl: string;
   token: string;
+  /** Epoch ms after which no host call is made for the scope. */
+  deadline: number;
   controller: AbortController;
   /** Records waiting for `logging_v1_write` (only with `logToHost`). */
   logs: LogRecord[];
@@ -71,9 +91,13 @@ export interface PluginRuntimeOptions {
   /** Shared secret for this plugin: verified on callbacks, sent on host calls. */
   secret: string;
   transport: HostTransport;
-  /** Receives records produced outside a scope, and every record unless `logToHost` is set. */
+  /** Receives records produced outside a scope, and every record unless logs go to the host. */
   logSink: LogSink;
-  /** Send records produced in a scope to the host with `logging_v1_write` (url placement). */
+  /**
+   * Send records to the host with `logging_v1_write` (`true`), write them to `logSink` (`false`),
+   * or follow `stdoutCaptured` from init (undefined, the default): records go to the host when
+   * Kibana does not read the process's stdout.
+   */
   logToHost?: boolean;
 }
 
@@ -92,7 +116,12 @@ export class PluginRuntime {
   private implementation?: PluginImplementation;
   private setupPromise?: Promise<void>;
   private initConfig?: { json: string };
-  private hostInfo?: HostInfo;
+  /** Init data per Kibana (`host.info.instanceId`): several Kibanas may share this process. */
+  private readonly hosts = new Map<string, { info: HostInfo; logLevel?: LogLevel }>();
+  /** From the last init, when `logToHost` is not set explicitly. */
+  private stdoutCaptured = true;
+  private unscopedLogs: LogRecord[] = [];
+  private droppedUnscopedLogs = 0;
 
   constructor(private readonly options: PluginRuntimeOptions) {
     this.manifestData = options.definition.manifest;
@@ -106,9 +135,19 @@ export class PluginRuntime {
     return this.manifestData.id;
   }
 
-  /** Whether error envelopes should carry stacks (host in dev mode). */
-  public get includeStacks() {
-    return this.hostInfo?.dev === true;
+  /**
+   * Whether an error envelope for a callback from Kibana `instanceId` may carry a stack (that Kibana
+   * runs in dev mode). Unknown instance: only if every known Kibana is in dev mode.
+   */
+  includeStacksFor(instanceId: unknown) {
+    const host = typeof instanceId === 'string' ? this.hosts.get(instanceId) : undefined;
+    if (host) return host.info.dev === true;
+    const all = [...this.hosts.values()];
+    return all.length > 0 && all.every((h) => h.info.dev === true);
+  }
+
+  private get logToHost() {
+    return this.options.logToHost ?? !this.stdoutCaptured;
   }
 
   /** Number of open scopes, for tests and diagnostics. */
@@ -156,6 +195,16 @@ export class PluginRuntime {
           body as HttpRoutesInvokeRequest,
           signal
         )) as PluginOperationTypes[K]['response'];
+      case 'tasks_v1_run':
+        return (await this.runTask(
+          body as TasksRunRequest,
+          signal
+        )) as PluginOperationTypes[K]['response'];
+      case 'contract_v1_invoke':
+        return (await this.invokeContract(
+          body as ContractInvokeRequest,
+          signal
+        )) as PluginOperationTypes[K]['response'];
       default:
         throw new PlatformSdkError('not_found', `unknown operation ${operationId}`);
     }
@@ -178,7 +227,7 @@ export class PluginRuntime {
   async init(request: PluginInitRequest): Promise<PluginInitResponse> {
     if (request?.pluginId !== this.pluginId) {
       throw new PlatformSdkError(
-        'bad_request',
+        'incompatible',
         `init is for "${request?.pluginId}", not "${this.pluginId}"`
       );
     }
@@ -204,9 +253,22 @@ export class PluginRuntime {
         'init carries a different config than the one this process was set up with; restart the process to change config'
       );
     }
-    this.hostInfo = request.host.info;
-    if (request.logLevel) {
-      this.logger.setLevel(request.logLevel);
+    // Per Kibana: dev mode and log level are decided per callback's `host.instanceId`. The logger
+    // runs at the most verbose level any Kibana asked for.
+    this.hosts.set(String(request.host?.info?.instanceId), {
+      info: request.host.info,
+      logLevel: request.logLevel,
+    });
+    const levels = [...this.hosts.values()]
+      .map((h) => h.logLevel)
+      .filter((level): level is LogLevel => level !== undefined);
+    if (levels.length > 0) {
+      this.logger.setLevel(
+        LEVEL_ORDER[Math.min(...levels.map((level) => LEVEL_ORDER.indexOf(level)))]
+      );
+    }
+    if (typeof request.stdoutCaptured === 'boolean') {
+      this.stdoutCaptured = request.stdoutCaptured;
     }
 
     if (!this.setupPromise) {
@@ -228,17 +290,19 @@ export class PluginRuntime {
       logger: this.logger,
       config: { get: () => request.config },
     });
-    const declared = (this.manifestData.contributes.routes ?? []).map((route) => route.id);
-    const implemented = Object.keys(implementation.routes ?? {});
-    const missing = declared.filter((id) => !implemented.includes(id));
-    const extra = implemented.filter((id) => !declared.includes(id));
-    if (missing.length > 0 || extra.length > 0) {
-      throw new PlatformSdkError(
-        'internal_error',
-        `route implementations do not match the manifest (missing: [${missing.join(', ')}], ` +
-          `not declared: [${extra.join(', ')}])`
-      );
-    }
+    const { contributes } = this.manifestData;
+    const declared = (contributes.routes ?? []).map((route) => route.id);
+    checkImplemented('route', declared, implementation.routes);
+    checkImplemented(
+      'task',
+      (contributes.tasks ?? []).map((task) => task.type),
+      implementation.tasks
+    );
+    checkImplemented(
+      'contract method',
+      (contributes.contractMethods ?? []).map((method) => method.name),
+      implementation.contract
+    );
     this.implementation = implementation;
     this.logger.debug('plugin set up', { routes: declared.length });
   }
@@ -316,6 +380,55 @@ export class PluginRuntime {
     });
   }
 
+  private async runTask(request: TasksRunRequest, signal?: AbortSignal): Promise<TasksRunResponse> {
+    const implementation = this.requireImplementation();
+    const type = request?.task?.type;
+    const runner = Object.hasOwn(implementation.tasks ?? {}, type)
+      ? implementation.tasks![type]
+      : undefined;
+    if (!runner) {
+      throw new PlatformSdkError('bad_request', `unknown task type "${type}"`);
+    }
+    if (request.scope?.task?.type !== type || request.scope.task.id !== request.task.id) {
+      throw new PlatformSdkError('bad_request', 'the scope was not opened for this task');
+    }
+    return this.withScope(request, 'background', signal, async (scope) => {
+      const result = (await runner(request.task, scope)) ?? {};
+      return {
+        ...(result.state !== undefined ? { state: result.state } : {}),
+        ...(result.runAt !== undefined ? { runAt: result.runAt } : {}),
+      };
+    });
+  }
+
+  private async invokeContract(
+    request: ContractInvokeRequest,
+    signal?: AbortSignal
+  ): Promise<ContractInvokeResponse> {
+    const implementation = this.requireImplementation();
+    const name = request?.method;
+    const declaration = (this.manifestData.contributes.contractMethods ?? []).find(
+      (method) => method.name === name
+    );
+    const method =
+      declaration && Object.hasOwn(implementation.contract ?? {}, name)
+        ? implementation.contract![name]
+        : undefined;
+    if (!declaration || !method) {
+      throw new PlatformSdkError('bad_request', `unknown contract method "${name}"`);
+    }
+    if (!Array.isArray(request.args)) {
+      throw new PlatformSdkError('bad_request', '"args" must be an array');
+    }
+    return this.withScope(request, declaration.scope, signal, async (scope) => {
+      try {
+        return { result: await method(request.args, scope) };
+      } catch (error) {
+        throw toContractError(error);
+      }
+    });
+  }
+
   /**
    * Opens the plugin side of the envelope's scope for the duration of `fn`. The scope's signal aborts
    * on the caller's signal (the host closed the connection) and at the deadline; a callback that
@@ -333,12 +446,18 @@ export class PluginRuntime {
       typeof host?.url !== 'string' ||
       typeof data?.id !== 'string' ||
       typeof data.token !== 'string' ||
-      data.kind !== kind
+      data.kind !== kind ||
+      !Number.isFinite(data.deadline)
     ) {
       throw new PlatformSdkError('bad_request', `the callback needs a ${kind} scope envelope`);
     }
     if (this.scopes.has(data.id)) {
       throw new PlatformSdkError('bad_request', `scope ${data.id} is already open`);
+    }
+    // A deadline already past: Kibana has stopped waiting, so nothing runs (no handler, no host
+    // call). Checked before the scope opens, as the spec requires.
+    if (data.deadline <= Date.now()) {
+      throw new PlatformSdkError('timeout', `scope ${data.id} passed its deadline`);
     }
 
     const controller = new AbortController();
@@ -350,10 +469,19 @@ export class PluginRuntime {
         pastDeadline = true;
         controller.abort();
       },
-      Math.max(0, data.deadline - Date.now())
+      // setTimeout overflows above 2^31-1 ms (Node warns and fires after 1 ms).
+      Math.min(MAX_TIMER_MS, Math.max(0, data.deadline - Date.now()))
     );
-    const state: ScopeState = { hostUrl: host.url, token: data.token, controller, logs: [] };
+    const state: ScopeState = {
+      hostUrl: host.url,
+      token: data.token,
+      deadline: data.deadline,
+      controller,
+      logs: [],
+    };
     this.scopes.set(data.id, state);
+    const soCall: SavedObjectsCall = (operationId, body) =>
+      this.callHost(operationId, body, data.id);
 
     const scope: Scope = {
       id: data.id,
@@ -365,11 +493,17 @@ export class PluginRuntime {
       ...(data.requestId !== undefined ? { requestId: data.requestId } : {}),
       locale: data.locale,
       ...(data.license !== undefined ? { license: data.license } : {}),
+      ...(data.task !== undefined ? { task: data.task } : {}),
       logger: this.logger.withScope(data.id),
       elasticsearch: {
         access: data.elasticsearch,
         asCurrentUser: this.es.forScope('currentUser', data.id),
         asInternalUser: this.es.forScope('internalUser', data.id),
+        asTaskUser: this.es.forScope('taskUser', data.id),
+        withOptions: (options) => ({
+          asCurrentUser: this.es.forScope('currentUser', data.id, options),
+          asTaskUser: this.es.forScope('taskUser', data.id, options),
+        }),
       },
       identity: {
         getCurrentUser: async () =>
@@ -378,6 +512,33 @@ export class PluginRuntime {
       licensing: {
         getLicense: async () =>
           data.license ?? (await this.callHost('licensing_v1_getLicense', {}, data.id)).license,
+      },
+      savedObjects: {
+        asCurrentUser: new SdkSavedObjectsClient('currentUser', soCall),
+        asInternalUser: new SdkSavedObjectsClient('internalUser', soCall),
+      },
+      tasks: {
+        ensureScheduled: (task) => this.callHost('tasks_v1_ensureScheduled', task, data.id),
+        removeIfExists: async (id) => {
+          await this.callHost('tasks_v1_removeIfExists', { id }, data.id);
+        },
+        runSoon: async (id) => {
+          await this.callHost('tasks_v1_runSoon', { id }, data.id);
+        },
+      },
+      telemetry: {
+        reportEvent: async (eventType, eventData) => {
+          await this.callHost('telemetry_v1_reportEvent', { eventType, data: eventData }, data.id);
+        },
+      },
+      featureFlags: {
+        getValue: async <V>(key: string) =>
+          (await this.callHost('featureFlags_v1_getValue', { key }, data.id)).value as V,
+      },
+      contract: {
+        emit: async (event, eventData) => {
+          await this.callHost('contract_v1_emit', { event, data: eventData }, data.id);
+        },
       },
     };
 
@@ -420,6 +581,11 @@ export class PluginRuntime {
           : `scope ${scopeId} is unknown`
       );
     }
+    // Checked before every host call: the deadline timer may not have fired yet.
+    if (Date.now() >= state.deadline) {
+      state.controller.abort();
+      throw new PlatformSdkError('timeout', `scope ${scopeId} passed its deadline`);
+    }
     return { hostUrl: state.hostUrl, scopeToken: state.token, signal: state.controller.signal };
   }
 
@@ -441,11 +607,23 @@ export class PluginRuntime {
     return this.options.transport.call(operationId, body, this.callContext(scopeId));
   }
 
-  /** Records produced in an open scope go to the host when `logToHost` is set; others to the sink. */
+  /**
+   * When logs go to the host: records produced in an open scope are queued on it and sent before
+   * the callback returns; records produced outside any scope (startup, timers) wait in a bounded
+   * queue and go with the next scope's records. Otherwise every record goes to the sink (stdout).
+   */
   private routeLogRecord(record: LogRecord) {
-    const state = record.scopeId !== undefined ? this.scopes.get(record.scopeId) : undefined;
-    if (!this.options.logToHost || !state) {
+    if (!this.logToHost) {
       this.options.logSink(record);
+      return;
+    }
+    const state = record.scopeId !== undefined ? this.scopes.get(record.scopeId) : undefined;
+    if (!state) {
+      this.unscopedLogs.push(record);
+      if (this.unscopedLogs.length > MAX_UNSCOPED_LOGS) {
+        this.unscopedLogs.shift();
+        this.droppedUnscopedLogs++;
+      }
       return;
     }
     state.logs.push(record);
@@ -455,6 +633,24 @@ export class PluginRuntime {
   }
 
   private async flushLogs(state: ScopeState) {
+    if (this.logToHost && this.unscopedLogs.length > 0) {
+      const dropped = this.droppedUnscopedLogs;
+      state.logs = [
+        ...(dropped > 0
+          ? [
+              {
+                '@timestamp': new Date().toISOString(),
+                level: 'warn' as const,
+                message: `${dropped} log records produced outside a scope were dropped`,
+              },
+            ]
+          : []),
+        ...this.unscopedLogs,
+        ...state.logs,
+      ];
+      this.unscopedLogs = [];
+      this.droppedUnscopedLogs = 0;
+    }
     if (state.logs.length === 0) return;
     const records = state.logs;
     state.logs = [];
@@ -503,6 +699,37 @@ function stableStringify(value: unknown): string {
     return `{${entries.join(',')}}`;
   }
   return JSON.stringify(value) ?? 'null';
+}
+
+/** Every declared id has an implementation, and nothing undeclared is implemented. */
+function checkImplemented(kind: string, declared: string[], implemented?: Record<string, unknown>) {
+  const ids = Object.keys(implemented ?? {});
+  const missing = declared.filter((id) => !ids.includes(id));
+  const extra = ids.filter((id) => !declared.includes(id));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new PlatformSdkError(
+      'internal_error',
+      `${kind} implementations do not match the manifest (missing: [${missing.join(', ')}], ` +
+        `not declared: [${extra.join(', ')}])`
+    );
+  }
+}
+
+/**
+ * A contract method failed. SDK errors pass through. An error with an HTTP status (Boom's
+ * `output.statusCode`, or `statusCode`) keeps it in `details.status`, so the shell can rethrow it
+ * with the same status and message; anything else is an `internal_error`.
+ */
+function toContractError(error: any): PlatformSdkError {
+  if (error instanceof PlatformSdkError) return error;
+  const status = error?.output?.statusCode ?? error?.statusCode;
+  const message = error instanceof Error ? error.message : String(error);
+  if (Number.isInteger(status) && status >= 400 && status <= 599) {
+    return new PlatformSdkError('internal_error', message, {
+      details: { status, ...(typeof error?.code === 'string' ? { code: error.code } : {}) },
+    });
+  }
+  return new PlatformSdkError('internal_error', message);
 }
 
 function normalizeRoute(route: RouteImplementation | RouteImplementation['handler']) {

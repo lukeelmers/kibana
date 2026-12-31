@@ -1,0 +1,19 @@
+{
+  "operationId": "savedObjects_client_v1_openPointInTime",
+  "document": "host",
+  "description": "",
+  "request": {
+    "as": "currentUser",
+    "type": "nightshift-source",
+    "keepAlive": "1m"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "id": "pit_abc"
+      }
+    }
+  },
+  "errors": []
+}

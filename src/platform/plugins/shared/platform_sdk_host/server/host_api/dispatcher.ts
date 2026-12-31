@@ -10,7 +10,9 @@
 import {
   HOST_OPERATIONS,
   PlatformSdkError,
+  declaresFeature,
   getCatalogEntry,
+  undeclaredFeatureMessage,
   type HostOperationId,
   type HostOperationTypes,
 } from '@kbn/platform-sdk';
@@ -18,12 +20,15 @@ import { credentialsMatch } from '@kbn/platform-sdk-node';
 import type { HostScope, ScopeStore } from '../scopes';
 import type { DispatchTarget, HostModule, HostServices } from './modules';
 import type { HostOperation } from './modules/types';
+import type { PluginQuotas } from './quota';
 
 export interface DispatcherDeps {
   modules: readonly HostModule[];
   getTarget(pluginId: string): DispatchTarget | undefined;
   scopes: ScopeStore;
   services: HostServices;
+  /** Per-plugin in-flight and rate quotas. None: unlimited (tests). */
+  quotas?: PluginQuotas;
 }
 
 /** Credentials presented on a host call, read from the headers only. */
@@ -46,8 +51,9 @@ export interface AuthenticatedCall {
  * listener and, directly, by the in-process backend. Authority comes from the scope table only:
  * - `authenticate` (headers only, before any body is read): the scope token must name a scope the
  *   host opened, and the secret must be that scope's plugin's secret. The module must be in `needs`.
- * - `execute`: checks the scope kind and permission the operation needs for this body, then runs
- *   the handler with Kibana's real services.
+ * - `execute`: takes 1 call from the plugin's quotas (`429 rate_limited` when over), checks the
+ *   scope kind, permission and module minor the operation needs for this body, then runs the
+ *   handler with Kibana's real services.
  */
 export class HostApiDispatcher {
   private readonly operations = new Map<
@@ -113,7 +119,19 @@ export class HostApiDispatcher {
     body: HostOperationTypes[K]['request'],
     signal?: AbortSignal
   ): Promise<HostOperationTypes[K]['response']> {
-    const { operation, target, scope } = call;
+    const release = this.deps.quotas?.acquire(call.target.id);
+    try {
+      return await this.run<K>(call, body, signal);
+    } finally {
+      release?.();
+    }
+  }
+
+  private async run<K extends HostOperationId>(
+    { operation, target, scope }: AuthenticatedCall,
+    body: HostOperationTypes[K]['request'],
+    signal?: AbortSignal
+  ): Promise<HostOperationTypes[K]['response']> {
     const needs = typeof operation.scope === 'function' ? operation.scope(body) : operation.scope;
     if (needs === 'request' && scope.kind !== 'request') {
       throw new PlatformSdkError(
@@ -130,6 +148,14 @@ export class HostApiDispatcher {
         'forbidden',
         `plugin "${target.id}" does not have the "${permission}" permission`
       );
+    }
+    for (const feature of operation.features?.(body) ?? []) {
+      if (!declaresFeature(target.manifest.needs, feature)) {
+        throw new PlatformSdkError(
+          'forbidden',
+          undeclaredFeatureMessage(target.manifest.needs, feature)
+        );
+      }
     }
     const signals = [scope.controller.signal, ...(signal ? [signal] : [])];
     return (await operation.handler(

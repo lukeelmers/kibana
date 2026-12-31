@@ -25,6 +25,8 @@ import type { HostTransport } from './host_transport';
 /** Internal headers set on child clients. The connection reads and strips them. */
 export const AS_HEADER = 'x-kbn-sdk-as';
 export const SCOPE_HEADER = 'x-kbn-sdk-scope';
+/** elasticsearch 1.2 request options, as JSON (`{ projectRouting?, secondaryAuth? }`). */
+export const OPTIONS_HEADER = 'x-kbn-sdk-es-options';
 
 /** What the connection needs to make a host call for a scope. */
 export interface ProxyCallContext {
@@ -116,6 +118,9 @@ export function createProxyConnectionClass(
         );
       }
       const context = resolve(scopeId);
+      const optionsHeader = headerValue(params.headers, OPTIONS_HEADER);
+      const esOptions: Pick<ElasticsearchRequest, 'projectRouting' | 'secondaryAuth'> =
+        optionsHeader ? JSON.parse(optionsHeader) : {};
 
       const response = await transport.call(
         'elasticsearch_v1_request',
@@ -125,6 +130,8 @@ export function createProxyConnectionClass(
           path: params.path,
           querystring: parseQuerystring(params.querystring),
           ...toWireBody(params.body, headerValue(params.headers, 'content-type')),
+          ...(esOptions.projectRouting ? { projectRouting: esOptions.projectRouting } : {}),
+          ...(esOptions.secondaryAuth ? { secondaryAuth: true } : {}),
         },
         {
           hostUrl: context.hostUrl,

@@ -11,6 +11,8 @@ import Fs from 'fs';
 import Path from 'path';
 import { execFileSync } from 'child_process';
 import { validateManifest } from '../src/manifest';
+import { HOST_OPERATIONS, PLUGIN_OPERATIONS } from '../src/protocol';
+import { compileRouteSchema } from '../src/json_schema';
 
 const SPEC_DIR = Path.resolve(__dirname, '../spec');
 const CHECK_SPEC = Path.resolve(__dirname, '../scripts/check_spec.js');
@@ -18,6 +20,14 @@ const CHECK_SPEC = Path.resolve(__dirname, '../scripts/check_spec.js');
 interface CheckResult {
   openapi: Record<string, { valid: boolean; error?: string }>;
   manifests: Record<string, { valid: boolean; errors: unknown[] }>;
+  wire: Record<string, { operation: boolean; problems: unknown[] }> & { $operations: string[] };
+  validation: Record<string, Record<string, boolean>>;
+}
+
+interface ValidationFixture {
+  namespace: string;
+  schema: Record<string, unknown>;
+  cases: Array<{ name: string; value: unknown; valid: boolean }>;
 }
 
 const examples = (dir: string) =>
@@ -63,4 +73,47 @@ describe('manifest.schema.json (Ajv) and validateManifest agree on every example
       expect(validateManifest(manifest)).not.toEqual([]);
     }
   );
+});
+
+describe('spec/examples/wire', () => {
+  const ids = Fs.readdirSync(Path.join(SPEC_DIR, 'examples', 'wire')).map(
+    (file) =>
+      JSON.parse(Fs.readFileSync(Path.join(SPEC_DIR, 'examples', 'wire', file), 'utf8'))
+        .operationId as string
+  );
+
+  it('has an example for every operation of both documents', () => {
+    expect(ids.sort()).toEqual(result.wire.$operations);
+    const bindings = [...Object.values(HOST_OPERATIONS), ...Object.values(PLUGIN_OPERATIONS)];
+    expect(bindings.length).toBe(ids.length);
+  });
+
+  it.each(ids)('%s matches the operation schemas', (id) => {
+    expect(result.wire[id]).toEqual({ operation: true, problems: [] });
+  });
+});
+
+describe('spec/examples/validation: Ajv, the fixture and Kibana route validation agree', () => {
+  const fixtures = Fs.readdirSync(Path.join(SPEC_DIR, 'examples', 'validation')).map((file) => ({
+    name: file.replace(/\.json$/, ''),
+    fixture: JSON.parse(
+      Fs.readFileSync(Path.join(SPEC_DIR, 'examples', 'validation', file), 'utf8')
+    ) as ValidationFixture,
+  }));
+
+  it.each(fixtures)('$name', ({ name, fixture }) => {
+    const validate = compileRouteSchema(fixture.schema as never, fixture.namespace);
+    for (const testCase of fixture.cases) {
+      const problem = validate(testCase.value as never);
+      expect({ case: testCase.name, ajv: result.validation[name][testCase.name] }).toEqual({
+        case: testCase.name,
+        ajv: testCase.valid,
+      });
+      expect({ case: testCase.name, kibana: problem === undefined }).toEqual({
+        case: testCase.name,
+        kibana: testCase.valid,
+      });
+      if (problem) expect(problem.startsWith(`[${fixture.namespace}`)).toBe(true);
+    }
+  });
 });

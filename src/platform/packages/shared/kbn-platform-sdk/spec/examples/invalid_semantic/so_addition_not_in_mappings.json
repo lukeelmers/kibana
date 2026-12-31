@@ -1,0 +1,41 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "savedObjects.types": "1.0"
+  },
+  "contributes": {
+    "savedObjectTypes": [
+      {
+        "name": "example-thing",
+        "namespaceType": "single",
+        "mappings": {
+          "dynamic": false,
+          "properties": {
+            "title": {
+              "type": "keyword"
+            }
+          }
+        },
+        "modelVersions": {
+          "1": {
+            "changes": []
+          },
+          "2": {
+            "changes": [
+              {
+                "type": "mappings_addition",
+                "addedMappings": {
+                  "secret": {
+                    "type": "keyword"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

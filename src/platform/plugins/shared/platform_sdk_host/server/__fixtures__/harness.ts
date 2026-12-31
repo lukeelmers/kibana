@@ -63,6 +63,7 @@ export function createHarness(options: HarnessOptions = {}) {
     getTarget: (id) => plugins.get(id),
     scopes,
     services: {
+      getTaskManager: () => undefined,
       coreStart: () => coreStart,
       getLicensing: () => licensing,
       descriptor: testDescriptor,
@@ -76,6 +77,7 @@ export function createHarness(options: HarnessOptions = {}) {
   let apiServerStarted = false;
   const callbacks = new CallbackFactory({
     scopes,
+    instanceId: 'kibana-instance-1',
     hostUrl: () => (apiServerStarted ? apiServer.url : 'in-process:'),
     getLicensing: () => licensing,
     locale: () => 'en',

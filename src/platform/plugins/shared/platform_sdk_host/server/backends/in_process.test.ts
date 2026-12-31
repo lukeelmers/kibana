@@ -195,17 +195,17 @@ describe('route registration', () => {
     const harness = createHarness();
     harness.register({
       ...testPluginManifest,
-      needs: { ...testPluginManifest.needs, tasks: '1.0' },
+      needs: { ...testPluginManifest.needs, uiSettings: '1.0' },
     });
     const response = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
     expect(response.customError).toHaveBeenCalledWith({
       statusCode: 503,
       body: {
         message:
-          'plugin "sdkTestFixture" is not compatible with this Kibana: host does not serve module "tasks"',
+          'plugin "sdkTestFixture" is not compatible with this Kibana: host does not serve module "uiSettings"',
         attributes: {
           code: 'incompatible',
-          details: { missingModules: ['tasks'], unsupportedVersions: [] },
+          details: { missingModules: ['uiSettings'], unsupportedVersions: [] },
         },
       },
     });

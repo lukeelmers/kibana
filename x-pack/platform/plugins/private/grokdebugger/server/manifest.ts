@@ -6,51 +6,15 @@
  */
 
 import type { PluginManifest } from '@kbn/platform-sdk';
+// Not `manifest.json`: Node resolves `./manifest` to a .json file before the .ts module.
+import manifestJson from './platform_sdk_manifest.json';
 
 /**
  * Platform SDK manifest of the Grok Debugger server side. Kibana registers the routes from this
  * data at setup; the handlers run wherever `platformSdkHost.placement.grokdebugger` says.
+ *
+ * The single source is `platform_sdk_manifest.json`, so a runtime in another language (e.g. the Go service)
+ * serves exactly the manifest Kibana registered: the host compares them as JSON values. The route
+ * `schemas` are documentation only; validation runs in the plugin with `requestBodySchema`.
  */
-export const manifest: PluginManifest = {
-  id: 'grokdebugger',
-  version: '1.0.0',
-  protocol: 1,
-  needs: {
-    'http.routes': '1.0',
-    elasticsearch: '1.0',
-    licensing: '1.0',
-  },
-  contributes: {
-    routes: [
-      {
-        id: 'simulate',
-        method: 'post',
-        path: '/api/grokdebugger/simulate',
-        security: {
-          authz: {
-            enabled: false,
-            reason: 'Relies on es client for authorization',
-          },
-        },
-        // Documentation only: validation runs in the plugin with `requestBodySchema`.
-        schemas: {
-          body: {
-            type: 'object',
-            required: ['pattern', 'rawEvent'],
-            properties: {
-              pattern: { type: 'string', maxLength: 10000 },
-              rawEvent: { type: 'string', maxLength: 100000 },
-              customPatterns: {
-                type: 'object',
-                propertyNames: { maxLength: 1000 },
-                additionalProperties: { type: 'string', maxLength: 10000 },
-                default: {},
-              },
-            },
-            additionalProperties: false,
-          },
-        },
-      },
-    ],
-  },
-};
+export const manifest = manifestJson as PluginManifest;

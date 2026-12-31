@@ -7,11 +7,16 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import { contractModule } from './contract';
 import { elasticsearchModule } from './elasticsearch';
+import { featureFlagsModule } from './feature_flags';
 import { hostModule } from './host';
 import { identityModule } from './identity';
 import { licensingModule } from './licensing';
 import { loggingModule } from './logging';
+import { savedObjectsModule } from './saved_objects';
+import { tasksModule } from './tasks';
+import { telemetryModule } from './telemetry';
 import type { HostModule } from './types';
 
 export type { DispatchTarget, HostCallContext, HostModule, HostServices } from './types';
@@ -23,4 +28,9 @@ export const HOST_MODULES: readonly HostModule[] = [
   elasticsearchModule,
   licensingModule,
   identityModule,
+  savedObjectsModule,
+  tasksModule,
+  telemetryModule,
+  featureFlagsModule,
+  contractModule,
 ];

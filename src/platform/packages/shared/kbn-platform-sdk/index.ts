@@ -40,7 +40,34 @@ export {
   type SdkErrorEnvelope,
 } from './src/errors';
 
-export { validateManifest, type PluginContributions, type PluginManifest } from './src/manifest';
+export {
+  MAX_TASK_TIMEOUT_MS,
+  durationToMs,
+  validateManifest,
+  type PluginContributions,
+  type PluginManifest,
+} from './src/manifest';
+
+export {
+  VERSIONED_FEATURES,
+  declaresFeature,
+  undeclaredFeatureMessage,
+  type VersionedFeatureId,
+} from './src/features';
+
+export { isInNamespace, namespacePrefixOf, namespacePrefixes } from './src/naming';
+
+export {
+  EBT_LEAF_TYPES,
+  ROUTE_SCHEMA_KEYWORDS,
+  checkRouteSchema,
+  compileEbtSchema,
+  compileRouteSchema,
+  type EbtValidator,
+  type RouteValidator,
+} from './src/json_schema';
+
+export { checkManifestCompatibility, mappingFieldTypes, stableJson } from './src/compat';
 
 export { assertJsonSerializable, jsonRoundTrip } from './src/serialization';
 
@@ -101,6 +128,7 @@ export {
   type ElasticsearchAccess,
   type ElasticsearchModule,
   type ElasticsearchPrincipal,
+  type ElasticsearchProjectRouting,
   type ElasticsearchRequest,
   type ElasticsearchResponse,
 } from './src/modules/elasticsearch';
@@ -122,3 +150,71 @@ export type {
   IdentityModule,
   Principal,
 } from './src/modules/identity';
+export {
+  SAVED_OBJECTS_ERROR_CODES,
+  SAVED_OBJECT_FIELD_PARAMETERS,
+  SAVED_OBJECT_FIELD_TYPES,
+  SAVED_OBJECT_MAPPING_LIMITS,
+  savedObjectRawId,
+  type SavedObjectAttributeSchema,
+  type SavedObjectData,
+  type SavedObjectModelVersionChange,
+  type SavedObjectModelVersionDeclaration,
+  type SavedObjectNamespaceType,
+  type SavedObjectReference,
+  type SavedObjectTypeAccess,
+  type SavedObjectTypeDeclaration,
+  type SavedObjectTypeName,
+  type SavedObjectsActor,
+  type SavedObjectsBulkCreateRequest,
+  type SavedObjectsBulkDeleteRequest,
+  type SavedObjectsBulkGetRequest,
+  type SavedObjectsBulkUpdateRequest,
+  type SavedObjectsClosePointInTimeRequest,
+  type SavedObjectsCreateRequest,
+  type SavedObjectsDeleteRequest,
+  type SavedObjectsError,
+  type SavedObjectsErrorCode,
+  type SavedObjectsFindRequest,
+  type SavedObjectsFindResult,
+  type SavedObjectsGetRequest,
+  type SavedObjectsOpenPointInTimeRequest,
+  type SavedObjectsOutcome,
+  type SavedObjectsUpdateRequest,
+} from './src/modules/saved_objects';
+export type {
+  TaskCostName,
+  TaskInstanceData,
+  TaskPriorityName,
+  TaskScopeData,
+  TaskTypeDeclaration,
+  TasksByIdRequest,
+  TasksEnsureScheduledRequest,
+  TasksEnsureScheduledResponse,
+  TasksRemoveIfExistsResponse,
+  TasksRunRequest,
+  TasksRunResponse,
+  TasksRunSoonResponse,
+} from './src/modules/tasks';
+export { TELEMETRY_MAX_EVENT_BYTES } from './src/modules/telemetry';
+export type {
+  TelemetryEventTypeDeclaration,
+  TelemetryReportEventRequest,
+  TelemetryReportEventResponse,
+} from './src/modules/telemetry';
+export type {
+  FeatureFlagDeclaration,
+  FeatureFlagType,
+  FeatureFlagValue,
+  FeatureFlagsChangedEvent,
+  FeatureFlagsGetValueRequest,
+  FeatureFlagsGetValueResponse,
+} from './src/modules/feature_flags';
+export type {
+  ContractEmitRequest,
+  ContractEmitResponse,
+  ContractEventDeclaration,
+  ContractInvokeRequest,
+  ContractInvokeResponse,
+  ContractMethodDeclaration,
+} from './src/modules/contract';

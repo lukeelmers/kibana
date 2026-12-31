@@ -1,0 +1,17 @@
+{
+  "operationId": "savedObjects_client_v1_delete",
+  "document": "host",
+  "description": "",
+  "request": {
+    "as": "internalUser",
+    "type": "nightshift-source",
+    "id": "jira"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {}
+    }
+  },
+  "errors": []
+}

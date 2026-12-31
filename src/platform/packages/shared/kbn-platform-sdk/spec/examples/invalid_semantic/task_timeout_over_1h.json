@@ -1,0 +1,17 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "tasks": "1.0"
+  },
+  "contributes": {
+    "tasks": [
+      {
+        "type": "example:t",
+        "title": "T",
+        "timeout": "9999999h"
+      }
+    ]
+  }
+}

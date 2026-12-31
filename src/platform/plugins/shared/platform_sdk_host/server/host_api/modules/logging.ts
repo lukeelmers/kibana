@@ -16,12 +16,11 @@ const MAX_RECORDS = 1000;
 /** logging@1.0: re-logs records from plugin processes whose stdout Kibana does not read. */
 export const loggingModule: HostModule = {
   name: 'logging',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'logging_v1_write',
       scope: 'any',
-      handler: ({ plugin }, body) => {
+      handler: ({ plugin, scope }, body) => {
         if (!Array.isArray(body?.records) || body.records.length > MAX_RECORDS) {
           throw new PlatformSdkError(
             'bad_request',
@@ -30,7 +29,7 @@ export const loggingModule: HostModule = {
         }
         let accepted = 0;
         for (const record of body.records) {
-          if (plugin.relog(record)) accepted++;
+          if (plugin.relog(record, scope.id)) accepted++;
         }
         return { accepted };
       },

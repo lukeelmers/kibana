@@ -1,0 +1,49 @@
+{
+  "operationId": "savedObjects_client_v1_create",
+  "document": "host",
+  "description": "",
+  "request": {
+    "as": "internalUser",
+    "type": "nightshift-source",
+    "id": "github",
+    "attributes": {
+      "name": "GitHub",
+      "enabled": true
+    },
+    "overwrite": true,
+    "refresh": "wait_for"
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "id": "github",
+        "type": "nightshift-source",
+        "attributes": {
+          "name": "GitHub",
+          "enabled": true
+        },
+        "references": [],
+        "version": "WzEsMV0=",
+        "namespaces": [
+          "default"
+        ],
+        "created_at": "2026-12-30T10:00:00.000Z",
+        "updated_at": "2026-12-30T10:00:00.000Z"
+      }
+    }
+  },
+  "errors": [
+    {
+      "status": 200,
+      "body": {
+        "error": {
+          "code": "conflict",
+          "statusCode": 409,
+          "error": "Conflict",
+          "message": "Saved object [nightshift-source/github] conflict"
+        }
+      }
+    }
+  ]
+}

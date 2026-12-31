@@ -7,6 +7,8 @@
     "common/**/*",
     "public/**/*",
     "server/**/*",
+    // *.json must be listed explicitly (https://github.com/microsoft/TypeScript/issues/25636)
+    "server/**/*.json",
     "test/scout/**/*",
     "test/scout_platform_sdk_child_process/**/*",
     "test/scout_platform_sdk_url/**/*",

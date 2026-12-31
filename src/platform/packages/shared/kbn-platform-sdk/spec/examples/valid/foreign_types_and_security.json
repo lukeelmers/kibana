@@ -1,0 +1,25 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "elasticsearch": "1.2",
+    "savedObjects.client": "1.1",
+    "tasks": "1.0"
+  },
+  "permissions": [
+    "elasticsearch.security",
+    "savedObjects.readTypes",
+    "savedObjects.writeTypes",
+    "tasks.userCredentials"
+  ],
+  "savedObjectTypeAccess": {
+    "read": [
+      "dashboard"
+    ],
+    "write": [
+      "tag"
+    ]
+  },
+  "contributes": {}
+}

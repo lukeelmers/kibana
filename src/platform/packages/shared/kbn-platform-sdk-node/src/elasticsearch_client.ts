@@ -8,11 +8,12 @@
  */
 
 import { Client, ClusterConnectionPool } from '@elastic/elasticsearch';
-import type { ElasticsearchPrincipal } from '@kbn/platform-sdk';
+import type { ElasticsearchPrincipal, ElasticsearchProjectRouting } from '@kbn/platform-sdk';
 import type { ElasticsearchClient } from './define_plugin';
 import type { HostTransport } from './host_transport';
 import {
   AS_HEADER,
+  OPTIONS_HEADER,
   SCOPE_HEADER,
   createProxyConnectionClass,
   type ProxyContextResolver,
@@ -39,8 +40,33 @@ export class ProxyElasticsearchClient {
     });
   }
 
-  /** Client acting as `as` in the scope `scopeId`. */
-  forScope(as: ElasticsearchPrincipal, scopeId: string): ElasticsearchClient {
-    return this.client.child({ headers: { [AS_HEADER]: as, [SCOPE_HEADER]: scopeId } });
+  /**
+   * Client acting as `as` in the scope `scopeId`, optionally with elasticsearch 1.2 options
+   * (cross-project routing, secondary authorization).
+   */
+  forScope(
+    as: ElasticsearchPrincipal,
+    scopeId: string,
+    options: ElasticsearchClientOptions = {}
+  ): ElasticsearchClient {
+    const hasOptions = options.projectRouting !== undefined || options.secondaryAuth === true;
+    return this.client.child({
+      headers: {
+        [AS_HEADER]: as,
+        [SCOPE_HEADER]: scopeId,
+        ...(hasOptions ? { [OPTIONS_HEADER]: JSON.stringify(options) } : {}),
+      },
+    });
   }
+}
+
+/** elasticsearch 1.2 options of a client (see `ElasticsearchRequest`). */
+export interface ElasticsearchClientOptions {
+  /** Cross-project search routing, as core's `asScoped(request, { projectRouting })`. */
+  projectRouting?: ElasticsearchProjectRouting;
+  /**
+   * Kibana's internal user with the scope's user (or task key) as secondary authorization, as
+   * core's `asSecondaryAuthUser`. Needs `elasticsearch.internalUser`.
+   */
+  secondaryAuth?: boolean;
 }

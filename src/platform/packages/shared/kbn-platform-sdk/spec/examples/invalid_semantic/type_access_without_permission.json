@@ -1,0 +1,14 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "savedObjects.client": "1.1"
+  },
+  "savedObjectTypeAccess": {
+    "write": [
+      "tag"
+    ]
+  },
+  "contributes": {}
+}

@@ -1,0 +1,44 @@
+{
+  "operationId": "savedObjects_client_v1_bulkDelete",
+  "document": "host",
+  "description": "",
+  "request": {
+    "as": "internalUser",
+    "objects": [
+      {
+        "type": "nightshift-source",
+        "id": "jira"
+      },
+      {
+        "type": "nightshift-source",
+        "id": "gone"
+      }
+    ]
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "result": {
+        "statuses": [
+          {
+            "id": "jira",
+            "type": "nightshift-source",
+            "success": true
+          },
+          {
+            "id": "gone",
+            "type": "nightshift-source",
+            "success": false,
+            "error": {
+              "code": "notFound",
+              "statusCode": 404,
+              "error": "Not Found",
+              "message": "Saved object [nightshift-source/gone] not found"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "errors": []
+}

@@ -12,7 +12,6 @@ import { defineOperation, type HostModule } from './types';
 /** Protocol-level operations (no catalog module). */
 export const hostModule: HostModule = {
   name: 'host',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'host_getDescriptor',

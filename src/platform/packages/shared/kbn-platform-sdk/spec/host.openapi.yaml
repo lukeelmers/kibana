@@ -35,9 +35,22 @@ info:
     - Every host call is aborted when its scope closes; its response is then `499 aborted` or the
       connection is closed.
 
+    Quotas: each plugin has at most `platformSdkHost.hostApi.perPlugin.maxInFlight` (100) host calls
+    in flight and a token bucket of `ratePerSecond` (1000) calls per second with `burst` (2000). Over
+    either: `429 rate_limited` with `retry-after` (seconds) and `details.retryAfterMs`. Nothing is
+    queued. The listener has 512 connections in all (connections are not attributed to a plugin
+    before their first request is authenticated): keep a bounded keep-alive pool (the Node runtime
+    keeps up to 64 per Kibana).
+
+    Module minors: a field or operation added by a module minor is only served to plugins whose
+    manifest `needs` that minor or a later one, even when the host serves it: `403 forbidden`
+    otherwise (e.g. `as: taskUser` needs `elasticsearch: "1.1"`).
+
+    Redirects: the host never answers 3xx, and clients must not follow redirects.
+
     Retries: host calls are not retried by the SDK. `elasticsearch_v1_request` may have side effects.
-    `unavailable` and `upstream_error` are the only codes where a retry can succeed, and only while
-    the scope is open.
+    `unavailable`, `upstream_error` and `rate_limited` are the only codes where a retry can succeed,
+    and only while the scope is open.
 
     Every non-2xx response body is an `ErrorEnvelope`. Status codes:
     | code | status | meaning |
@@ -53,6 +66,7 @@ info:
     | incompatible | 503 | not returned by the host API (plugin side and route responses only) |
     | unavailable | 503 | Kibana has not started yet |
     | upstream_error | 502 | Elasticsearch transport failure |
+    | rate_limited | 429 | the plugin is over its in-flight or rate quota; `retry-after` (seconds) and `details.retryAfterMs` say when to retry |
     | internal_error | 500 | anything else |
 servers:
   - url: http://127.0.0.1:{port}
@@ -81,8 +95,12 @@ paths:
       operationId: logging_v1_write
       summary: Write log records through Kibana's logger.
       description: |
-        For plugins whose stdout Kibana does not read (url placement). Records are logged under the
-        plugin's Kibana logger, plus `logger` segments. Invalid records are skipped and not counted.
+        For plugins whose stdout Kibana does not read (url placement, see `stdoutCaptured` in init).
+        Records are logged under the plugin's Kibana logger, plus `logger` segments, with the
+        record's own `@timestamp` kept as `platform_sdk.timestamp`. Kibana sets
+        `platform_sdk.scope_id` to the scope of the call; a record that names another scope (queued
+        earlier) keeps it as `platform_sdk.reported_scope_id`. Invalid records are skipped and not
+        counted.
       x-kbn-scope: any
       requestBody:
         required: true
@@ -117,6 +135,19 @@ paths:
         - `as: internalUser` needs the `elasticsearch.internalUser` permission (`x-kbn-permission`)
           and works in any scope. In protocol 1 the host proxies it as Kibana's own internal user
           (kibana_system). That is PoC grade: the target is a restricted credential owned by the plugin.
+        - `as: taskUser` (elasticsearch 1.1) needs a background scope opened for a task run whose
+          instance has credentials (`scope.task.hasCredentials`, see tasks). The host runs the request
+          with the API key Task Manager keeps for the task. In any other scope: `403 not_available`.
+        - `projectRouting` and `secondaryAuth` (elasticsearch 1.2): see `ElasticsearchRequest`.
+        - Security-sensitive endpoints need the `elasticsearch.security` permission (elasticsearch
+          1.2) with every `as`: `_security/**` and `_xpack/security/**` (except
+          `_security/_authenticate`, `_security/user/_has_privileges`, `_security/user/_privileges`),
+          `_snapshot/**`, `_slm/**`, writes to `_cluster/settings`, `_cluster/voting_config_exclusions`
+          and `_license/**`, `_nodes/**/reload_secure_settings`, `_nodes/**/shutdown`,
+          `_fleet/secret/**`, `_connector/_secret/**`. They mint or read credentials, change who can do
+          what, or can destroy or exfiltrate data beyond the plugin's own. Matching is on the decoded,
+          case-folded path; `.` and `..` segments are `400 bad_request`. Otherwise `403 forbidden`.
+        - Unknown fields are `400 bad_request`.
 
         Any HTTP response from Elasticsearch, including 4xx and 5xx, is returned with status 200 in
         `ElasticsearchResponse`, so the plugin sees exactly what Elasticsearch answered. Transport
@@ -182,10 +213,458 @@ paths:
                 type: object
                 required: [user]
                 properties:
-                  user:
+                  user: { $ref: '#/components/schemas/CurrentUser' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/get:
+    post:
+      operationId: savedObjects_client_v1_get
+      summary: Get 1 saved object.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      description: |
+        Common rules of savedObjects.client (see SavedObjectsActor): `as: currentUser` uses Kibana's
+        scoped client for the request scope's user, confined to the plugin's own types plus those it
+        declares in `savedObjectTypeAccess` (1.1); `as: internalUser` uses an internal repository
+        limited to the plugin's declared types. Saved objects outcomes (not found, conflict, refused
+        by the security extension) are data: status 200 with `error`; only their `code` is stable.
+        Unknown top-level fields are `400 bad_request`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsGetRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObject' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/bulkGet:
+    post:
+      operationId: savedObjects_client_v1_bulkGet
+      summary: Get several saved objects. Missing objects carry `error` in place.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsBulkGetRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObjectsBulkResult' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/create:
+    post:
+      operationId: savedObjects_client_v1_create
+      summary: Create a saved object.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsCreateRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObject' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/bulkCreate:
+    post:
+      operationId: savedObjects_client_v1_bulkCreate
+      summary: Create several saved objects. Failures carry `error` in place.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsBulkCreateRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObjectsBulkResult' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/update:
+    post:
+      operationId: savedObjects_client_v1_update
+      summary: 'Update a saved object. `mergeAttributes: false` replaces the attributes.'
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsUpdateRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObject' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/bulkUpdate:
+    post:
+      operationId: savedObjects_client_v1_bulkUpdate
+      summary: Update several saved objects. Failures carry `error` in place.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsBulkUpdateRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObjectsBulkResult' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/delete:
+    post:
+      operationId: savedObjects_client_v1_delete
+      summary: Delete a saved object.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsDeleteRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { type: object, additionalProperties: false }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/bulkDelete:
+    post:
+      operationId: savedObjects_client_v1_bulkDelete
+      summary: Delete several saved objects.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsBulkDeleteRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: 
                     type: object
-                    nullable: true
-                    allOf: [{ $ref: '#/components/schemas/CurrentUser' }]
+                    required: [statuses]
+                    properties:
+                      statuses:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, type, success]
+                          properties:
+                            id: { type: string }
+                            type: { type: string }
+                            success: { type: boolean }
+                            error: { $ref: '#/components/schemas/SavedObjectsError' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/find:
+    post:
+      operationId: savedObjects_client_v1_find
+      summary: Find saved objects (paging, search, KQL filter as a string, point in time).
+      description: |
+        `filter` is a KQL string that addresses attributes as `<type>.attributes.<field>` (e.g.
+        `nightshift-source.attributes.enabled: true`), and may only name types in `type`; another
+        type is an outcome `badRequest` (`This type <type> is not allowed`). `pit.id` must be a point
+        in time this plugin opened. Outcome messages are core's and may change; only `code` is
+        stable.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsFindRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: { $ref: '#/components/schemas/SavedObjectsFindResult' }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/openPointInTime:
+    post:
+      operationId: savedObjects_client_v1_openPointInTime
+      summary: Open a point in time for finding saved objects of the given types.
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsOpenPointInTimeRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: 
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/savedObjects.client@1/closePointInTime:
+    post:
+      operationId: savedObjects_client_v1_closePointInTime
+      summary: Close a point in time this plugin opened (another id is `403 forbidden`).
+      x-kbn-scope: any
+      x-kbn-scope-when: { as: currentUser, scope: request }
+      x-kbn-permission-when: { as: internalUser, permission: savedObjects.internalUser }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SavedObjectsClosePointInTimeRequest' }
+      responses:
+        '200':
+          description: The outcome. Exactly 1 of `result` and `error`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: 
+                    type: object
+                    required: [succeeded]
+                    properties:
+                      succeeded: { type: boolean }
+                  error: { $ref: '#/components/schemas/SavedObjectsError' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/tasks@1/ensureScheduled:
+    post:
+      operationId: tasks_v1_ensureScheduled
+      summary: Schedule a task of a declared type unless a task with this id exists (then update its schedule).
+      description: |
+        `type` must be a task type of the plugin's manifest (`403 forbidden` otherwise), and an
+        existing task with the (namespaced, see `id`) id must be of the plugin's types.
+        `credentials: request` needs a request scope and the `tasks.userCredentials` permission
+        (operator-allowed for remotes): Task Manager creates an API key for the end user of that
+        scope, and the task's runs get `as: taskUser`. Errors from Task Manager are `bad_request`
+        (invalid task) or `internal_error`.
+      x-kbn-scope: any
+      x-kbn-scope-when: { credentials: request, scope: request }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TasksEnsureScheduledRequest' }
+      responses:
+        '200':
+          description: The scheduled task.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task]
+                properties:
+                  task:
+                    type: object
+                    required: [id, type]
+                    properties:
+                      id: { type: string }
+                      type: { type: string }
+                      runAt: { type: string, format: date-time }
+                      schedule: { $ref: '#/components/schemas/TaskSchedule' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/tasks@1/removeIfExists:
+    post:
+      operationId: tasks_v1_removeIfExists
+      summary: Remove a task of the plugin by id. A missing task is not an error.
+      description: A task of a type the plugin did not declare is refused with `403 forbidden`.
+      x-kbn-scope: any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TasksByIdRequest' }
+      responses:
+        '200':
+          description: Removed, or there was nothing to remove.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/tasks@1/runSoon:
+    post:
+      operationId: tasks_v1_runSoon
+      summary: Ask Task Manager to run a task of the plugin as soon as possible.
+      description: '`404 not_found` for a missing task, `403 forbidden` for a task of another type.'
+      x-kbn-scope: any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TasksByIdRequest' }
+      responses:
+        '200':
+          description: The task will run soon.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: { type: string }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/telemetry@1/reportEvent:
+    post:
+      operationId: telemetry_v1_reportEvent
+      summary: Report 1 EBT event of a type declared in `contributes.telemetryEvents`.
+      description: |
+        Other event types: `403 forbidden`. The host validates `data` against the declared schema in
+        every mode (required unless `_meta.optional`, no undeclared fields, types per
+        manifest.schema.json `ebtValue`) and refuses more than 64 KiB of JSON: `400 bad_request`.
+        Kibana's analytics client then queues the event.
+      x-kbn-scope: any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventType, data]
+              additionalProperties: false
+              properties:
+                eventType: { type: string }
+                data: { type: object, additionalProperties: true }
+      responses:
+        '200':
+          description: Queued.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/featureFlags@1/getValue:
+    post:
+      operationId: featureFlags_v1_getValue
+      summary: Evaluate a flag declared in `contributes.featureFlags`, with its declared fallback.
+      description: |
+        Undeclared flags are refused with `403 forbidden`. A flag key belongs to 1 SDK plugin, and
+        plugins without a Kibana shell may only declare keys in their namespace.
+      x-kbn-scope: any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              additionalProperties: false
+              properties:
+                key: { type: string }
+      responses:
+        '200':
+          description: The current value.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key, value]
+                properties:
+                  key: { type: string }
+                  value: { $ref: '#/components/schemas/FeatureFlagValue' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/contract@1/emit:
+    post:
+      operationId: contract_v1_emit
+      summary: Emit an event declared in `contributes.contractEvents` to the plugin's Kibana shell.
+      description: |
+        The host awaits the shell's handler before answering, at most 5 s, so the shell's listeners
+        have usually run when the call returns. In a request scope the handler also gets the scope's
+        Kibana request. A plugin without a shell (or a shell without a handler) gets `{ ok: true }`
+        and nothing happens. Undeclared events: `403 forbidden`. A failing handler: `500
+        internal_error`; a slow one: `504 timeout` (it keeps running). Emit after your own write
+        committed: delivery is at most once and a failed emit does not undo the write.
+      x-kbn-scope: any
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event, data]
+              additionalProperties: false
+              properties:
+                event: { type: string }
+                data: { description: Any JSON value. }
+      responses:
+        '200':
+          description: The shell handled the event.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
         default: { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
@@ -205,6 +684,302 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorEnvelope' }
   schemas:
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, enum: [true] }
+    FeatureFlagValue:
+      oneOf: [{ type: boolean }, { type: string }, { type: number }]
+    TaskSchedule:
+      type: object
+      required: [interval]
+      properties:
+        interval: { type: string, example: 24h }
+    TasksByIdRequest:
+      type: object
+      required: [id]
+      additionalProperties: false
+      properties:
+        id: { type: string, description: 'Mapped into the plugin namespace like `TasksEnsureScheduledRequest.id`.' }
+    TasksEnsureScheduledRequest:
+      type: object
+      required: [id, type]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: |
+            Any id. Task ids live in the plugin's namespace: an id that starts with 1 of the plugin's
+            prefixes (`<id>`, kebab, snake or lower case of the plugin id, followed by `:`, `-`, `_`
+            or `.`) is used as is, unless another SDK plugin with a longer id owns it; any other id is
+            stored as `<pluginId>:<id>`. The response and later runs carry the stored id, and passing
+            it again maps to itself. So no plugin can claim or block another's task ids.
+        type: { type: string, description: A task type of the plugin's manifest. }
+        params: { type: object, additionalProperties: true }
+        state: { type: object, additionalProperties: true }
+        schedule: { $ref: '#/components/schemas/TaskSchedule' }
+        runAt: { type: string, format: date-time }
+        scope: { type: array, items: { type: string } }
+        credentials:
+          type: string
+          enum: [none, request]
+          description: |
+            `request` needs a request scope and the `tasks.userCredentials` permission: Task Manager
+            creates an API key for the scope's user, and every run gets a task scope with a delegated
+            user (`as: taskUser`). The key keeps the user's privileges after the session ends, and
+            after the user is deleted, until the task is removed or the key invalidated. Kibana logs
+            each such scheduling. Default `none` (runs get a plain background scope).
+        regenerateApiKey: { type: boolean, description: 'With `credentials: request`, replace the key of an existing task.' }
+    SavedObjectsActor:
+      type: string
+      enum: [currentUser, internalUser]
+      description: |
+        `currentUser`: Kibana's scoped client for the request scope's end user (request scopes only).
+        Only the plugin's own types, plus (savedObjects.client 1.1) the types the manifest lists in
+        `savedObjectTypeAccess.read` (read operations: get, bulkGet, find, points in time; needs
+        `savedObjects.readTypes`) and `savedObjectTypeAccess.write` (every operation; needs
+        `savedObjects.writeTypes`). The user's own privileges still apply. Hidden types are included
+        only when they are among those. `internalUser`: an internal repository limited to the
+        plugin's own declared types; needs the `savedObjects.internalUser` permission; any scope.
+        Other types: `403 forbidden`.
+    SavedObjectsRefresh:
+      oneOf: [{ type: boolean }, { type: string, enum: [wait_for] }]
+    SavedObjectReference:
+      type: object
+      required: [type, id, name]
+      properties:
+        type: { type: string }
+        id: { type: string }
+        name: { type: string }
+    SavedObjectsError:
+      type: object
+      description: A saved objects outcome that is not a success. Switch on `code`.
+      required: [code, statusCode, error, message]
+      properties:
+        code:
+          type: string
+          enum: [notFound, conflict, forbidden, badRequest, unsupportedType, tooManyRequests, entityTooLarge, unavailable, general]
+        statusCode: { type: integer }
+        error: { type: string, description: 'HTTP reason phrase, e.g. Not Found.' }
+        message: { type: string }
+    SavedObject:
+      type: object
+      required: [id, type, attributes, references]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        attributes: { type: object, additionalProperties: true }
+        references: { type: array, items: { $ref: '#/components/schemas/SavedObjectReference' } }
+        version: { type: string, description: Optimistic concurrency token. }
+        namespaces: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        created_by: { type: string }
+        updated_by: { type: string }
+        managed: { type: boolean }
+        coreMigrationVersion: { type: string }
+        typeMigrationVersion: { type: string }
+        error: { $ref: '#/components/schemas/SavedObjectsError' }
+    SavedObjectsBulkResult:
+      type: object
+      required: [saved_objects]
+      properties:
+        saved_objects: { type: array, items: { $ref: '#/components/schemas/SavedObject' } }
+    SavedObjectsFindResult:
+      type: object
+      required: [saved_objects, total, page, per_page]
+      properties:
+        saved_objects:
+          type: array
+          items:
+            allOf:
+              - { $ref: '#/components/schemas/SavedObject' }
+              - type: object
+                properties:
+                  score: { type: number }
+                  sort: { type: array, items: {} }
+        total: { type: integer }
+        page: { type: integer }
+        per_page: { type: integer }
+        pit_id: { type: string }
+    SavedObjectsGetRequest:
+      type: object
+      required: [as, type, id]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        type: { type: string }
+        id: { type: string }
+        namespace: { type: string, description: 'internalUser only: space id; default space when absent.' }
+    SavedObjectsBulkGetRequest:
+      type: object
+      required: [as, objects]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        objects:
+          type: array
+          items:
+            type: object
+            required: [type, id]
+            additionalProperties: false
+            properties:
+              type: { type: string }
+              id: { type: string }
+              namespaces: { type: array, items: { type: string } }
+              fields: { type: array, items: { type: string } }
+        namespace: { type: string }
+    SavedObjectsCreateRequest:
+      type: object
+      required: [as, type, attributes]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        type: { type: string }
+        attributes: { type: object, additionalProperties: true }
+        id: { type: string }
+        overwrite: { type: boolean }
+        version: { type: string }
+        references: { type: array, items: { $ref: '#/components/schemas/SavedObjectReference' } }
+        namespace: { type: string }
+        initialNamespaces: { type: array, items: { type: string } }
+        refresh: { $ref: '#/components/schemas/SavedObjectsRefresh' }
+    SavedObjectsBulkCreateRequest:
+      type: object
+      required: [as, objects]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        objects:
+          type: array
+          items:
+            type: object
+            required: [type, attributes]
+            additionalProperties: false
+            properties:
+              type: { type: string }
+              attributes: { type: object, additionalProperties: true }
+              id: { type: string }
+              version: { type: string }
+              references: { type: array, items: { $ref: '#/components/schemas/SavedObjectReference' } }
+              initialNamespaces: { type: array, items: { type: string } }
+        overwrite: { type: boolean }
+        namespace: { type: string }
+        refresh: { $ref: '#/components/schemas/SavedObjectsRefresh' }
+    SavedObjectsUpdateRequest:
+      type: object
+      required: [as, type, id, attributes]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        type: { type: string }
+        id: { type: string }
+        attributes: { type: object, additionalProperties: true }
+        version: { type: string }
+        references: { type: array, items: { $ref: '#/components/schemas/SavedObjectReference' } }
+        mergeAttributes: { type: boolean, description: '`false` replaces the attributes. Default true.' }
+        upsert: { type: object, additionalProperties: true }
+        namespace: { type: string }
+        refresh: { $ref: '#/components/schemas/SavedObjectsRefresh' }
+    SavedObjectsBulkUpdateRequest:
+      type: object
+      required: [as, objects]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        objects:
+          type: array
+          items:
+            type: object
+            required: [type, id, attributes]
+            additionalProperties: false
+            properties:
+              type: { type: string }
+              id: { type: string }
+              attributes: { type: object, additionalProperties: true }
+              version: { type: string }
+              references: { type: array, items: { $ref: '#/components/schemas/SavedObjectReference' } }
+              namespace: { type: string }
+              mergeAttributes: { type: boolean }
+        namespace: { type: string }
+        refresh: { $ref: '#/components/schemas/SavedObjectsRefresh' }
+    SavedObjectsDeleteRequest:
+      type: object
+      required: [as, type, id]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        type: { type: string }
+        id: { type: string }
+        force: { type: boolean }
+        namespace: { type: string }
+        refresh: { $ref: '#/components/schemas/SavedObjectsRefresh' }
+    SavedObjectsBulkDeleteRequest:
+      type: object
+      required: [as, objects]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        objects:
+          type: array
+          items:
+            type: object
+            required: [type, id]
+            additionalProperties: false
+            properties:
+              type: { type: string }
+              id: { type: string }
+        force: { type: boolean }
+        namespace: { type: string }
+        refresh: { $ref: '#/components/schemas/SavedObjectsRefresh' }
+    SavedObjectsTypeOrTypes:
+      oneOf: [{ type: string }, { type: array, items: { type: string }, minItems: 1 }]
+    SavedObjectsFindRequest:
+      type: object
+      required: [as, type]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        type: { $ref: '#/components/schemas/SavedObjectsTypeOrTypes' }
+        page: { type: integer, minimum: 1 }
+        perPage: { type: integer, minimum: 0 }
+        sortField: { type: string }
+        sortOrder: { type: string, enum: [asc, desc] }
+        fields: { type: array, items: { type: string } }
+        search: { type: string, description: simple_query_string syntax. }
+        searchFields: { type: array, items: { type: string } }
+        defaultSearchOperator: { type: string, enum: [AND, OR] }
+        filter: { type: string, description: KQL. Kuery node trees are not part of the contract. }
+        hasReference:
+          oneOf:
+            - { type: object, required: [type, id], properties: { type: { type: string }, id: { type: string } } }
+            - type: array
+              items: { type: object, required: [type, id], properties: { type: { type: string }, id: { type: string } } }
+        namespaces: { type: array, items: { type: string }, description: '["*"] for every space.' }
+        pit:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string }
+            keepAlive: { type: string, example: 2m }
+        searchAfter: { type: array, items: {} }
+    SavedObjectsOpenPointInTimeRequest:
+      type: object
+      required: [as, type]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        type: { $ref: '#/components/schemas/SavedObjectsTypeOrTypes' }
+        keepAlive: { type: string, example: 2m }
+        namespaces: { type: array, items: { type: string } }
+    SavedObjectsClosePointInTimeRequest:
+      type: object
+      required: [as, id]
+      additionalProperties: false
+      properties:
+        as: { $ref: '#/components/schemas/SavedObjectsActor' }
+        id: { type: string }
     ErrorEnvelope:
       type: object
       description: |
@@ -230,6 +1005,7 @@ components:
                 - incompatible
                 - unavailable
                 - upstream_error
+                - rate_limited
                 - internal_error
             message: { type: string }
             statusCode: { type: integer }
@@ -298,7 +1074,11 @@ components:
         signature: { type: string, description: Changes whenever the license changes. }
     Principal:
       type: object
-      description: The end user of a request scope, as plain data. Never a credential.
+      nullable: true
+      description: |
+        The end user of a request scope, as plain data. Never a credential. null in background
+        scopes and on routes without authentication. (Nullable on the component itself: in OpenAPI
+        3.0 `nullable` next to `allOf` or `$ref` does not admit null.)
       required: [username]
       properties:
         username: { type: string }
@@ -309,17 +1089,37 @@ components:
       description: |
         Where to call back while serving this callback. The plugin keeps no host address between
         callbacks: several Kibanas may call the same plugin, and a Kibana may restart on a new port.
-      required: [url, protocol]
+      required: [url, protocol, instanceId]
       properties:
         url: { type: string, description: Base URL of the host API., example: 'http://127.0.0.1:43123' }
         protocol: { type: integer, example: 1 }
+        instanceId:
+          type: string
+          description: |
+            Server UUID of the Kibana that sent the callback (equals `host.info.instanceId` of its
+            init). Several Kibanas may share 1 plugin process: key per-Kibana state (dev mode, log
+            level, negotiated modules) by it, never by "the last init".
+          example: 5b2de169-2785-441b-ae8c-186a1936b17d
     ScopeEnvelope:
       type: object
       description: |
         The scope a callback runs in. A scope is opened by the host for exactly 1 callback and
         closes when the first of these happens: the callback returns, the end user request is
         aborted, `deadline` passes. Host calls made in a closed scope fail with `410 scope_closed`.
-        Request scopes carry the end user; background scopes (lifecycle, events) have no user.
+        3 kinds, by what the host can do for them:
+        - request (`kind: request`): 1 Kibana request. Carries the end user (`principal`); `as:
+          currentUser` works and uses that user's credentials, which stay in Kibana.
+        - background (`kind: background`, no `task.hasCredentials`): lifecycle, events, tasks without
+          credentials. No user at all: `currentUser` and identity calls are `403 not_available`.
+        - task with a delegated user (`kind: background`, `task.hasCredentials: true`): a run of a task
+          scheduled with `credentials: request`. Still no `principal`, but `as: taskUser` acts as the
+          user who scheduled it, through an API key Task Manager keeps. That key outlives the user's
+          session (and the user, until it is invalidated): this is how Task Manager works for
+          in-process plugins too, made explicit here by the `tasks.userCredentials` permission.
+        Envelope fields (`principal`, `space`, `task`) are hints for the plugin and never authorization
+        input: all authority comes from host calls, which Kibana checks against its own scope table.
+        A scope id is unique while open: a runtime refuses a callback whose scope id is already open
+        with `400 bad_request`.
       required: [id, token, kind, deadline, principal, locale, elasticsearch]
       properties:
         id: { type: string, description: Correlation id. Not a credential; safe to log., example: 4f1c2a9be07d3a51 }
@@ -330,12 +1130,13 @@ components:
             `kbn-sdk-scope` header of every host call made for this callback. Never log it.
           pattern: '^[A-Za-z0-9_-]{43}$'
         kind: { type: string, enum: [request, background] }
-        deadline: { type: integer, description: Epoch milliseconds. Abort work at this time. }
-        principal:
-          description: The end user, or null (background scope, route without authentication).
-          nullable: true
-          type: object
-          allOf: [{ $ref: '#/components/schemas/Principal' }]
+        deadline:
+          type: integer
+          description: |
+            Epoch milliseconds. Abort work at this time. A runtime checks it before running the
+            handler and before every host call: past it, answer `504 timeout` and make no host
+            call. Absolute time: Kibana and the plugin need synchronized clocks (NTP).
+        principal: { $ref: '#/components/schemas/Principal' }
         space: { type: string, description: Space id. Request scopes only. }
         requestId: { type: string, description: 'Kibana request id, for log correlation. Request scopes only.' }
         locale: { type: string, description: Locale Kibana renders messages in., example: en }
@@ -343,6 +1144,17 @@ components:
           description: License snapshot at dispatch. Present when the manifest needs licensing.
           allOf: [{ $ref: '#/components/schemas/LicenseSnapshot' }]
         elasticsearch: { $ref: '#/components/schemas/ElasticsearchAccess' }
+        task: { $ref: '#/components/schemas/TaskScope' }
+    TaskScope:
+      type: object
+      description: The task a background scope was opened for (tasks_v1_run only).
+      required: [id, type, hasCredentials]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        hasCredentials:
+          type: boolean
+          description: 'Task Manager keeps an API key for the task, so `as: taskUser` works in this scope (a task with a delegated user, see `ScopeEnvelope`).'
     ElasticsearchAccess:
       oneOf:
         - type: object
@@ -364,7 +1176,10 @@ components:
       required: [as, method, path]
       additionalProperties: false
       properties:
-        as: { type: string, enum: [currentUser, internalUser] }
+        as:
+          type: string
+          enum: [currentUser, internalUser, taskUser]
+          description: '`taskUser` since elasticsearch 1.1. Refused (`403 forbidden`) when the manifest needs a lower minor.'
         method: { type: string, enum: [GET, POST, PUT, DELETE, HEAD, PATCH] }
         path: { type: string, pattern: '^/', example: /_ingest/pipeline/_simulate }
         querystring:
@@ -378,6 +1193,32 @@ components:
           type: array
           description: Body of NDJSON endpoints (`_bulk`, `_msearch`), 1 JSON value per line. Not together with `body`.
           items: {}
+        projectRouting:
+          description: |
+            elasticsearch 1.2. Cross-project search routing for `currentUser` and `taskUser`, as core's
+            `asScoped(request, { projectRouting })`: `space` routes to the active space's project
+            routing expression, `expression` passes `value` verbatim (e.g. `_alias:*` for every linked
+            project). Effective on CPS-enabled serverless projects only. Not with `internalUser`
+            (always origin only).
+          oneOf:
+            - type: object
+              required: [mode]
+              additionalProperties: false
+              properties:
+                mode: { type: string, enum: [space] }
+            - type: object
+              required: [mode, value]
+              additionalProperties: false
+              properties:
+                mode: { type: string, enum: [expression] }
+                value: { type: string, minLength: 1, maxLength: 1024 }
+        secondaryAuth:
+          type: boolean
+          description: |
+            elasticsearch 1.2. Run as Kibana's internal user with the scope's user (`currentUser`) or
+            the task's API key (`taskUser`) as secondary authorization, as core's
+            `asSecondaryAuthUser` (e.g. `_metering/stats` on serverless). Needs
+            `elasticsearch.internalUser`. Not with `internalUser`.
     ElasticsearchResponse:
       type: object
       required: [statusCode, headers]
@@ -391,6 +1232,7 @@ components:
           description: Parsed JSON body, or a string when the body is not JSON. Absent for HEAD.
     CurrentUser:
       type: object
+      nullable: true
       required:
         - username
         - roles

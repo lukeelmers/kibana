@@ -1,0 +1,324 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "savedObjects.types": "1.0"
+  },
+  "contributes": {
+    "savedObjectTypes": [
+      {
+        "name": "example-thing",
+        "namespaceType": "single",
+        "mappings": {
+          "dynamic": false,
+          "properties": {
+            "f0": {
+              "type": "keyword"
+            },
+            "f1": {
+              "type": "keyword"
+            },
+            "f2": {
+              "type": "keyword"
+            },
+            "f3": {
+              "type": "keyword"
+            },
+            "f4": {
+              "type": "keyword"
+            },
+            "f5": {
+              "type": "keyword"
+            },
+            "f6": {
+              "type": "keyword"
+            },
+            "f7": {
+              "type": "keyword"
+            },
+            "f8": {
+              "type": "keyword"
+            },
+            "f9": {
+              "type": "keyword"
+            },
+            "f10": {
+              "type": "keyword"
+            },
+            "f11": {
+              "type": "keyword"
+            },
+            "f12": {
+              "type": "keyword"
+            },
+            "f13": {
+              "type": "keyword"
+            },
+            "f14": {
+              "type": "keyword"
+            },
+            "f15": {
+              "type": "keyword"
+            },
+            "f16": {
+              "type": "keyword"
+            },
+            "f17": {
+              "type": "keyword"
+            },
+            "f18": {
+              "type": "keyword"
+            },
+            "f19": {
+              "type": "keyword"
+            },
+            "f20": {
+              "type": "keyword"
+            },
+            "f21": {
+              "type": "keyword"
+            },
+            "f22": {
+              "type": "keyword"
+            },
+            "f23": {
+              "type": "keyword"
+            },
+            "f24": {
+              "type": "keyword"
+            },
+            "f25": {
+              "type": "keyword"
+            },
+            "f26": {
+              "type": "keyword"
+            },
+            "f27": {
+              "type": "keyword"
+            },
+            "f28": {
+              "type": "keyword"
+            },
+            "f29": {
+              "type": "keyword"
+            },
+            "f30": {
+              "type": "keyword"
+            },
+            "f31": {
+              "type": "keyword"
+            },
+            "f32": {
+              "type": "keyword"
+            },
+            "f33": {
+              "type": "keyword"
+            },
+            "f34": {
+              "type": "keyword"
+            },
+            "f35": {
+              "type": "keyword"
+            },
+            "f36": {
+              "type": "keyword"
+            },
+            "f37": {
+              "type": "keyword"
+            },
+            "f38": {
+              "type": "keyword"
+            },
+            "f39": {
+              "type": "keyword"
+            },
+            "f40": {
+              "type": "keyword"
+            },
+            "f41": {
+              "type": "keyword"
+            },
+            "f42": {
+              "type": "keyword"
+            },
+            "f43": {
+              "type": "keyword"
+            },
+            "f44": {
+              "type": "keyword"
+            },
+            "f45": {
+              "type": "keyword"
+            },
+            "f46": {
+              "type": "keyword"
+            },
+            "f47": {
+              "type": "keyword"
+            },
+            "f48": {
+              "type": "keyword"
+            },
+            "f49": {
+              "type": "keyword"
+            },
+            "f50": {
+              "type": "keyword"
+            },
+            "f51": {
+              "type": "keyword"
+            },
+            "f52": {
+              "type": "keyword"
+            },
+            "f53": {
+              "type": "keyword"
+            },
+            "f54": {
+              "type": "keyword"
+            },
+            "f55": {
+              "type": "keyword"
+            },
+            "f56": {
+              "type": "keyword"
+            },
+            "f57": {
+              "type": "keyword"
+            },
+            "f58": {
+              "type": "keyword"
+            },
+            "f59": {
+              "type": "keyword"
+            },
+            "f60": {
+              "type": "keyword"
+            },
+            "f61": {
+              "type": "keyword"
+            },
+            "f62": {
+              "type": "keyword"
+            },
+            "f63": {
+              "type": "keyword"
+            },
+            "f64": {
+              "type": "keyword"
+            },
+            "f65": {
+              "type": "keyword"
+            },
+            "f66": {
+              "type": "keyword"
+            },
+            "f67": {
+              "type": "keyword"
+            },
+            "f68": {
+              "type": "keyword"
+            },
+            "f69": {
+              "type": "keyword"
+            },
+            "f70": {
+              "type": "keyword"
+            },
+            "f71": {
+              "type": "keyword"
+            },
+            "f72": {
+              "type": "keyword"
+            },
+            "f73": {
+              "type": "keyword"
+            },
+            "f74": {
+              "type": "keyword"
+            },
+            "f75": {
+              "type": "keyword"
+            },
+            "f76": {
+              "type": "keyword"
+            },
+            "f77": {
+              "type": "keyword"
+            },
+            "f78": {
+              "type": "keyword"
+            },
+            "f79": {
+              "type": "keyword"
+            },
+            "f80": {
+              "type": "keyword"
+            },
+            "f81": {
+              "type": "keyword"
+            },
+            "f82": {
+              "type": "keyword"
+            },
+            "f83": {
+              "type": "keyword"
+            },
+            "f84": {
+              "type": "keyword"
+            },
+            "f85": {
+              "type": "keyword"
+            },
+            "f86": {
+              "type": "keyword"
+            },
+            "f87": {
+              "type": "keyword"
+            },
+            "f88": {
+              "type": "keyword"
+            },
+            "f89": {
+              "type": "keyword"
+            },
+            "f90": {
+              "type": "keyword"
+            },
+            "f91": {
+              "type": "keyword"
+            },
+            "f92": {
+              "type": "keyword"
+            },
+            "f93": {
+              "type": "keyword"
+            },
+            "f94": {
+              "type": "keyword"
+            },
+            "f95": {
+              "type": "keyword"
+            },
+            "f96": {
+              "type": "keyword"
+            },
+            "f97": {
+              "type": "keyword"
+            },
+            "f98": {
+              "type": "keyword"
+            },
+            "f99": {
+              "type": "keyword"
+            },
+            "f100": {
+              "type": "keyword"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -8,7 +8,7 @@
  */
 
 /**
- * elasticsearch@1
+ * elasticsearch@1 (1.1)
  *
  * The wire contract is 1 generic operation, `elasticsearch_v1_request`: the plugin describes an
  * Elasticsearch HTTP request and the host executes it with the scoped (current user) or internal
@@ -18,6 +18,9 @@
  * - `as: internalUser` needs the `elasticsearch.internalUser` permission in the manifest (and, for a
  *   plugin without a Kibana plugin shell, in the operator's allowlist). It runs as the Kibana system
  *   user, which is PoC-grade: the target design is a restricted credential owned by the plugin.
+ * - `as: taskUser` (1.1) needs a background scope opened for a task run whose instance has
+ *   credentials (`scope.task.hasCredentials`). It runs with the API key Task Manager keeps for the
+ *   task. Elsewhere it fails with `not_available`.
  *
  * `direct` mode is specified and not implemented: Kibana would grant the plugin a short-lived
  * Elasticsearch credential for the scope and the plugin would call Elasticsearch itself.
@@ -27,8 +30,11 @@
  * existing call sites such as `client.ingest.simulate(...)` stay unchanged.
  */
 
-/** Who the request runs as. `currentUser` requires a request scope. */
-export type ElasticsearchPrincipal = 'currentUser' | 'internalUser';
+/**
+ * Who the request runs as. `currentUser` requires a request scope, `taskUser` (1.1) a task scope
+ * with credentials.
+ */
+export type ElasticsearchPrincipal = 'currentUser' | 'internalUser' | 'taskUser';
 
 /** Tells the plugin how to reach Elasticsearch in a scope. */
 export type ElasticsearchAccess =
@@ -56,7 +62,22 @@ export interface ElasticsearchRequest {
   body?: unknown;
   /** Request body for NDJSON endpoints (e.g. `_bulk`, `_msearch`): 1 JSON value per line. */
   bulkBody?: unknown[];
+  /**
+   * elasticsearch 1.2. Cross-project search routing for `currentUser` and `taskUser` requests, as
+   * core's `asScoped(request, { projectRouting })`. Effective only on CPS-enabled serverless
+   * projects; elsewhere Kibana drops it. `internalUser` requests are always origin only.
+   */
+  projectRouting?: ElasticsearchProjectRouting;
+  /**
+   * elasticsearch 1.2. Run as Kibana's internal user with the scope's user (`currentUser`) or the
+   * task's API key (`taskUser`) as secondary authorization, as core's `asSecondaryAuthUser`. Needs
+   * the `elasticsearch.internalUser` permission.
+   */
+  secondaryAuth?: boolean;
 }
+
+/** `space`: the routing configured for the request's space. `expression`: a raw expression. */
+export type ElasticsearchProjectRouting = { mode: 'space' } | { mode: 'expression'; value: string };
 
 /**
  * Response of `elasticsearch_v1_request`. Any HTTP response from Elasticsearch, including 4xx and 5xx,

@@ -1,0 +1,18 @@
+{
+  "operationId": "plugin_getManifest",
+  "document": "plugin",
+  "description": "GET, no body. Compared with the configured manifest as a JSON value (key order and whitespace do not matter).",
+  "response": {
+    "status": 200,
+    "body": {
+      "id": "grokdebugger",
+      "version": "1.0.0",
+      "protocol": 1,
+      "needs": {
+        "http.routes": "1.0",
+        "licensing": "1.0"
+      }
+    }
+  },
+  "errors": []
+}

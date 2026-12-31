@@ -1,0 +1,101 @@
+{
+  "description": "A query with numbers, an enum and a oneOf. Kibana passes query values as strings, so a plugin that validates itself must coerce the same way; host validation sees the parsed query.",
+  "namespace": "request query",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*$"
+      },
+      "sort": {
+        "enum": [
+          "asc",
+          "desc"
+        ]
+      },
+      "tag": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10
+          }
+        ]
+      }
+    }
+  },
+  "invalidResponse": {
+    "status": 400,
+    "body": {
+      "statusCode": 400,
+      "error": "Bad Request",
+      "message": "[request query.<field>]: <reason> (wording not normative)"
+    }
+  },
+  "cases": [
+    {
+      "name": "empty",
+      "value": {},
+      "valid": true
+    },
+    {
+      "name": "all fields",
+      "value": {
+        "page": "2",
+        "sort": "asc",
+        "tag": [
+          "a",
+          "b"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "name": "bad page",
+      "value": {
+        "page": "0"
+      },
+      "valid": false
+    },
+    {
+      "name": "bad enum",
+      "value": {
+        "sort": "up"
+      },
+      "valid": false
+    },
+    {
+      "name": "oneOf none",
+      "value": {
+        "tag": 3
+      },
+      "valid": false
+    },
+    {
+      "name": "too many",
+      "value": {
+        "tag": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+          "8",
+          "9",
+          "10",
+          "11"
+        ]
+      },
+      "valid": false
+    }
+  ]
+}

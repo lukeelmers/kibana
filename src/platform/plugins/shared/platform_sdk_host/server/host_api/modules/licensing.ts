@@ -14,7 +14,6 @@ import { defineOperation, type HostModule } from './types';
 /** licensing@1.0: the current license as plain data. */
 export const licensingModule: HostModule = {
   name: 'licensing',
-  version: '1.0',
   operations: [
     defineOperation({
       operationId: 'licensing_v1_getLicense',

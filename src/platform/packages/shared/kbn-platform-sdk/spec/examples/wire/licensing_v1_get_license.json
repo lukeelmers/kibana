@@ -1,0 +1,20 @@
+{
+  "operationId": "licensing_v1_getLicense",
+  "document": "host",
+  "description": "Empty body.",
+  "request": {},
+  "response": {
+    "status": 200,
+    "body": {
+      "license": {
+        "isAvailable": true,
+        "isActive": true,
+        "type": "platinum",
+        "status": "active",
+        "uid": "f1c4e1d2",
+        "signature": "a1b2c3"
+      }
+    }
+  },
+  "errors": []
+}

@@ -53,7 +53,11 @@ export function createJsonLogger({
   const state = { level };
 
   const build = (ctx: string, scope?: string): JsonLogger => {
-    const write = (recordLevel: LogLevel, message: string | Error, meta?: Record<string, unknown>) => {
+    const write = (
+      recordLevel: LogLevel,
+      message: string | Error,
+      meta?: Record<string, unknown>
+    ) => {
       if (LOG_LEVELS.indexOf(recordLevel) < LOG_LEVELS.indexOf(state.level)) {
         return;
       }
@@ -63,7 +67,9 @@ export function createJsonLogger({
         level: recordLevel,
         message: formatted.message,
         ...(ctx ? { logger: ctx } : {}),
-        ...(formatted.meta && Object.keys(formatted.meta).length > 0 ? { meta: formatted.meta } : {}),
+        ...(formatted.meta && Object.keys(formatted.meta).length > 0
+          ? { meta: formatted.meta }
+          : {}),
         ...(scope ? { scopeId: scope } : {}),
       });
     };

@@ -1,0 +1,44 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "savedObjects.types": "1.0"
+  },
+  "contributes": {
+    "savedObjectTypes": [
+      {
+        "name": "example-thing",
+        "namespaceType": "single",
+        "mappings": {
+          "dynamic": false,
+          "properties": {
+            "a": {
+              "properties": {
+                "b": {
+                  "properties": {
+                    "c": {
+                      "properties": {
+                        "d": {
+                          "properties": {
+                            "e": {
+                              "properties": {
+                                "f": {
+                                  "type": "keyword"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

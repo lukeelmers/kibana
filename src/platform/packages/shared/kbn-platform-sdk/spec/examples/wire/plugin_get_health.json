@@ -1,0 +1,27 @@
+{
+  "operationId": "plugin_getHealth",
+  "document": "plugin",
+  "description": "GET, no body. Probed on a separate connection pool.",
+  "response": {
+    "status": 200,
+    "body": {
+      "status": "ok",
+      "pluginId": "nightshiftSources",
+      "version": "1.0.0",
+      "protocol": 1,
+      "initialized": true
+    }
+  },
+  "errors": [
+    {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "incompatible",
+          "message": "plugin is not ready",
+          "statusCode": 503
+        }
+      }
+    }
+  ]
+}
