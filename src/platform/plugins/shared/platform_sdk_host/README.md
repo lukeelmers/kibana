@@ -25,13 +25,22 @@ setup(core: CoreSetup, { platformSdkHost }: { platformSdkHost: PlatformSdkHostSe
 }
 ```
 
-The shell holds no manifest content. Kibana reads the manifest file at setup: the bundled one, or the `manifestPath` of a `url` or `command` placement that runs a separately shipped release. When it connects to a process, it checks by hash that the process is that artifact; another release is `incompatible` and retried every `incompatibleRetryInterval`, so deploying the matching release recovers without a restart. A new manifest needs a Kibana restart.
+The shell holds no manifest content. Kibana reads the manifest file at setup: the bundled one, or the `manifestPath` of a `url` or `command` placement that runs a separately shipped release. When it connects to a process, it checks by hash that the process serves that same manifest; another release is `incompatible` and retried every `incompatibleRetryInterval`, so deploying the matching release recovers without a restart. A new manifest needs a Kibana restart.
 
 For a plugin whose shell keeps a setup/start contract for other Kibana plugins, `registerPlugin` takes `contract: { methods, events, onEvent }` (the methods the shell forwards and the events it handles, which the manifest must declare, and the event handler) and returns a handle whose `invoke(method, args, { request })` calls the plugin's contract methods.
 
-`registerPlugin` must be called during setup. The manifest is validated (JSON Schema plus cross-field rules) and negotiated against the host's module versions; an invalid manifest is refused and logged, and its routes answer `503 incompatible` with `details.reason: "invalid_manifest"`; an incompatible one keeps its routes, which answer `503 incompatible` with the reasons.
+`registerPlugin` must be called during setup. Admission (`server/admission.ts`) negotiates the protocol first, then validates as far as the host understands the manifest: JSON Schema, cross-field rules, names, routes and permissions. A manifest refused for any reason (invalid, incompatible, a route that collides) registers nothing: no saved object types, tasks, EBT event types or real routes. Its routes answer `503 incompatible` with `details.reason` (`invalid_manifest`, `incompatible`) through placeholders. A placeholder is only registered at a path the plugin may own (under `/api/<id>` or `/internal/<id>`, a route of the manifest bundled with Kibana, or any path of a bundled manifest) and where it collides with nothing; otherwise that path answers 404.
 
-Operators see each SDK plugin's state in Kibana's status API and in `GET /internal/platform_sdk/plugins` (superuser): placement, manifest source and hash, state, negotiated module versions and last error, plus manifests refused before registration.
+Routes are registered in the host's `start()`, after every plugin's setup, because only then are all routers known. Each SDK route is first claimed in a never-listening hapi server seeded with the routes already registered on the shell routers and the host router, so a collision refuses the plugin (with the conflicting route in the reason) instead of failing Kibana's `http.start()`. Kibana cannot see routes on routers it did not create, so a remote whose id is also a Kibana plugin's id can still collide under `/api/<id>`.
+
+The trust level depends on where the manifest comes from:
+- bundled (the shell's `bundled.manifestPath`): reviewed with Kibana, so naming and R10 problems are warnings;
+- release (a placement's `manifestPath`): untrusted. Every rule is an error, except what the bundled manifest already has (names, routes outside the owned prefix, R10 problems). Its permissions must be in the placement's `allowPermissions`, or in the bundled manifest's permissions when that is not set;
+- remote (`platformSdkHost.remotes`): untrusted. Every rule is an error and permissions must be in `allowPermissions`.
+
+A missing or unreadable `manifestPath`, or one with another id, refuses the plugin at setup (routes of the bundled manifest answer 503). The file is read once, at setup: a change while Kibana runs has no effect until a restart. The path must be absolute.
+
+Operators see each SDK plugin's state in Kibana's status API and in `GET /internal/platform_sdk/plugins` (superuser): placement, manifest source and hash (the source path is only shown here and in logs, never in end-user responses or `/api/status`), state, negotiated module versions and last error, plus manifests refused before registration.
 
 A plugin with no Kibana plugin shell (any language) is declared in `kibana.yml`. Its routes must be under `/api/<id>` or `/internal/<id>`, and it only gets the permissions the operator allows:
 
@@ -48,7 +57,7 @@ platformSdkHost.remotes:
 ```yaml
 platformSdkHost:
   placement:
-    grokdebugger: child_process          # in_process (default) | child_process | { url, secret, manifestPath? } | { command, args, manifestPath? }
+    grokdebugger: child_process          # in_process (default) | child_process | { url, secret, manifestPath?, allowPermissions? } | { command, args, manifestPath?, allowPermissions? }
   hostApi:
     host: 127.0.0.1                      # loopback only; not Kibana's public server
     port: 0                              # ephemeral
@@ -58,12 +67,13 @@ platformSdkHost:
     maxRestarts: 10
     healthCheckInterval: 10s             # 0 disables the liveness check
     maxOldSpaceSize: 512                 # optional, MB
-    perPlugin: { maxInFlight: 256, ratePerSecond: 5000, burst: 10000 }   # quota defaults, 1 bucket per plugin
+    perPlugin: { maxInFlight: 256, ratePerSecond: 5000, burst: 10000, maxConnections: 128 }   # quota defaults, 1 bucket per plugin
     quotas: { myPlugin: { maxInFlight: 64 } }                         # per-plugin overrides
   requestReadyTimeout: 30s               # how long a request waits for a starting plugin
   incompatibleRetryInterval: 30s         # retry of a process refused at connect
   taskUnavailableRetryDelay: 1m          # task runs while the plugin is unreachable (no attempt used)
-  taskIncompatibleRetryDelay: 1h         # task runs while the plugin is refused (no attempt used)
+  taskIncompatibleRetryDelay: 5m         # task runs while the plugin is refused (no attempt used)
+  urlProbeInterval: 30s                  # liveness and manifest hash check of a ready url plugin
   callbackTimeout: 2m                    # callback deadline when the route sets no idleSocket timeout
   maxScopeLifetime: 10m                  # upper bound for every scope
 ```

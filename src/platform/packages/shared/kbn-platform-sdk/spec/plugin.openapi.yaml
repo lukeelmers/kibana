@@ -46,18 +46,28 @@ info:
     Lifecycle, for every Kibana that connects:
     1. `GET /v1/health` answers 200.
     2. `GET /v1/manifest`: must be the manifest Kibana loaded at start (the manifest file shipped
-       with the artifact, see the README "Versioning"). Kibana compares them by hash:
-       `sha256:` + SHA-256 of the canonical JSON (object keys sorted at every level, no whitespace).
+       with the release, see the README "Versioning"). Kibana compares them by hash: `sha256:` +
+       lowercase hex SHA-256 of the UTF-8 bytes of the manifest canonicalized with RFC 8785, the
+       JSON Canonicalization Scheme (JCS: keys sorted by UTF-16 code units, no whitespace,
+       ECMAScript string escaping and number formatting). Test vectors:
+       `spec/examples/canonical_json/vectors.json`. The hash identifies the manifest, not the code:
+       2 builds with the same manifest are the same to Kibana, and the shared secret is what keeps
+       other processes out.
        Another hash is `incompatible` with `details.reason: manifest_mismatch` and both hashes:
        routes answer `503 incompatible` (no retry-after) and Kibana retries the connection every
        `platformSdkHost.incompatibleRetryInterval` (30 s), so deploying the matching release recovers
        without a restart. A new manifest is never hot: it needs a Kibana restart.
+       A `url` plugin is not supervised by Kibana, so Kibana repeats this check once ready: every
+       `platformSdkHost.urlProbeInterval` (30 s), and when a callback finds the plugin unavailable.
+       Runtimes must answer a scoped callback whose envelope names a `host.instanceId` that has not
+       called init on this process with `503 unavailable` (even when another Kibana did), so a
+       Kibana that reaches a replaced process checks it before using it.
     3. `POST /v1/init`: negotiated module versions, config, host descriptor, log level. Init is only
        negotiation and config: it is safe to repeat (reconnect, Kibana restart, several Kibanas). The
        plugin runs its own setup once, at the first init. A later init with a different config must
        fail with `incompatible` (restart the process to change config).
-    4. `POST /v1/start` in a background scope. Runs on every connect: make it idempotent. Before the
-       first init completes, every scoped callback answers `503 unavailable`. `unavailable` is
+    4. `POST /v1/start` in a background scope. Runs on every connect: make it idempotent. Until that
+       Kibana's init completes (`host.instanceId`), its scoped callbacks answer `503 unavailable`. `unavailable` is
        reserved for this: never pass a failed host call's `unavailable` through (Kibana would
        reconnect); a handler failure is `500 internal_error`.
     5. Callbacks: `POST /v1/http.routes@1/invoke`, `POST /v1/events`.
@@ -120,8 +130,8 @@ info:
 
     Errors: every non-2xx response body is an `ErrorEnvelope`. A handler failure is `500
     internal_error`; Kibana turns it into its usual 500 for the end user. `timeout` only at the
-    deadline, `aborted` only when Kibana closed the connection, `unavailable` only before the first
-    init. Stacks only when the calling Kibana's `host.info.dev` is true.
+    deadline, `aborted` only when Kibana closed the connection, `unavailable` only to a Kibana that
+    has not called init. Stacks only when the calling Kibana's `host.info.dev` is true.
 servers:
   - url: http://127.0.0.1:{port}
     variables:
@@ -298,13 +308,15 @@ paths:
         - The run was delivered and failed (error response, timeout, connection lost mid-run): a
           failed attempt. Task Manager retries up to the declared `maxAttempts`; a recurring task keeps
           its schedule. A process killed after its side effects therefore sees the run again.
-        - The plugin is refused (incompatible, invalid manifest): not an attempt either; the run is
-          rescheduled after `platformSdkHost.taskIncompatibleRetryDelay` (1h). Logged once per state.
+        - The plugin is refused: not an attempt either. Refused at connect (another release, failed
+          negotiation): rescheduled after `platformSdkHost.incompatibleRetryInterval` (30 s), when
+          Kibana retries the connection. Refused at start, or stored state newer than declared:
+          after `platformSdkHost.taskIncompatibleRetryDelay` (5 min). Logged once per state.
         State versions: when the task type declares `stateSchemaVersion`, `task.stateSchemaVersion` is
         the version of the stored `state` (absent for state stored before versioning), and the response
-        must carry the declared version in `stateSchemaVersion` (another value fails the run). A stored
-        version above the declared one is never sent: the run waits, as incompatible, for a release
-        that declares it.
+        must carry the declared version in `stateSchemaVersion` (another value, or none, fails the
+        run). A stored version above the declared one is never sent: the run waits, as incompatible,
+        for a release that declares it, and the stored state keeps its version across those retries.
         An unknown task type must be refused with `400 bad_request`.
       x-kbn-scope: background
       requestBody:

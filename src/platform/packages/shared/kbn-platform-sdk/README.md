@@ -105,7 +105,7 @@ Implicit modules (`logging`, `config`) are available to every plugin without a `
   | `savedObjects.writeTypes` | savedObjects.client (1.1) | every operation on the types in `savedObjectTypeAccess.write` as the current user |
   | `tasks.userCredentials` | tasks | `credentials: request` (an API key for the end user, kept by Task Manager) |
 
-  For `platformSdkHost.remotes` the operator must also list the permission in `allowPermissions`.
+  For `platformSdkHost.remotes` the operator must also list the permission in `allowPermissions`; for a placement with `manifestPath` (a separately shipped release), in the placement's `allowPermissions`, or, when that is not set, in the permissions of the manifest bundled with Kibana. A manifest that asks for a permission outside that list is refused.
 - `events` lists host events the plugin wants (`licensing.changed`, `featureFlags.changed`).
 - Each contribution kind, permission and event type is owned by a module, and that module must be in `needs`.
 - Route `security` is required and uses core's shape. Disabling authz requires a reason. Route ids are unique, and so are method and path pairs.
@@ -129,11 +129,23 @@ Implicit modules (`logging`, `config`) are available to every plugin without a `
 | R7 | a field added by a module minor (e.g. `hostValidation`, `savedObjectTypeAccess`) needs that minor in `needs` |
 | R8 | host-validated route schemas use only the supported keywords |
 | R9 | `savedObjectTypeAccess.read`/`write` and `savedObjects.readTypes`/`writeTypes` go together; no own types listed |
-| R10 | rolling upgrade (`checkRollingUpgradeRules`): an attribute a later model version makes required, but an earlier one did not have, breaks nodes still on the earlier release. A problem for remotes, a warning for plugins with a Kibana shell |
+| R10 | rolling upgrade (`checkRollingUpgradeRules`): model version N may only require an attribute that model version N-1 already declares in `schemas.attributes.properties` (add it as optional first, require it 1 model version later). Model version 1 is exempt. An error for remotes and `manifestPath` releases, a warning for manifests bundled with Kibana |
 
-**Admission.** The host checks each manifest before it registers anything of it, in this order: negotiation (protocol and `needs`), the schema, then every other rule, reporting all problems of all categories at once. A plugin whose manifest is invalid, collides with another SDK plugin (id, saved object type, task type, EBT event type, feature flag key), or breaks the naming rule (remotes only) is disabled alone: its routes answer `503 incompatible` with `details.reason: "invalid_manifest"` (or `"incompatible"` when negotiation failed), the reasons are logged once, and Kibana keeps running. When the manifest is too broken to register routes from, the routes it declares that parse still answer that `503`, instead of `404`. A registration that Kibana itself refuses (e.g. a saved object type a Kibana plugin already registered) disables that plugin the same way. Refused manifests are listed by the introspection route (see "Operating SDK plugins").
+**Admission.** The host checks each manifest before it registers anything of it, in this order: the protocol (a manifest of another protocol is refused with that reason alone, since the host cannot read it), then the schema and the cross-field rules (a structurally invalid manifest is refused with those problems), then `needs`, collisions with other SDK plugins (id, saved object type, task type, EBT event type, feature flag key), R10, the naming rule, and for manifests Kibana does not ship, route ownership and permissions. All problems found are reported at once. A manifest refused for any reason registers nothing: no saved object types, tasks, EBT event types or routes. The reasons are logged once, the plugin's routes answer `503 incompatible` with `details.reason: "invalid_manifest"` (or `"incompatible"` when negotiation failed) where the host can register a placeholder safely (see below), and Kibana keeps running. Refused manifests are listed by the introspection route (see "Operating SDK plugins").
 
-**Naming rule.** Names in Kibana-wide registries (saved object types, EBT event types, feature flag keys, task ids) must be in the plugin's namespace: equal to 1 of its prefixes, or a prefix followed by `:`, `-`, `_` or `.`. The prefixes of `nightshiftSources` are `nightshiftSources`, `nightshift-sources`, `nightshift_sources` and `nightshiftsources`. Kibana refuses other names for remotes; plugins with a Kibana plugin shell (in this repository) may keep older names, and the host logs them. Names in `needs` that the host does not know are not a validation error: negotiation reports them as missing, so a newer plugin gets a clear `incompatible` answer from an older Kibana.
+How strict admission is depends on where the manifest comes from:
+
+| Source | Trust | Naming, R10, routes outside `/api/<id>` and `/internal/<id>` | Permissions |
+| --- | --- | --- | --- |
+| bundled with Kibana (`registerPlugin({ bundled })`) | reviewed with Kibana | warnings | as declared |
+| a placement's `manifestPath` (separately shipped release of a plugin with a shell) | untrusted | errors, except what the bundled manifest already has (names, method and path pairs, R10 problems) | within the placement's `allowPermissions`, or the bundled manifest's permissions when that is not set |
+| `platformSdkHost.remotes` | untrusted | errors | within `allowPermissions` |
+
+Routes are registered when the host starts, after every plugin's setup. Each route is first claimed in a never-listening hapi server seeded with the routes already on the plugin shells' routers and the host's router, so it fails exactly where Kibana's HTTP server would. A route that collides refuses its plugin (the reason names the other route) instead of stopping Kibana's start. Placeholders for refused plugins go through the same check, and are only registered under the plugin's own prefixes or at paths of the manifest bundled with Kibana; a placeholder that would collide is skipped, so that path answers `404`. Kibana cannot see routes on routers it did not create, so a remote whose id equals a Kibana plugin's id can still collide under `/api/<id>`.
+
+A registration that Kibana itself refuses (e.g. a saved object type a Kibana plugin already registered) disables that plugin the same way. Not registering a refused plugin's saved object types has a consequence for upgrades: documents of a type no plugin registers are unknown to core's migration, and core stops a migration over unknown types unless `migrations.discardUnknownObjects` lists them. Fix the manifest before upgrading Kibana.
+
+**Naming rule.** Names in Kibana-wide registries (saved object types, EBT event types, feature flag keys, task ids) must be in the plugin's namespace: equal to 1 of its prefixes, or a prefix followed by `:`, `-`, `_` or `.`. The prefixes of `nightshiftSources` are `nightshiftSources`, `nightshift-sources`, `nightshift_sources` and `nightshiftsources`. Kibana refuses other names for remotes and `manifestPath` releases (a release may keep a name its bundled manifest already has); manifests bundled with Kibana may keep older names, and the host logs them. Names in `needs` that the host does not know are not a validation error: negotiation reports them as missing, so a newer plugin gets a clear `incompatible` answer from an older Kibana.
 
 ## Wire protocol
 
@@ -183,11 +195,11 @@ Transport rules, both directions:
 - Servers should bound the time to read a request body, and must not put a whole-request deadline on callbacks: a route may legitimately run until its `scope.deadline` (up to `maxScopeLifetime`).
 - Strings are UTF-8. Kibana forwards strings as JSON gave them, which can include lone surrogates (`"\ud800"`), although I-JSON forbids them; a runtime should replace them with U+FFFD or refuse the request with `400`.
 
-Error mapping on the plugin side: a handler failure is `500 internal_error`. `timeout` and `aborted` only at the deadline or on disconnect. `unavailable` is reserved for "not initialized": before the first init every scoped callback answers `503 unavailable`, and Kibana reconnects (health, manifest, init, start) when it sees one, so a plugin must never pass a failed host call's `unavailable` through (the Node runtime turns one that escapes a handler into `500 internal_error` with `details.cause: "unavailable"`). `incompatible` means negotiation failed.
+Error mapping on the plugin side: a handler failure is `500 internal_error`. `timeout` and `aborted` only at the deadline or on disconnect. `unavailable` is reserved for "not initialized": a scoped callback from a Kibana (`host.instanceId`) that has not called init on this process answers `503 unavailable`, even when another Kibana did, and Kibana reconnects (health, manifest, init, start) when it sees one, so a plugin must never pass a failed host call's `unavailable` through (the Node runtime turns one that escapes a handler into `500 internal_error` with `details.cause: "unavailable"`). `incompatible` means negotiation failed.
 
 Availability: after a plugin was ready once and its connection is lost, Kibana answers its routes at once with `503 unavailable` and `retry-after: 1` while it reconnects every second; it waits up to `requestReadyTimeout` only during the first start. Task runs in that window are rescheduled (see tasks).
 
-Refusals: a process Kibana refuses at connect (another release than the manifest Kibana loaded, a failed negotiation at init) makes the plugin `incompatible`. Its routes answer `503 incompatible` with the reason in `details` and no `retry-after` (retrying soon does not help), and Kibana tries the connection again every `incompatibleRetryInterval` (30s): deploying the matching release recovers the plugin without restarting Kibana. The refusal is logged once per distinct reason.
+Refusals: a process Kibana refuses at connect (another release than the manifest Kibana loaded, a failed negotiation at init) makes the plugin `incompatible`. Its routes answer `503 incompatible` with the reason in `details` and no `retry-after` (retrying soon does not help), and Kibana tries the connection again every `incompatibleRetryInterval` (30s): deploying the matching release recovers the plugin without restarting Kibana. The refusal is logged once per distinct reason. A ready `url` plugin is not supervised by Kibana, so Kibana probes it: health and the manifest hash every `urlProbeInterval` (30s), and again when a callback answers `unavailable`. A process swapped for another release is refused at the next probe; when the swap shows up as `unavailable` on a request, that request already gets `503 incompatible`. A `child_process` plugin that keeps refusing (another manifest, failed negotiation) is restarted with backoff (the retry interval, doubled per refusal, at most 10 times it) and given up after `maxRestarts`; its state then says so, and a crash loop is reported as such.
 
 Errors use 1 envelope everywhere, `{"error":{"code","message","statusCode?","details?"}}`. Elasticsearch responses are data: any HTTP response from Elasticsearch comes back as `200` with `{statusCode, headers, body}`. The Node runtime wraps this in the official `@elastic/elasticsearch` client, so plugin code sees the usual `ResponseError`.
 
@@ -201,7 +213,7 @@ These modules let a plugin with saved objects, a background task, telemetry and 
 
 **tasks.** Task Manager stays in Kibana. Each declared task type becomes a Task Manager definition whose runner waits until the plugin is ready, opens a background scope with `scope.task`, calls `tasks_v1_run`, and returns `{ state, runAt }`. Task Manager's cancellation (the type's `timeout`) closes the scope, which aborts the callback and any host call in flight. A failed attempt is retried by Task Manager up to `maxAttempts`. Runs are at least once: make them idempotent. The returned `state` is at most 1 MiB, and a declared `timeout` above the host's `maxScopeLifetime` is capped (logged).
 
-Retry policy. When the plugin cannot be reached (not ready, reconnecting, or the call was never delivered), the attempt is rescheduled after `taskUnavailableRetryDelay` (1m) without consuming an attempt, the same way Task Manager treats its own credential retries. When the plugin is refused (incompatible, invalid manifest), runs are rescheduled after `taskIncompatibleRetryDelay` (1h), also without an attempt. Either condition is logged once per task type until it changes. Errors the plugin returns, and calls that may have reached it, consume an attempt.
+Retry policy. When the plugin cannot be reached (not ready, reconnecting, or the call was never delivered), the attempt is rescheduled after `taskUnavailableRetryDelay` (1m) without consuming an attempt, the same way Task Manager treats its own credential retries. When the plugin is refused at connect (another release, failed negotiation), runs are rescheduled after `incompatibleRetryInterval` (30s), the interval at which Kibana retries the connection, so tasks resume as soon as routes do. When the plugin was refused at start, or the stored task state is newer than the declared version, runs are rescheduled after `taskIncompatibleRetryDelay` (5m). Neither uses an attempt. The rescheduling never re-validates the stored state, so a rollback guard keeps the newer state version across retries. Either condition is logged once per task type until it changes. Errors the plugin returns, and calls that may have reached it, consume an attempt.
 
 Task state versions. A task type may declare `stateSchemaVersion: <n>`. Kibana stores the version with the state (Task Manager's `stateVersion`), passes the stored version to the run as `task.stateSchemaVersion`, and expects the run to return state at the declared version (`stateSchemaVersion` in the response; another value fails the run). The plugin migrates older state itself, so the schema Kibana registers accepts any object. A run whose stored state is newer than the declared version (a rollback) is not run: the state is kept and the run is rescheduled as incompatible until a release that declares that version is deployed. Without `stateSchemaVersion` nothing is versioned and the plugin owns compatibility.
 
@@ -230,7 +242,7 @@ There are 4 independent version numbers.
 - **Protocol** (`1`, an integer) covers transport, authentication, lifecycle and the envelope. It changes rarely.
 - **Module versions** (`"<major>.<minor>"`) cover each module's operations and types. A minor adds things (an operation, an optional field). A major breaks them, and its operations get new ids and paths (`elasticsearch_v2_request`, `/v1/elasticsearch@2/...`). A host may serve several majors of a module side by side, e.g. `elasticsearch: ["2.0", "1.3"]`.
 - **Plugin version** is the plugin's own semver.
-- **Manifest identity** is the hash of the manifest: `sha256:` and the SHA-256 of `canonicalJson(manifest)` (keys sorted at every level, no whitespace). It identifies a release artifact.
+- **Manifest identity** is the hash of the manifest: `sha256:` and the lowercase hex SHA-256 of `canonicalJson(manifest)`, which is RFC 8785 (JCS). It identifies the manifest of a release; 2 builds that serve the same manifest have the same identity.
 
 **Negotiation.** A need is satisfied by a served version with the same major and an equal or higher minor: a plugin built against `elasticsearch@1.2` runs on a host serving `1.3`, and does not run on a host serving only `1.1` or `2.0`. `negotiate(manifest, hostDescriptor)` checks the protocol and every need, and returns the version used for each module or all the reasons it failed. On a mismatch the host logs the reasons once, answers the plugin's routes with `503` and an `incompatible` envelope, and Kibana keeps running. The plugin repeats the check at init.
 
@@ -250,12 +262,27 @@ There are 4 independent version numbers.
 - For a plugin bundled with the Kibana build (`in_process`, `child_process`, or `url`/`command` without `manifestPath`), from the bundled manifest file (`registerPlugin({ bundled: { manifestPath } })`).
 - For a separately shipped artifact (`url` or `command` placement with `manifestPath`, and `remotes`), from that file, which comes with the artifact.
 
-When Kibana connects, it compares the process's `GET /v1/manifest` with the manifest it loaded by hash: the same hash means the same artifact. Another hash is `incompatible` (`details.reason: "manifest_mismatch"`, both hashes), retried every `incompatibleRetryInterval`. A new manifest is never hot: Kibana registers routes, saved object types, tasks and EBT events at setup, from data, so a new manifest needs a new release (artifact and manifest file together) and a Kibana restart. A process of a new release deployed before that restart is refused until Kibana restarts with its manifest. Node plugins write their manifest file with `node <entry> --print-manifest > manifest.json` at build time.
+When Kibana connects, it compares the process's `GET /v1/manifest` with the manifest it loaded by hash (SHA-256 of the RFC 8785 canonical JSON, vectors in `spec/examples/canonical_json/vectors.json`): the same hash means the same manifest. It says nothing about the code, so 2 builds with the same manifest pass; the shared secret is what keeps other processes out. Another hash is `incompatible` (`details.reason: "manifest_mismatch"`, both hashes), retried every `incompatibleRetryInterval`. A new manifest is never hot: Kibana registers routes, saved object types, tasks and EBT events at setup, from data, so a new manifest needs a new release (artifact and manifest file together) and a Kibana restart. A process of a new release deployed before that restart is refused until Kibana restarts with its manifest. Node plugins write their manifest file with `node <entry> --print-manifest > manifest.json` at build time.
 
-**The N-1 / N+1 promise.** For a plugin released against Kibana version N (built against the module versions N serves, conformance kit passing against N's spec):
+**The N-1 / N+1 rule (designed).** This is the rule Kibana's changes are meant to follow. For a plugin released against Kibana version N (built against the module versions N serves, conformance kit passing against N's spec):
 - It runs on N+1 unchanged. Kibana N+1 serves every major N serves at the same or a higher minor; a major is dropped only after it was deprecated in at least 1 earlier minor line, and N+1's release notes say so.
 - It runs on N-1 when every need's minor is served by N-1. To support N-1, build against N-1's module versions (the lowest line in the host matrix) and run the conformance kit against N-1's spec. Kibana N-1 refuses fields and operations of later minors (R7), with a reason naming the module.
 - Saved object model versions and task state versions only go forward: a release that declares a lower model version than the cluster migrated to, or a lower task state version than stored, is refused rather than run.
+
+Nothing enforces the deprecation window in code. It relies on review of changes to the catalog and the specs.
+
+**What has been run (tested).** No Kibana release has shipped this SDK, so every data point is between commits of the PoC branch, days apart. Each is 1 run of 1 plugin:
+
+| Case | Plugin process | Kibana | What was checked | Result |
+| --- | --- | --- | --- | --- |
+| older runtime, newer host | Node runtime of an earlier commit (`131525de73af`), nightshift | this branch at `d3a26242c07e`, manifest from `manifestPath` | routes, saved objects, contract, task run with state, grok | worked |
+| newer runtime, older host | Node runtime of this round (after `d3a26242c07e`), grok, as a `url` service | unmodified host at `e9f8a0b1064c` (9 commits earlier, before manifest hashes, `manifestPath` and per-instance init) | simulate 200 with and without custom patterns, body validation 400, Elasticsearch error 400, process restart while Kibana runs (503 with `retry-after: 1`, then 200 after reconnect) | worked, no changes needed |
+| newer runtime, Kibana base 1 month older | this branch, nightshift and grok | upstream 1 month older with this branch's SDK and host cherry-picked | same list as the first row | worked (this checks Kibana core skew; the host code was the same) |
+| future plugins, current host | probe manifests needing protocol 2, a module major 2.0, a newer minor, unknown modules | this branch | negotiation | each refused with the module, needed and served versions; Kibana kept running |
+
+Unit and integration tests cover negotiation, side by side majors (a fixture module with major 2 as an adapter over major 1), unknown envelope fields, manifest hash comparison, rollback refusal for task state, and the saved object drift check.
+
+Not run: a Go plugin on an older host, a plugin with saved object types or tasks on an older host, any pair 2 or more Kibana minors apart, the deprecation and removal of a module major across Kibana lines, and a host matrix run of the conformance kit against an older spec folder.
 
 What a release must record (next to the artifact):
 - plugin id and version, and the manifest hash;
@@ -264,8 +291,7 @@ What a release must record (next to the artifact):
 - the host matrix it was checked against (Kibana versions or spec revisions) and the conformance kit output for each;
 - whether it introduces a required attribute or a new task state version (such a release cannot be rolled back).
 
-Limits, honestly:
-- The promise is a rule for Kibana's own changes. Nothing enforces the deprecation window in code; it relies on review of changes to the catalog and the specs.
+Known limits:
 - Manifest changes need a Kibana restart, so a plugin's release train is bound to Kibana restarts for anything that changes registration (routes, types, tasks, events, flags). Code-only releases with the same manifest deploy without one.
 - Rollbacks across a saved object model version or a task state version are refused. The data stays; the older release does not run.
 - 1 manifest per Kibana fleet: Kibanas running different releases of a plugin refuse each other's saved object migrations (see "Saved objects outside the repo").
@@ -275,9 +301,9 @@ Limits, honestly:
 
 Each SDK plugin has a state: `registered`, `refused` (the manifest was refused at setup), `starting`, `ready`, `reconnecting`, `incompatible` (refused at connect, retried), `failed` or `stopped`. It is reported:
 - as the plugin's Kibana service status (shells call `core.status.set(handle.status$)`): `available` when ready, `degraded` otherwise, with the state and the reason in `meta`; the host plugin's own status summarizes all SDK plugins;
-- by `GET /internal/platform_sdk/plugins` (superuser): per plugin the placement, the manifest Kibana loaded (source and hash), the state and since when, the last error, `needs` and the negotiated module versions; plus the manifests refused before they could be registered (unreadable, or structurally invalid) with their problems.
+- by `GET /internal/platform_sdk/plugins` (superuser): per plugin the placement, the manifest Kibana loaded (source and hash), the state and since when, the last error, `needs` and the negotiated module versions; plus the manifests refused (unreadable, invalid, incompatible, colliding) with their problems and the error their routes answer. The manifest's file path appears only there and in Kibana's logs: end-user responses and `/api/status` do not carry it.
 
-Quotas, per plugin and per Kibana: `platformSdkHost.hostApi.perPlugin` sets the defaults (`maxInFlight` 256, `ratePerSecond` 5000, `burst` 10000) and `platformSdkHost.hostApi.quotas.<pluginId>` overrides them for 1 plugin. Each plugin has its own bucket.
+Quotas, per plugin and per Kibana: `platformSdkHost.hostApi.perPlugin` sets the defaults (`maxInFlight` 256, `ratePerSecond` 5000, `burst` 10000) and `platformSdkHost.hostApi.quotas.<pluginId>` overrides them for 1 plugin. Each plugin has its own bucket. A host call takes its in-flight slot before its body is read, so slow uploads count against the plugin that sends them. Connections are attributed to a plugin at their first authenticated request; a plugin holds at most `perPlugin.maxConnections` (128) of the listener's 512, and a request on a connection over that gets `429` and the connection is closed. Connections that never authenticate are not attributed to anyone, so a local process can still hold listener connections until the 10 s header timeout closes them.
 
 ## Security model
 
@@ -314,7 +340,7 @@ Limits of this model, by design for the PoC:
 
 Everything needed is in `spec/` and this README. `spec/examples/wire` has a request and response for every operation. A conforming plugin:
 
-1. Ships a manifest file with the artifact that validates against `spec/manifest.schema.json` and the cross-field rules above (`spec/examples/` has valid and invalid cases). Kibana is authoritative: a runtime may skip schema validation. Serve that same manifest from `GET /v1/manifest`: Kibana compares the 2 by hash of the canonical JSON, so key order and whitespace do not matter, but every value does.
+1. Ships a manifest file with the artifact that validates against `spec/manifest.schema.json` and the cross-field rules above (`spec/examples/` has valid and invalid cases). Kibana is authoritative: a runtime may skip schema validation. Serve that same manifest from `GET /v1/manifest`: Kibana compares the 2 by hash of the RFC 8785 (JCS) canonical JSON (`spec/examples/canonical_json/vectors.json` has test vectors), so key order and whitespace do not matter, but every value does.
 2. Reads `KBN_SDK_SECRET` (refuse to start if it is shorter than 32 characters), `KBN_SDK_LISTEN_HOST` (default `127.0.0.1`) and `KBN_SDK_LISTEN_PORT` (default `0`). If `KBN_SDK_PARENT_WATCH=stdin`, exits when stdin reaches end of file.
 3. Listens, then prints `{"type":"ready","pluginId":"<id>","protocol":1,"port":<port>}` as 1 line on stdout. That line is the whole handshake for a spawned process, in any language: Kibana waits for it (`startupTimeout`), then checks health, the manifest, init and start. Logs: when `KBN_SDK_LOG_TRANSPORT=stdout` (Kibana spawned the process and reads stdout; init also says `stdoutCaptured: true`), write further stdout lines `{"type":"log","@timestamp":"...","level":"info","message":"..."}`. Otherwise (`url`, remotes) use `logging_v1_write` in a scope, and keep records logged outside a scope in a bounded queue for the next scope. With several Kibanas, keep records logged during 1 Kibana's init for a scope of that Kibana (`host.info.instanceId` in init, `host.instanceId` in envelopes). Never write anything else to stdout.
 4. Serves `spec/plugin.openapi.yaml`:
@@ -348,22 +374,32 @@ platformSdkHost:
       allowPermissions: [elasticsearch.internalUser]
 ```
 
-Kibana spawns a `command` with its `args` and `cwd`, the environment allowlist and the SDK variables, and supervises it like a Node child (readiness line, health, restarts, stop). Routes of a remote must be under `/api/<id>` or `/internal/<id>`, and its registry names follow the naming rule. Without `manifestPath`, a `url` or `command` placement must run the release bundled with this Kibana build.
+Kibana spawns a `command` with its `args` and `cwd`, the environment allowlist and the SDK variables, and supervises it like a Node child (readiness line, health, restarts, stop). Routes of a remote must be under `/api/<id>` or `/internal/<id>`, and its registry names follow the naming rule. A `manifestPath` release follows the same rules, except for what the manifest bundled with Kibana already has; give it `allowPermissions` when its permissions differ from the bundled manifest's. The file is read once, at setup, and must be an absolute path: a missing or unreadable file, or a file for another plugin id, refuses the plugin, and a change while Kibana runs has no effect until a restart. Without `manifestPath`, a `url` or `command` placement must run the release bundled with this Kibana build.
 
 CI for plugins in other languages: build the binary before the Scout or FTR run, and point the placement at it through a config override (the Go grokdebugger uses `command` with the path from an environment variable). The CI image needs that language's toolchain.
 
 ## Conformance kit
 
-`scripts/check_plugin.mjs` checks a running plugin service against the protocol rules that matter across Kibana versions: health, the manifest hash, authentication, negotiation as an older and a newer host would do it (another id, another protocol, a lower minor, higher minors with unknown fields, repeated init), past-deadline callbacks, envelopes with unknown fields and unknown route ids. Host calls the plugin makes go to a mock host that answers with the spec's wire examples. It needs Node 18+ and a copy of `spec/`; nothing else, whatever the plugin's language.
+`scripts/check_plugin.mjs` checks a running plugin service against the protocol rules that matter across Kibana versions:
+- the manifest: schema, cross-field rules and R10, as Kibana admits a manifest it does not ship (`scripts/validate_manifest.js`, which needs a bootstrapped Kibana checkout; without one the check fails unless `--skip-manifest-validation` says it was validated another way), and the kit's own canonical JSON against the RFC 8785 vectors;
+- health, and the manifest hash the process serves;
+- authentication: every operation of `plugin.openapi.yaml` except health, with a wrong and with no secret, must be `401`;
+- negotiation as an older and a newer host would do it (another id, another protocol, a lower minor, higher minors with unknown fields, repeated init);
+- callbacks: past deadline, envelopes with unknown fields, unknown route ids, and a callback from a Kibana instance that did not init the process (`503 unavailable`);
+- routes: every declared route is invoked once with an empty request and a superuser principal; a 5xx fails unless `--allow-5xx` lists the route;
+- host calls: the mock host answers with the spec's wire examples and checks each call's secret, scope token (one the kit issued) and module major (the negotiated one).
+
+It needs Node 18+ and a copy of `spec/`, whatever the plugin's language, plus a Kibana checkout for the manifest check. It does not exercise tasks, contract methods, events, start and stop beyond authentication, the `stateSchemaVersion` handshake, or Kibana-side admission rules that depend on other plugins (collisions, the operator's permission allowlist).
 
 ```sh
-node check_plugin.mjs --url http://127.0.0.1:7001 --secret "$SECRET" \
-  --manifest dist/manifest.json --spec kbn-platform-sdk/spec [--skip-routes destructive_id]
+KBN_SDK_SECRET="$SECRET" node check_plugin.mjs --url http://127.0.0.1:7001 \
+  --manifest dist/manifest.json --spec kbn-platform-sdk/spec \
+  [--skip-routes destructive_id] [--allow-5xx needs_real_data_id]
 ```
 
-- In a plugin repository: start the built plugin with a test secret and run the kit against the release's manifest file, as a CI step after the build. Every declared route is invoked once with an empty body (against the mock host); list routes whose handler must not run in `--skip-routes`.
+- In a plugin repository: start the built plugin with a test secret and run the kit against the release's manifest file, as a CI step after the build. Routes run with a superuser principal against the mock host, so list routes with side effects outside host calls in `--skip-routes`. The secret comes from `KBN_SDK_SECRET` (`--secret` also works, and is visible in `ps`). The kit's inits leave a `conformance-<pid>` instance in the plugin process: run it against a process no Kibana uses.
 - Host matrix: run it once per Kibana line the release supports, with that line's `spec/` folder (from the matching Kibana tag) and `--host-version`. A failure against a line means the release does not support it.
-- The host plugin's integration test `integration_tests/conformance.test.ts` runs the kit against the host's test plugin.
+- The host plugin's integration test `integration_tests/conformance.test.ts` runs the kit against the host's test plugin, and against a plain Node fixture (`__fixtures__/kit_fixture_plugin.js`) with 1 defect at a time (a route answering 500, callbacks without authentication, host calls without the scope token or with the wrong major, no per-instance init, an invalid manifest, an R10 break, no validator): the kit must fail each.
 
 Porting notes:
 - Elasticsearch responses with status 400 or more are data on the wire. The JS client turns them into `ResponseError`; other runtimes should do the same by convention, and build messages from `body.error.type` and `body.error.reason`. The `message` format is not normative.
@@ -380,9 +416,9 @@ This package explores 1 more backend, an `http` boundary, and adds what that bou
 
 - Only the 12 implemented modules have interfaces. The 9 planned modules are names.
 - Saved object types with function-based migrations, hooks or management callbacks cannot be declared. Collisions with saved object types of Kibana plugins that set up after the host are only caught when Kibana refuses the registration. Removed types are not checked at start.
-- Quotas are per Kibana instance; the host API listener's 512 connections are shared by all plugins. Points in time are tracked in memory per Kibana.
+- Quotas are per Kibana instance. The host API listener's 512 connections are shared, with at most 128 per plugin; connections that never authenticate are attributed to no plugin. Points in time are tracked in memory per Kibana.
 - Kibana's plugin setup is synchronous, so a manifest is read from a file at start; Kibana cannot fetch it from the plugin process.
-- A remote whose id equals a Kibana plugin id is not detected.
+- A remote whose id equals a Kibana plugin id is not detected, and its routes can collide with routes Kibana cannot see (routers the host did not create).
 - Bodies are JSON only. Streaming, file uploads and binary bodies are not supported.
 - Internal user access is proxied as kibana_system (see the security model). `direct` Elasticsearch access is specified in the types and not implemented.
 - The shared secret is the only long-lived key. There is no rotation and no mTLS.
