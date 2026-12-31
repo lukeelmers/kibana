@@ -10,7 +10,14 @@
 import { runPlugin } from '@kbn/platform-sdk-node';
 import { testPlugin } from './test_plugin';
 
-runPlugin(testPlugin).catch((error) => {
+// `SDK_TEST_PLUGIN_VERSION` serves another release of the same plugin (another manifest), to test
+// how Kibana treats a process that is not the artifact it loaded.
+const version = process.env.SDK_TEST_PLUGIN_VERSION;
+const definition = version
+  ? { ...testPlugin, manifest: { ...testPlugin.manifest, version } }
+  : testPlugin;
+
+runPlugin(definition).catch((error) => {
   process.stderr.write(`${error.stack}\n`);
   process.exit(1);
 });

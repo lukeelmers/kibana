@@ -24,9 +24,11 @@ import {
   type SourceChange,
   type SourceChangeEmitter,
 } from './lib/source_change_emitter';
-import type { SourcesClient } from './lib/sources_client';
-import { manifest } from './sdk/manifest';
-import type { NightshiftSourcesServerSetup, NightshiftSourcesServerStart } from './types';
+import type {
+  NightshiftSourcesServerSetup,
+  NightshiftSourcesServerStart,
+  SourcesClientContract,
+} from './types';
 
 interface SetupDeps {
   platformSdkHost: PlatformSdkHostSetup;
@@ -47,7 +49,7 @@ export const REMOTE_SOURCES_CLIENT_METHODS = [
   'delete',
   'setEnabled',
   'getHealth',
-] as const;
+] as const satisfies ReadonlyArray<keyof SourcesClientContract>;
 
 /**
  * The Kibana side of nightshiftSources. The plugin itself runs on the platform SDK (in process, in
@@ -73,13 +75,25 @@ export class NightshiftSourcesPlugin implements Plugin<
 
   public setup(core: CoreSetup, plugins: SetupDeps): NightshiftSourcesServerSetup {
     this.sdkPlugin = plugins.platformSdkHost.registerPlugin({
-      manifest,
+      id: 'nightshiftSources',
       // The routes stay owned by nightshiftSources and its logs stay under its logger.
       router: core.http.createRouter(),
       logger: this.logger,
-      load: async () => (await import('./sdk/sdk_plugin')).nightshiftSourcesPlugin,
-      entry: require.resolve('./sdk/process_entry'),
+      // The artifact bundled with this build. A `url` or `command` placement with a `manifestPath`
+      // runs a separately shipped artifact instead, and Kibana reads that manifest.
+      bundled: {
+        manifestPath: require.resolve('./sdk/platform_sdk_manifest.json'),
+        load: async () => (await import('./sdk/sdk_plugin')).nightshiftSourcesPlugin,
+        entry: require.resolve('./sdk/process_entry'),
+      },
       contract: {
+        // What this shell forwards; the manifest Kibana loads must declare each, or it is refused.
+        methods: [
+          ...REMOTE_SOURCES_CLIENT_METHODS.map((name) => `sourcesClient.${name}`),
+          'scheduleSourceVolumeTask',
+          'removeSourceVolumeTask',
+        ],
+        events: ['sourceChanged'],
         onEvent: async (event, data, { request }) => {
           if (event !== 'sourceChanged') return;
           if (!request) {
@@ -90,6 +104,8 @@ export class NightshiftSourcesPlugin implements Plugin<
         },
       },
     });
+    // The plugin's state (refused, reconnecting, incompatible...) shows in Kibana's status API.
+    core.status.set(this.sdkPlugin.status$);
 
     return { onSourceChange: this.sourceChangeEmitter.subscribe };
   }
@@ -125,18 +141,26 @@ export class NightshiftSourcesPlugin implements Plugin<
 
 /**
  * A `SourcesClient` for other plugins whose methods run in the SDK plugin, as the user of
- * `request`. Arguments and results are JSON; errors keep their HTTP status (Boom).
+ * `request`. Arguments and results are JSON; errors keep their HTTP status (Boom), and saved
+ * objects errors are core's decorated errors.
  */
 function createRemoteSourcesClient(
   sdkPlugin: PlatformSdkPluginHandle,
   request: KibanaRequest
-): SourcesClient {
-  const client = Object.fromEntries(
-    REMOTE_SOURCES_CLIENT_METHODS.map((name) => [
-      name,
-      (...args: unknown[]) => sdkPlugin.invoke(`sourcesClient.${name}`, args, { request }),
-    ])
-  );
-  // The contract types the client as the class; consumers only call its public methods.
-  return client as unknown as SourcesClient;
+): SourcesClientContract {
+  const method =
+    (name: (typeof REMOTE_SOURCES_CLIENT_METHODS)[number]) =>
+    (...args: unknown[]): Promise<any> =>
+      sdkPlugin.invoke(`sourcesClient.${name}`, args, { request });
+  return {
+    validateQuery: method('validateQuery'),
+    create: method('create'),
+    update: method('update'),
+    get: method('get'),
+    assertReadable: method('assertReadable'),
+    list: method('list'),
+    delete: method('delete'),
+    setEnabled: method('setEnabled'),
+    getHealth: method('getHealth'),
+  };
 }

@@ -35,8 +35,12 @@ export interface PluginManifest {
   id: string;
   /** Version of the plugin build (semver). Independent of the Kibana version. */
   version: string;
-  /** Wire protocol version. Always 1 for this SDK. */
-  protocol: 1;
+  /**
+   * Wire protocol version. 1 for this SDK. The schema accepts any positive integer so that a host
+   * can answer a manifest for a newer protocol with `incompatible` (naming both versions) instead
+   * of a schema error.
+   */
+  protocol: number;
   /** Modules the plugin uses, with the version (`"<major>.<minor>"`) it was built against. */
   needs: Record<string, ModuleVersion>;
   /** Elevated capabilities, e.g. `elasticsearch.internalUser`. Each needs its owning module. */
@@ -54,6 +58,8 @@ export interface PluginManifest {
    * verbatim. Specified only; not processed by this host.
    */
   extensions?: { contributes: string[] };
+  /** Extension data (`x-` prefix) for tools. Ignored by the host; part of the manifest hash. */
+  [extension: `x-${string}`]: unknown;
 }
 
 export interface PluginContributions {
@@ -253,6 +259,59 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
   return problems;
 }
 
+/**
+ * The canonical JSON text of a manifest (or any JSON value): object keys sorted by UTF-16 code
+ * unit order, no whitespace, `JSON.stringify` for strings and numbers. The manifest hash is the
+ * SHA-256 of its UTF-8 bytes, written `sha256:<hex>` (see `spec/plugin.openapi.yaml`, "Manifest
+ * identity"). Key order and whitespace of the file therefore never change the hash.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item === undefined ? null : item)).join(',')}]`;
+  }
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.keys(value)
+      .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+      .sort()
+      .map(
+        (key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`
+      );
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Rolling upgrade rule for saved object types (R10, core's 2-step rule): an attribute that a model
+ * version makes required (in its `schemas.attributes`) must already be required in the previous
+ * model version. A release that adds a field must not write it yet, because nodes running the
+ * previous release drop it on partial updates; a later release may start writing and requiring it.
+ * Returned separately from `validateManifest`: the host refuses these for plugins without a Kibana
+ * shell and warns for the others.
+ */
+export function checkRollingUpgradeRules(manifest: PluginManifest): string[] {
+  const problems: string[] = [];
+  for (const type of manifest.contributes?.savedObjectTypes ?? []) {
+    const versions = type.modelVersions ?? {};
+    for (const [version, modelVersion] of Object.entries(versions)) {
+      const previous = versions[String(Number(version) - 1)];
+      const required = modelVersion.schemas?.attributes?.required ?? [];
+      if (!previous || required.length === 0) continue;
+      const before = new Set(previous.schemas?.attributes?.required ?? []);
+      const added = required.filter((name) => !before.has(name));
+      if (added.length > 0) {
+        problems.push(
+          `R10: saved object type "${type.name}" model version ${version} makes ${added
+            .map((name) => `"${name}"`)
+            .join(', ')} required; add a field as optional and require it in a later release ` +
+            `(nodes on the previous release drop unknown attributes on partial updates)`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
 /** `"10m"` to milliseconds (`<n>s`, `<n>m`, `<n>h`, as the schema allows). */
 export function durationToMs(value: string) {
   const match = /^([1-9][0-9]*)([smh])$/.exec(value);
@@ -394,7 +453,9 @@ interface SchemaNode {
   uniqueItems?: boolean;
   pattern?: string;
   minLength?: number;
+  maxLength?: number;
   minimum?: number;
+  patternProperties?: Record<string, SchemaNode>;
   enum?: unknown[];
   const?: unknown;
   oneOf?: SchemaNode[];
@@ -405,6 +466,10 @@ const manifestSchema = manifestSchemaJson as unknown as SchemaNode & {
 };
 
 const ANNOTATIONS = new Set(['$schema', '$id', '$defs', 'title', 'description']);
+/** String lengths count Unicode code points, as JSON Schema does (not UTF-16 code units). */
+export function codePointLength(value: string) {
+  return Array.from(value).length;
+}
 const KEYWORDS = new Set([
   '$ref',
   'type',
@@ -418,7 +483,9 @@ const KEYWORDS = new Set([
   'uniqueItems',
   'pattern',
   'minLength',
+  'maxLength',
   'minimum',
+  'patternProperties',
   'enum',
   'const',
   'oneOf',
@@ -506,8 +573,13 @@ function checkObject(schema: SchemaNode, value: Record<string, unknown>, at: str
     if (schema.propertyNames) {
       problems.push(...checkSchema(schema.propertyNames, key, `${child} (name)`));
     }
+    const pattern = Object.keys(schema.patternProperties ?? {}).find((p) =>
+      new RegExp(p, 'u').test(key)
+    );
     if (schema.properties && Object.hasOwn(schema.properties, key)) {
       problems.push(...checkSchema(schema.properties[key], value[key], child));
+    } else if (pattern !== undefined) {
+      problems.push(...checkSchema(schema.patternProperties![pattern], value[key], child));
     } else if (schema.additionalProperties === false) {
       problems.push(`unknown field "${child}"`);
     } else if (isRecord(schema.additionalProperties)) {
@@ -537,8 +609,12 @@ function checkArray(schema: SchemaNode, value: unknown[], at: string): string[] 
 }
 
 function checkString(schema: SchemaNode, value: string, at: string): string[] {
-  if (schema.minLength !== undefined && value.length < schema.minLength) {
+  const length = codePointLength(value);
+  if (schema.minLength !== undefined && length < schema.minLength) {
     return [`"${at}" must not be empty`];
+  }
+  if (schema.maxLength !== undefined && length > schema.maxLength) {
+    return [`"${at}" must be at most ${schema.maxLength} characters`];
   }
   if (schema.pattern !== undefined && !new RegExp(schema.pattern, 'u').test(value)) {
     return [`"${at}" must match ${schema.pattern}`];

@@ -16,8 +16,8 @@
     "@kbn/licensing-plugin",
     "@kbn/licensing-types",
     "@kbn/logging",
-    "@kbn/std",
     "@kbn/task-manager-plugin",
+    "@kbn/repo-info",
   ],
   "exclude": [
     "target/**/*",

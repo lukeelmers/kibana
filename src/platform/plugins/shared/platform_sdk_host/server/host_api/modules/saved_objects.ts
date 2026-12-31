@@ -31,7 +31,7 @@ export const SAVED_OBJECTS_WRITE_TYPES_PERMISSION = 'savedObjects.writeTypes';
 const MAX_TRACKED_PITS = 1000;
 
 type Client = SavedObjectsClientContract | ISavedObjectsRepository;
-type SoOperationId = Extract<HostOperationId, `savedObjects_client_v1_${string}`>;
+type SoOperationId = Extract<HostOperationId, `savedObjects_client_v${number}_${string}`>;
 
 /**
  * savedObjects.client@1.1. Every operation takes `as`:

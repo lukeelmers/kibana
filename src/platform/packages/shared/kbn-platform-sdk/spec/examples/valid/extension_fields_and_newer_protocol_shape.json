@@ -1,0 +1,22 @@
+{
+  "id": "extensionDemo",
+  "version": "2.0.0",
+  "protocol": 1,
+  "needs": {
+    "tasks": "1.0"
+  },
+  "x-release": {
+    "commit": "0123abcd",
+    "testedKibana": ["9.4.0", "9.5.0"]
+  },
+  "contributes": {
+    "x-ui-hints": { "icon": "clock" },
+    "tasks": [
+      {
+        "type": "extensionDemo:tick",
+        "title": "Tick",
+        "stateSchemaVersion": 2
+      }
+    ]
+  }
+}

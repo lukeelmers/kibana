@@ -7,8 +7,10 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import { AsyncLocalStorage } from 'async_hooks';
 import {
   HOST_OPERATIONS,
+  LOG_LEVELS,
   PROTOCOL_VERSION,
   PlatformSdkError,
   getCatalogEntry,
@@ -50,6 +52,7 @@ import { ProxyElasticsearchClient, type ProxyCallContext } from './elasticsearch
 import type { HostTransport } from './host_transport';
 import { createJsonLogger, stdoutLogSink, type JsonLogger, type LogSink } from './logger';
 import { SdkSavedObjectsClient, type SavedObjectsCall } from './saved_objects_client';
+import { SavedObjectsClientError } from './saved_objects_error';
 
 /** Kibana's validation namespaces, so 400 messages match Kibana's own router. */
 const VALIDATION_NAMESPACES = {
@@ -77,6 +80,8 @@ const MAX_UNSCOPED_LOGS = 1000;
 const LEVEL_ORDER: LogLevel[] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
 
 interface ScopeState {
+  /** The Kibana that opened the scope (`host.instanceId`). */
+  instanceId?: string;
   hostUrl: string;
   token: string;
   /** Epoch ms after which no host call is made for the scope. */
@@ -117,7 +122,16 @@ export class PluginRuntime {
   private setupPromise?: Promise<void>;
   private initConfig?: { json: string };
   /** Init data per Kibana (`host.info.instanceId`): several Kibanas may share this process. */
-  private readonly hosts = new Map<string, { info: HostInfo; logLevel?: LogLevel }>();
+  private readonly hosts = new Map<
+    string,
+    { info: HostInfo; logLevel?: LogLevel; modules: Record<string, string> }
+  >();
+  /**
+   * Records logged outside any scope while an init from 1 Kibana runs (its setup) are kept for
+   * that Kibana (`instanceId`), so they never land in another Kibana's log.
+   */
+  private readonly initContext = new AsyncLocalStorage<string>();
+  private readonly unscopedLogsByInstance = new Map<string, LogRecord[]>();
   /** From the last init, when `logToHost` is not set explicitly. */
   private stdoutCaptured = true;
   private unscopedLogs: LogRecord[] = [];
@@ -254,10 +268,18 @@ export class PluginRuntime {
       );
     }
     // Per Kibana: dev mode and log level are decided per callback's `host.instanceId`. The logger
-    // runs at the most verbose level any Kibana asked for.
-    this.hosts.set(String(request.host?.info?.instanceId), {
+    // runs at the most verbose level any Kibana asked for. An unknown level (a newer Kibana) is
+    // ignored with a warning rather than refused: it only tunes logging.
+    let logLevel: LogLevel | undefined = request.logLevel;
+    if (logLevel !== undefined && !LOG_LEVELS.includes(logLevel)) {
+      this.logger.warn(`init asks for an unknown log level "${String(logLevel)}"; ignored`);
+      logLevel = undefined;
+    }
+    const instanceId = String(request.host?.info?.instanceId);
+    this.hosts.set(instanceId, {
       info: request.host.info,
-      logLevel: request.logLevel,
+      logLevel,
+      modules: { ...(request.modules ?? {}) },
     });
     const levels = [...this.hosts.values()]
       .map((h) => h.logLevel)
@@ -273,11 +295,13 @@ export class PluginRuntime {
 
     if (!this.setupPromise) {
       this.initConfig = { json: configJson };
-      this.setupPromise = this.runSetup(request).catch((error) => {
-        this.setupPromise = undefined;
-        this.initConfig = undefined;
-        throw error;
-      });
+      this.setupPromise = this.initContext
+        .run(instanceId, () => this.runSetup(request))
+        .catch((error) => {
+          this.setupPromise = undefined;
+          this.initConfig = undefined;
+          throw error;
+        });
     }
     await this.setupPromise;
     return { ok: true };
@@ -397,6 +421,9 @@ export class PluginRuntime {
       return {
         ...(result.state !== undefined ? { state: result.state } : {}),
         ...(result.runAt !== undefined ? { runAt: result.runAt } : {}),
+        ...(result.stateSchemaVersion !== undefined
+          ? { stateSchemaVersion: result.stateSchemaVersion }
+          : {}),
       };
     });
   }
@@ -473,6 +500,7 @@ export class PluginRuntime {
       Math.min(MAX_TIMER_MS, Math.max(0, data.deadline - Date.now()))
     );
     const state: ScopeState = {
+      instanceId: typeof host.instanceId === 'string' ? host.instanceId : undefined,
       hostUrl: host.url,
       token: data.token,
       deadline: data.deadline,
@@ -483,9 +511,11 @@ export class PluginRuntime {
     const soCall: SavedObjectsCall = (operationId, body) =>
       this.callHost(operationId, body, data.id);
 
+    const negotiated = this.hosts.get(String(host.instanceId))?.modules ?? {};
     const scope: Scope = {
       id: data.id,
       kind: data.kind,
+      modules: negotiated,
       signal: controller.signal,
       deadline: data.deadline,
       principal: data.principal ?? null,
@@ -549,7 +579,15 @@ export class PluginRuntime {
       if (pastDeadline) throw timeout();
       return result;
     } catch (error) {
-      throw pastDeadline ? timeout() : error;
+      if (pastDeadline) throw timeout();
+      // `unavailable` from a plugin means "not initialized" and makes Kibana reconnect; a failed
+      // host call that escapes a handler is a handler failure.
+      if (error instanceof PlatformSdkError && error.code === 'unavailable') {
+        throw new PlatformSdkError('internal_error', `a host call failed: ${error.message}`, {
+          details: { cause: 'unavailable' },
+        });
+      }
+      throw error;
     } finally {
       clearTimeout(deadlineTimer);
       signal?.removeEventListener('abort', onAbort);
@@ -596,11 +634,24 @@ export class PluginRuntime {
   ): Promise<HostOperationTypes[K]['response']> {
     const operation = HOST_OPERATIONS[operationId];
     if ('module' in operation) {
-      const { name } = operation.module;
-      if (!getCatalogEntry(name)?.implicit && !Object.hasOwn(this.manifestData.needs, name)) {
+      const { name, major } = operation.module;
+      const listed = Object.hasOwn(this.manifestData.needs, name);
+      if (!getCatalogEntry(name)?.implicit && !listed) {
         throw new PlatformSdkError(
           'forbidden',
           `module "${name}" is not listed in the manifest "needs"`
+        );
+      }
+      // The operation's major must be the 1 negotiated with the Kibana that opened the scope (a
+      // plugin serving 2 majors picks the operation from `scope.modules`).
+      const instanceId = this.scopes.get(scopeId)?.instanceId;
+      const negotiated = listed
+        ? (this.hosts.get(String(instanceId))?.modules[name] ?? this.manifestData.needs[name])
+        : '1.0';
+      if (parseModuleVersion(negotiated)?.major !== major) {
+        throw new PlatformSdkError(
+          'forbidden',
+          `${operationId} is ${name}@${major}; this Kibana negotiated ${name}@${negotiated}`
         );
       }
     }
@@ -619,9 +670,12 @@ export class PluginRuntime {
     }
     const state = record.scopeId !== undefined ? this.scopes.get(record.scopeId) : undefined;
     if (!state) {
-      this.unscopedLogs.push(record);
-      if (this.unscopedLogs.length > MAX_UNSCOPED_LOGS) {
-        this.unscopedLogs.shift();
+      // Logged during an init (setup): kept for that Kibana. Otherwise for the next scope.
+      const instanceId = this.initContext.getStore();
+      const queue = instanceId !== undefined ? this.instanceQueue(instanceId) : this.unscopedLogs;
+      queue.push(record);
+      if (queue.length > MAX_UNSCOPED_LOGS) {
+        queue.shift();
         this.droppedUnscopedLogs++;
       }
       return;
@@ -632,7 +686,24 @@ export class PluginRuntime {
     }
   }
 
+  private instanceQueue(instanceId: string) {
+    let queue = this.unscopedLogsByInstance.get(instanceId);
+    if (!queue) {
+      queue = [];
+      this.unscopedLogsByInstance.set(instanceId, queue);
+    }
+    return queue;
+  }
+
   private async flushLogs(state: ScopeState) {
+    const own =
+      state.instanceId !== undefined
+        ? this.unscopedLogsByInstance.get(state.instanceId)
+        : undefined;
+    if (this.logToHost && own && own.length > 0) {
+      state.logs = [...own, ...state.logs];
+      this.unscopedLogsByInstance.delete(state.instanceId!);
+    }
     if (this.logToHost && this.unscopedLogs.length > 0) {
       const dropped = this.droppedUnscopedLogs;
       state.logs = [
@@ -726,7 +797,19 @@ function toContractError(error: any): PlatformSdkError {
   const message = error instanceof Error ? error.message : String(error);
   if (Number.isInteger(status) && status >= 400 && status <= 599) {
     return new PlatformSdkError('internal_error', message, {
-      details: { status, ...(typeof error?.code === 'string' ? { code: error.code } : {}) },
+      details: {
+        status,
+        ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+        // A saved objects error names its object, so the shell can rebuild core's decorated error.
+        ...(error instanceof SavedObjectsClientError && error.object
+          ? {
+              object: {
+                type: error.object.type,
+                ...(error.object.id ? { id: error.object.id } : {}),
+              },
+            }
+          : {}),
+      },
     });
   }
   return new PlatformSdkError('internal_error', message);

@@ -25,6 +25,11 @@ export interface DispatchTarget {
   readonly manifest: PluginManifest;
   readonly secret: string;
   hasPermission(permission: string): boolean;
+  /**
+   * The version negotiated for a module in `needs` (same major as needed, served minor). The
+   * dispatcher refuses operations of another major.
+   */
+  negotiatedVersion?(module: string): string | undefined;
   /** Logs a security-relevant action of the plugin (e.g. a task scheduled with user credentials). */
   audit?(message: string): void;
   /** Re-logs a plugin record. `scopeId` is the scope the record was sent in, when known. */

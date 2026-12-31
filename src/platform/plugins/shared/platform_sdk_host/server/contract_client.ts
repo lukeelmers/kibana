@@ -8,8 +8,12 @@
  */
 
 import Boom from '@hapi/boom';
-import type { CoreStart, KibanaRequest } from '@kbn/core/server';
-import { PlatformSdkError } from '@kbn/platform-sdk';
+import { SavedObjectsErrorHelpers, type CoreStart, type KibanaRequest } from '@kbn/core/server';
+import {
+  PlatformSdkError,
+  SAVED_OBJECTS_ERROR_CODES,
+  type SavedObjectsErrorCode,
+} from '@kbn/platform-sdk';
 import type { CallbackFactory } from './callbacks';
 import type { RegisteredPlugin } from './registered_plugin';
 
@@ -24,7 +28,8 @@ export interface ContractClientDeps {
  * declared `scope: request` needs the consumer's KibanaRequest and runs as that request's user; a
  * `background` method runs with no user. Every failure is a Boom error, so consumers handle 1 kind:
  * - an error the method threw with an HTTP status has that status and message, as if the method
- *   had run in Kibana;
+ *   had run in Kibana; a saved objects client error is core's decorated error of the same kind, so
+ *   `SavedObjectsErrorHelpers.isNotFoundError` and the like work across the boundary;
  * - an SDK failure (plugin unavailable, incompatible, timeout...) has the code's status (503, 504...)
  *   and `data: { code, details }`.
  * Like a call on an in-process contract, it does not abort when the consumer's request does.
@@ -49,7 +54,10 @@ export function toBoom(error: unknown): Boom.Boom {
   if (error instanceof PlatformSdkError) {
     const status = error.details?.status;
     if (typeof status === 'number' && status >= 400 && status <= 599) {
-      return new Boom.Boom(error.message, { statusCode: status });
+      return (
+        savedObjectsError(error.message, status, error.details) ??
+        new Boom.Boom(error.message, { statusCode: status })
+      );
     }
     return new Boom.Boom(error.message, {
       statusCode: error.statusCode,
@@ -57,6 +65,45 @@ export function toBoom(error: unknown): Boom.Boom {
     });
   }
   return Boom.boomify(error instanceof Error ? error : new Error(String(error)));
+}
+
+/** Core's decorated saved objects error for a contract failure carrying a saved objects code. */
+function savedObjectsError(
+  message: string,
+  status: number,
+  details: Record<string, unknown> | undefined
+): Boom.Boom | undefined {
+  const code = details?.code;
+  if (!SAVED_OBJECTS_ERROR_CODES.includes(code as SavedObjectsErrorCode)) return undefined;
+  const object = details?.object as { type?: string; id?: string } | undefined;
+  const error = new Error(message);
+  switch (code as SavedObjectsErrorCode) {
+    case 'notFound':
+      return SavedObjectsErrorHelpers.createGenericNotFoundError(
+        object?.type ?? null,
+        object?.id ?? null
+      );
+    case 'conflict':
+      return SavedObjectsErrorHelpers.decorateConflictError(error);
+    case 'forbidden':
+      return status === 401
+        ? SavedObjectsErrorHelpers.decorateNotAuthorizedError(error)
+        : SavedObjectsErrorHelpers.decorateForbiddenError(error);
+    case 'badRequest':
+      return SavedObjectsErrorHelpers.decorateBadRequestError(error);
+    case 'unsupportedType':
+      return object?.type
+        ? SavedObjectsErrorHelpers.createUnsupportedTypeError(object.type)
+        : SavedObjectsErrorHelpers.decorateBadRequestError(error);
+    case 'tooManyRequests':
+      return SavedObjectsErrorHelpers.decorateTooManyRequestsError(error);
+    case 'entityTooLarge':
+      return SavedObjectsErrorHelpers.decorateRequestEntityTooLargeError(error);
+    case 'unavailable':
+      return SavedObjectsErrorHelpers.decorateEsUnavailableError(error);
+    case 'general':
+      return SavedObjectsErrorHelpers.decorateGeneralError(error);
+  }
 }
 
 async function invoke(

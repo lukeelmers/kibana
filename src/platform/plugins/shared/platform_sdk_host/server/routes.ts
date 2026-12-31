@@ -29,6 +29,7 @@ import {
   type SdkErrorBody,
   type SdkResponse,
 } from '@kbn/platform-sdk';
+import { isOwnedPath } from './admission';
 import type { CallbackFactory } from './callbacks';
 import type { RegisteredPlugin } from './registered_plugin';
 
@@ -41,13 +42,82 @@ const passThrough: RouteValidationFunction<unknown> = (data, { ok }) => ok(data)
 /** Seconds a client should wait before retrying a `503 unavailable` (the reconnect interval). */
 const RETRY_AFTER_SECONDS = 1;
 
-/** Validates against a route JSON Schema (http.routes 1.1 `hostValidation`). */
+/**
+ * Validates against a route JSON Schema (http.routes 1.1 `hostValidation`). Core prefixes the
+ * message with the namespace and the path it is given, so the problem (`[request body.x]: why`)
+ * is handed over as path and reason, and the end user sees the prefix once.
+ */
 function schemaValidation(schema: unknown, namespace: string): RouteValidationFunction<unknown> {
   const validate = compileRouteSchema(schema, namespace);
   return (data, { ok, badRequest }) => {
     const problem = validate(data ?? (namespace === 'request body' ? null : {}));
-    return problem ? badRequest(problem) : ok(data);
+    if (!problem) return ok(data);
+    const { path, reason } = splitProblem(problem, namespace);
+    return badRequest(reason, path);
   };
+}
+
+/** `[request body.a.b]: why` to `{ path: ['a', 'b'], reason: 'why' }`. */
+export function splitProblem(problem: string, namespace: string) {
+  const match = /^\[([^\]]*)\]: ([\s\S]*)$/.exec(problem);
+  if (!match) return { path: [], reason: problem };
+  const [, at, reason] = match;
+  if (at === namespace) return { path: [], reason };
+  if (at.startsWith(`${namespace}.`)) {
+    return { path: at.slice(namespace.length + 1).split('.'), reason };
+  }
+  return { path: [], reason: problem };
+}
+
+/**
+ * Registers the declared routes of a manifest Kibana refused so that they answer `503` with the
+ * reason instead of 404. Best effort: only routes with a known method and a path are registered,
+ * each answering with `error`, and for a plugin without a shell only under its own paths.
+ */
+export function registerPlaceholderRoutes(
+  router: IRouter,
+  manifest: unknown,
+  error: SdkErrorBody,
+  { remote, logger }: { remote: boolean; logger: Logger }
+) {
+  const m = manifest as { id?: unknown; contributes?: { routes?: unknown } } | undefined;
+  const routes = Array.isArray(m?.contributes?.routes) ? m!.contributes!.routes : [];
+  const seen = new Set<string>();
+  for (const route of routes as Array<Record<string, unknown>>) {
+    const method = route?.method;
+    const path = route?.path;
+    if (
+      typeof method !== 'string' ||
+      !['get', 'post', 'put', 'patch', 'delete'].includes(method) ||
+      typeof path !== 'string' ||
+      !path.startsWith('/') ||
+      seen.has(`${method} ${path}`) ||
+      (remote && !isOwnedPath(m?.id, path))
+    ) {
+      continue;
+    }
+    seen.add(`${method} ${path}`);
+    try {
+      (router[method as 'post'] as IRouter['post'])(
+        {
+          path,
+          security: {
+            authz: {
+              enabled: false,
+              reason: 'Answers 503: Kibana refused the SDK plugin manifest',
+            },
+          },
+          options: { access: path.startsWith('/internal') ? 'internal' : 'public' },
+          validate: false,
+        },
+        async (_context, _request, response) => errorResponse(response, error)
+      );
+    } catch (registrationError) {
+      logger.debug(
+        `could not register ${method} ${path} to answer 503: ${registrationError.message}`
+      );
+    }
+  }
 }
 
 export interface RouteDeps {
@@ -153,7 +223,8 @@ function errorResponse(response: KibanaResponseFactory, error: SdkErrorBody) {
       message: error.message,
       attributes: { code: error.code, ...(error.details ? { details: error.details } : {}) },
     },
-    // A lost plugin is retried in the background: tell clients when to come back.
+    // A lost plugin is retried in the background: tell clients when to come back. An incompatible
+    // plugin is not: it needs a deploy or a restart, so no retry-after.
     ...(error.code === 'unavailable'
       ? { headers: { 'retry-after': String(RETRY_AFTER_SECONDS) } }
       : {}),
@@ -302,8 +373,14 @@ function createHandler(
 
 function toErrorBody(error: unknown): SdkErrorBody {
   if (error instanceof PlatformSdkError) {
-    // `details` stay in Kibana's log: they may describe the plugin's internals.
-    return { code: error.code, message: error.message, statusCode: error.statusCode };
+    // `details` stay in Kibana's log (they may describe the plugin's internals), except for
+    // `incompatible`, whose details name versions and hashes an operator needs.
+    return {
+      code: error.code,
+      message: error.message,
+      statusCode: error.statusCode,
+      ...(error.code === 'incompatible' && error.details ? { details: error.details } : {}),
+    };
   }
   return { code: 'internal_error', message: String(error), statusCode: 500 };
 }

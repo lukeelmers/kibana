@@ -234,32 +234,57 @@ describe('url backend with a plugin process the host did not start', () => {
     }
   });
 
-  it('refuses a process whose manifest differs from the registered one', async () => {
+  it('refuses a process of another release with 503 incompatible, then recovers when the matching one is deployed', async () => {
     const secret = generateSecret();
-    const { child, port } = await spawnStandalone({
-      KBN_SDK_SECRET: secret,
-      KBN_SDK_LISTEN_HOST: '127.0.0.1',
+    const env = { KBN_SDK_SECRET: secret, KBN_SDK_LISTEN_HOST: '127.0.0.1' };
+    // Another release of the plugin listens where Kibana expects the artifact it loaded.
+    const older = await spawnStandalone({
+      ...env,
       KBN_SDK_LISTEN_PORT: '0',
+      SDK_TEST_PLUGIN_VERSION: '0.9.0',
     });
+    const url = `http://127.0.0.1:${older.port}`;
+    const harness = createHarness();
+    await harness.startApiServer();
+    const plugin = harness.register(testPluginManifest, { mode: 'url', url, secret }, secret);
+    const backend = new UrlBackend(harness.backendContext(plugin), url);
+    plugin.backend = backend;
+    let current = older.child;
     try {
-      const url = `http://127.0.0.1:${port}`;
-      const harness = createHarness();
-      await harness.startApiServer();
-      // Same id and version, 1 route fewer: Kibana would expose routes the process does not serve.
-      const registered = {
-        ...testPluginManifest,
-        contributes: { routes: testPluginManifest.contributes.routes!.slice(1) },
-      };
-      const plugin = harness.register(registered, { mode: 'url', url, secret }, secret);
-      const backend = new UrlBackend(harness.backendContext(plugin), url);
       backend.start();
       await expect(backend.whenReady(STARTUP_TIMEOUT_MS)).rejects.toMatchObject({
-        message: expect.stringContaining('different manifest'),
+        code: 'incompatible',
+        message: expect.stringContaining('sdkTestFixture@0.9.0'),
+        details: expect.objectContaining({ reason: 'manifest_mismatch' }),
       });
+      expect(plugin.state).toMatchObject({ state: 'incompatible' });
+      // Routes answer 503 incompatible with the reason, and no retry-after (it is not transient).
+      const refused = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
+      expect(refused.customError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 503,
+          body: expect.objectContaining({
+            attributes: expect.objectContaining({ code: 'incompatible' }),
+          }),
+        })
+      );
+      expect(refused.customError.mock.calls[0][0].headers).toBeUndefined();
+
+      // Deploy the matching release on the same port: Kibana recovers without a restart.
+      await stopChild(older.child);
+      const matching = await spawnStandalone({ ...env, KBN_SDK_LISTEN_PORT: String(older.port) });
+      current = matching.child;
+      const deadline = Date.now() + 30_000;
+      while (plugin.state.state !== 'ready' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(plugin.state).toMatchObject({ state: 'ready' });
+      const served = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
+      expect(served.custom).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 200 }));
+    } finally {
       await backend.stop();
       await harness.apiServer.stop();
-    } finally {
-      await stopChild(child);
+      await stopChild(current);
     }
   });
 

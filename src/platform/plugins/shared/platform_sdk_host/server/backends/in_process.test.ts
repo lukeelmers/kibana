@@ -173,7 +173,7 @@ describe('in_process backend (through the registered routes)', () => {
       async () => ({ ...testPlugin, manifest: { ...testPluginManifest, version: '2.0.0' } })
     );
     backend.start();
-    await expect(backend.whenReady(5000)).rejects.toMatchObject({ code: 'unavailable' });
+    await expect(backend.whenReady(5000)).rejects.toMatchObject({ code: 'incompatible' });
   });
 });
 

@@ -21,6 +21,50 @@ import {
 
 /** Sockets kept per plugin for callbacks. Callbacks beyond it queue in the agent. */
 const MAX_SOCKETS = 64;
+/**
+ * A kept-alive socket idle this long is closed instead of reused. Below the 5 s keep-alive timeout
+ * of Node's HTTP server (the spec asks plugin servers to keep idle connections at least 5 s), so a
+ * callback is never written to a socket the plugin is closing, which would leave its delivery
+ * unknown.
+ */
+export const IDLE_SOCKET_MS = 4000;
+/**
+ * Operations that are safe to send twice. Only these are re-sent after a reset on a reused socket
+ * once bytes were written; every other callback (route invokes, task runs, contract invokes,
+ * events, stop) is never re-sent once its first byte left Kibana.
+ */
+const IDEMPOTENT_OPERATIONS: readonly PluginOperationId[] = [
+  'plugin_getHealth',
+  'plugin_getManifest',
+  'plugin_init',
+  'plugin_start',
+];
+
+const FREE_SINCE = Symbol('freeSince');
+
+/** A keep-alive agent that never hands out a socket idle for `IDLE_SOCKET_MS` or more. */
+function createAgent(https: boolean, maxSockets: number): Http.Agent {
+  const agent = https
+    ? new Https.Agent({ keepAlive: true, maxSockets })
+    : new Http.Agent({ keepAlive: true, maxSockets });
+  // `addRequest` is where the agent picks a free socket (not in the public typings).
+  const internal = agent as unknown as { addRequest(...args: unknown[]): unknown };
+  const addRequest = internal.addRequest.bind(agent);
+  internal.addRequest = (...args: unknown[]) => {
+    const now = Date.now();
+    for (const sockets of Object.values(agent.freeSockets)) {
+      for (const socket of sockets ?? []) {
+        const since = (socket as unknown as Record<symbol, number>)[FREE_SINCE];
+        if (since !== undefined && now - since >= IDLE_SOCKET_MS) socket.destroy();
+      }
+    }
+    return addRequest(...args);
+  };
+  agent.on('free', (socket) => {
+    (socket as unknown as Record<symbol, number>)[FREE_SINCE] = Date.now();
+  });
+  return agent;
+}
 /** Default cap of a response body read from a plugin. */
 export const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
@@ -41,8 +85,10 @@ export interface PluginHttpClientOptions {
  * - Connections are kept alive and reused (up to `MAX_SOCKETS` per plugin). Health and manifest
  *   probes use their own small pool, so a flood of callbacks does not starve the liveness check.
  * - Redirects are never followed: a 3xx is an error like any other non-2xx without an envelope.
- * - A failure before the request was fully sent carries `details.delivered: false`, so callers know
- *   the plugin never saw it (task runs use this to avoid burning an attempt).
+ * - Delivery: a call is "not delivered" (`details.delivered: false`) only when it failed before any
+ *   byte of the request was written (connection refused, or reset before writing). Once a byte was
+ *   written the plugin may have started it, so it counts as delivered: a task run then uses an
+ *   attempt, and nothing is re-sent except the idempotent lifecycle operations.
  */
 export class PluginHttpClient {
   private readonly baseUrl: URL;
@@ -59,9 +105,8 @@ export class PluginHttpClient {
     this.baseUrl = new URL(baseUrl.replace(/\/$/, ''));
     const https = this.baseUrl.protocol === 'https:';
     this.transport = https ? Https : Http;
-    const Agent = https ? Https.Agent : Http.Agent;
-    this.agent = new Agent({ keepAlive: true, maxSockets: MAX_SOCKETS });
-    this.probeAgent = new Agent({ keepAlive: true, maxSockets: 2 });
+    this.agent = createAgent(https, MAX_SOCKETS);
+    this.probeAgent = createAgent(https, 2);
     this.maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   }
 
@@ -86,8 +131,9 @@ export class PluginHttpClient {
     try {
       return await this.send(operationId, body, signal, deadline, timeoutMs);
     } catch (error) {
-      // A kept-alive socket the plugin closed in the meantime fails at once with ECONNRESET.
-      // Node's documented answer is to retry on a fresh socket; the plugin never saw the request.
+      // A kept-alive socket the plugin closed in the meantime fails at once with ECONNRESET. Node's
+      // documented answer is to retry on a fresh socket. Done only when nothing was written, or for
+      // idempotent operations (see `IDEMPOTENT_OPERATIONS`).
       if (error.details?.retryable && Date.now() < deadline) {
         return await this.send(operationId, body, signal, deadline, timeoutMs);
       }
@@ -107,8 +153,13 @@ export class PluginHttpClient {
     const probe = operationId === 'plugin_getHealth' || operationId === 'plugin_getManifest';
 
     return new Promise((resolve, reject) => {
+      /** The plugin started answering. */
       let delivered = false;
       let settled = false;
+      let socket: { bytesWritten: number } | undefined;
+      let bytesBefore = 0;
+      /** Bytes can only reach the plugin over a connected socket. */
+      let connected = false;
       const settle = (fn: () => void) => {
         if (settled) return;
         settled = true;
@@ -176,17 +227,20 @@ export class PluginHttpClient {
 
       const fail = (error: NodeJS.ErrnoException) => {
         settle(() => {
+          const wrote =
+            connected && (requestFlushed || (socket ? socket.bytesWritten > bytesBefore : false));
           const retryable =
             !delivered &&
             (request as Http.ClientRequest).reusedSocket &&
-            error.code === 'ECONNRESET';
+            error.code === 'ECONNRESET' &&
+            (!wrote || IDEMPOTENT_OPERATIONS.includes(operationId));
           reject(
             new PlatformSdkError(
               'unavailable',
               `plugin did not answer ${operationId}: ${error.code ?? error.message}`,
               {
                 details: {
-                  delivered: delivered || (requestFlushed && !retryable),
+                  delivered: delivered || wrote,
                   ...(error.code ? { cause: error.code } : {}),
                   ...(retryable ? { retryable: true } : {}),
                 },
@@ -197,6 +251,12 @@ export class PluginHttpClient {
       };
 
       let requestFlushed = false;
+      request.on('socket', (assigned) => {
+        socket = assigned;
+        bytesBefore = assigned.bytesWritten;
+        if (assigned.connecting) assigned.once('connect', () => (connected = true));
+        else connected = true;
+      });
       request.on('finish', () => {
         requestFlushed = true;
       });
@@ -209,7 +269,7 @@ export class PluginHttpClient {
               new PlatformSdkError(
                 'timeout',
                 `plugin did not answer ${operationId} in ${timeoutMs} ms`,
-                { details: { delivered: requestFlushed } }
+                { details: { delivered: connected && requestFlushed } }
               )
             )
           );
@@ -222,7 +282,7 @@ export class PluginHttpClient {
         settle(() =>
           reject(
             new PlatformSdkError('aborted', `${operationId} was aborted`, {
-              details: { delivered: requestFlushed },
+              details: { delivered: connected && requestFlushed },
             })
           )
         );

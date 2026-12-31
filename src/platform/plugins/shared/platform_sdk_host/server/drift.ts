@@ -34,8 +34,11 @@ function latestModelVersion(type: SavedObjectTypeDeclaration) {
  * - The index is at the declared model version: the declared mapped fields must all be mapped,
  *   with the same types. A field declared without a new model version is not added by core's
  *   migration, so it would be silently unmapped (and a retyped field would be wrong): refused.
- * - The index is at a newer model version: another node (or an earlier deployment) runs a newer
- *   manifest. Warned, not refused, so rolling upgrades work.
+ * - The index is at a newer model version: a newer release of the plugin migrated it (a rollback,
+ *   or a node starting with an older manifest than the cluster). Refused: this release would drop
+ *   the newer attributes on every partial update (core's forward compatibility schema strips
+ *   unknown attributes). Nodes already running keep running; core's own rollback support is
+ *   deliberately not used for SDK types.
  * - The index is at an older model version, or has no entry: core's migration did not apply this
  *   type (warned; nothing to compare yet).
  * Fields mapped in the index but no longer declared are warned: removing a mapping needs a model
@@ -67,9 +70,11 @@ export async function checkSavedObjectDrift(
       continue;
     }
     if (stored > declared) {
-      warnings.push(
-        `saved object type "${type.name}": ${index} is at model version ${stored}, newer than the ` +
-          `declared ${declared} (another Kibana node runs a newer manifest?); mappings not compared`
+      problems.push(
+        `saved object type "${type.name}": ${index} is at model version ${stored}, migrated by a ` +
+          `newer release of the plugin; this manifest declares ${declared}. Rolling a plugin back ` +
+          `across a model version is not supported (this release would drop the newer attributes ` +
+          `on partial updates): deploy a release that declares model version ${stored} or later`
       );
       continue;
     }

@@ -16,6 +16,7 @@ import { ScopeStore, type HostScope } from '../scopes';
 import { HostApiDispatcher } from './dispatcher';
 import { HOST_MODULES } from './modules';
 import type { DispatchTarget, HostModule } from './modules/types';
+import { servedModules } from '../__fixtures__/harness';
 
 const manifest: PluginManifest = {
   id: 'p',
@@ -49,7 +50,7 @@ function setup({ permissions = [] as string[] } = {}) {
       getLicensing: () => undefined,
       descriptor: {
         protocol: [1],
-        modules: { elasticsearch: ['1.0'] },
+        modules: servedModules(),
         info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: false, instanceId: 'i' },
       },
     },

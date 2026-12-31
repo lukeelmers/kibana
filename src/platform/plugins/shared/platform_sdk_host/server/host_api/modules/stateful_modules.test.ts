@@ -17,6 +17,7 @@ import { ScopeStore, type HostScope } from '../../scopes';
 import { HostApiDispatcher } from '../dispatcher';
 import { HOST_MODULES } from '.';
 import type { DispatchTarget } from './types';
+import { servedModules } from '../../__fixtures__/harness';
 
 const manifest: PluginManifest = {
   id: 'p',
@@ -67,7 +68,7 @@ function setup({ permissions = [] as string[], sdkPluginIds = ['p'] } = {}) {
       getTaskManager: () => taskManager,
       coreStart: () => coreStart,
       getLicensing: () => undefined,
-      descriptor: { protocol: [1], modules: {}, info: {} as any },
+      descriptor: { protocol: [1], modules: servedModules(), info: {} as any },
     },
   });
   const request = httpServerMock.createKibanaRequest();

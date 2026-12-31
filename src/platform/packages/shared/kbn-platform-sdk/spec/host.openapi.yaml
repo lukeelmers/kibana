@@ -63,7 +63,7 @@ info:
     | scope_closed | 410 | the scope closed (callback returned, aborted, deadline) |
     | aborted | 499 | the scope closed while the call was in flight |
     | timeout | 504 | Elasticsearch did not answer in time |
-    | incompatible | 503 | not returned by the host API (plugin side and route responses only) |
+    | incompatible | 503 | not returned by the host API (plugin side and route responses only). On routes `details.reason` says why: `manifest_mismatch` (another release than the manifest Kibana loaded), `invalid_manifest`, `incompatible` (negotiation); no retry-after |
     | unavailable | 503 | Kibana has not started yet |
     | upstream_error | 502 | Elasticsearch transport failure |
     | rate_limited | 429 | the plugin is over its in-flight or rate quota; `retry-after` (seconds) and `details.retryAfterMs` say when to retry |

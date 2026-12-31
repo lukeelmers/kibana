@@ -9,6 +9,7 @@
 
 import { errors } from '@elastic/elasticsearch';
 import {
+  HOST_OPERATIONS,
   PlatformSdkError,
   type CallbackEnvelope,
   type HostOperationId,
@@ -593,5 +594,85 @@ describe('PluginRuntime', () => {
     } finally {
       write.mockRestore();
     }
+  });
+
+  it('reports a failed host call that escapes a handler as internal_error, never unavailable', async () => {
+    transport.handlers.identity_v1_getCurrentUser = () => {
+      throw new PlatformSdkError('unavailable', 'Kibana did not answer');
+    };
+    await expect(runtime.handle('http_routes_v1_invoke', invoke('slow'))).rejects.toMatchObject({
+      code: 'internal_error',
+      message: 'a host call failed: Kibana did not answer',
+      details: { cause: 'unavailable' },
+    });
+  });
+
+  it('warns about an unknown log level from init and ignores it', async () => {
+    const fresh = createRuntime();
+    await fresh.handle('plugin_init', { ...initRequest, logLevel: 'loud' as any });
+    expect(sink).toContainEqual(
+      expect.objectContaining({ message: expect.stringContaining('unknown log level "loud"') })
+    );
+  });
+
+  it('refuses a host operation of a major other than the negotiated one', async () => {
+    // Stands in for a later identity_v2 operation: this plugin negotiated identity 1.x.
+    const descriptor = HOST_OPERATIONS.identity_v1_getCurrentUser.module as { major: number };
+    descriptor.major = 2;
+    try {
+      transport.handlers.identity_v1_getCurrentUser = () => ({ user: null });
+      await expect(runtime.handle('http_routes_v1_invoke', invoke('slow'))).rejects.toMatchObject({
+        code: 'forbidden',
+        message: 'identity_v1_getCurrentUser is identity@2; this Kibana negotiated identity@1.0',
+      });
+      expect(transport.calls.some((c) => c.operationId === 'identity_v1_getCurrentUser')).toBe(
+        false
+      );
+    } finally {
+      descriptor.major = 1;
+    }
+  });
+
+  it('sends records logged during setup only to the Kibana whose init ran it', async () => {
+    const setupLogging = definePlugin({
+      manifest: { ...manifest, contributes: { routes: [manifest.contributes.routes![5]] } },
+      setup(sdk) {
+        sdk.logger.info('setup ran');
+        return {
+          routes: {
+            log: async (_request, scope, response) => {
+              scope.logger.info('in scope');
+              return response.ok();
+            },
+          },
+        };
+      },
+    });
+    const shared = new PluginRuntime({
+      definition: setupLogging,
+      secret,
+      transport,
+      logSink: (record) => sink.push(record),
+      logToHost: true,
+    });
+    transport.handlers.logging_v1_write = (body) => ({ accepted: body.records.length });
+    await shared.handle('plugin_init', initRequest);
+    await shared.handle('plugin_init', {
+      ...initRequest,
+      host: { ...initRequest.host, info: { ...initRequest.host.info, instanceId: 'b' } },
+    });
+    const messagesOf = async (instanceId: string) => {
+      const request = invoke('log');
+      request.host.instanceId = instanceId;
+      const before = transport.calls.length;
+      await shared.handle('http_routes_v1_invoke', request);
+      return transport.calls
+        .slice(before)
+        .filter((call) => call.operationId === 'logging_v1_write')
+        .flatMap((call) => call.body.records.map((record: LogRecord) => record.message));
+    };
+    expect(await messagesOf('b')).toEqual(['in scope']);
+    expect(await messagesOf('i')).toEqual(['setup ran', 'in scope']);
+    expect(await messagesOf('i')).toEqual(['in scope']);
   });
 });

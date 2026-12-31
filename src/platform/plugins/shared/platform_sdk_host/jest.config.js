@@ -11,7 +11,8 @@ module.exports = {
   preset: '@kbn/jest/jest_node',
   rootDir: '../../../../..',
   roots: ['<rootDir>/src/platform/plugins/shared/platform_sdk_host'],
-  coverageDirectory: '<rootDir>/target/kibana-coverage/jest/src/platform/plugins/shared/platform_sdk_host',
+  coverageDirectory:
+    '<rootDir>/target/kibana-coverage/jest/src/platform/plugins/shared/platform_sdk_host',
   coverageReporters: ['text', 'html'],
   collectCoverageFrom: ['<rootDir>/src/platform/plugins/shared/platform_sdk_host/server/**/*.ts'],
 };

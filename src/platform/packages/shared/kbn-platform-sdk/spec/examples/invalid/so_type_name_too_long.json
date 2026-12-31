@@ -1,0 +1,17 @@
+{
+  "id": "longNames",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "savedObjects.types": "1.0"
+  },
+  "contributes": {
+    "savedObjectTypes": [
+      {
+        "name": "longnames-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "namespaceType": "single",
+        "mappings": { "properties": {} }
+      }
+    ]
+  }
+}

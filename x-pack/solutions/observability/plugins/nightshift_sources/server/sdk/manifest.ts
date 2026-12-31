@@ -11,6 +11,10 @@ import { sourceVolumeEventType } from '../lib/telemetry/source_volume_event';
 /**
  * Everything Kibana registers for nightshiftSources, as data. Kept by hand next to the code it
  * describes; `manifest.test.ts` checks it against the route repository and the saved object type.
+ *
+ * The artifact's manifest file, `platform_sdk_manifest.json`, is generated from this module
+ * (`process_entry.ts --print-manifest`): Kibana reads that file at setup and the process serves
+ * this module, and the host checks they are the same artifact by hash. A test keeps them equal.
  */
 
 const read = { authz: { requiredPrivileges: ['read_nightshift'] } };

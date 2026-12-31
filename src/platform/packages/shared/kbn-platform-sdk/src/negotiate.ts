@@ -38,7 +38,8 @@ export type NegotiationResult =
  * Decides whether a plugin built against `manifest` can run on a host described by `host`.
  *
  * Rules (protocol 1):
- * - the manifest protocol must be in `host.protocol`;
+ * - the manifest protocol must be in `host.protocol` (checked first: a host refuses a manifest for
+ *   a protocol it does not serve without reading the rest);
  * - for every `needs` entry `"<major>.<minor>"`, the host must serve the same major with a minor
  *   greater than or equal to the needed minor. A host may serve several majors side by side, so a
  *   plugin built against an older major keeps working until the host drops that major.
@@ -53,15 +54,21 @@ export function negotiate(manifest: PluginManifest, host: HostDescriptor): Negot
   }> = [];
   let protocolMismatch: { plugin: number; host: number[] } | undefined;
 
-  if (!host.protocol.includes(manifest.protocol)) {
-    protocolMismatch = { plugin: manifest.protocol, host: host.protocol };
+  if (!host.protocol.includes(manifest?.protocol)) {
+    protocolMismatch = { plugin: manifest?.protocol, host: host.protocol };
     reasons.push(
-      `plugin speaks protocol ${manifest.protocol}, host serves ${host.protocol.join(', ')}`
+      `plugin speaks protocol ${manifest?.protocol}, host serves ${host.protocol.join(', ')}`
     );
   }
 
   const modules: Record<string, ModuleVersion> = {};
-  for (const [name, needed] of Object.entries(manifest.needs)) {
+  // Runs before the manifest schema (a newer manifest must get versions, not schema errors), so
+  // `needs` may be anything here.
+  const needs =
+    typeof manifest?.needs === 'object' && manifest.needs !== null && !Array.isArray(manifest.needs)
+      ? manifest.needs
+      : {};
+  for (const [name, needed] of Object.entries(needs)) {
     // `Object.hasOwn`: a need called `constructor` must not find `Object.prototype.constructor`.
     const served = Object.hasOwn(host.modules, name) ? host.modules[name] : [];
     const match = findSatisfying(needed, served);
@@ -83,7 +90,7 @@ export function negotiate(manifest: PluginManifest, host: HostDescriptor): Negot
   if (reasons.length > 0) {
     return { ok: false, protocolMismatch, missingModules, unsupportedVersions, reasons };
   }
-  return { ok: true, protocol: manifest.protocol, modules };
+  return { ok: true, protocol: manifest?.protocol, modules };
 }
 
 /** The served version with the same major and a minor >= the needed minor, if any. */
