@@ -131,10 +131,14 @@ export function negotiate(manifest: unknown, host: HostDescriptor): NegotiationR
       }
       unsupportedVersions.push({ module: name, needed: neededVersion, served });
       const servedMajors = served.map((version) => parseModuleVersion(version)?.major ?? 0);
-      // same major with a lower minor, or only older majors: the host is behind the remote
-      const hostTooOld =
-        servedMajors.includes(want.major) || want.major > Math.max(...servedMajors);
-      const hint = hostTooOld ? 'this Kibana is too old for it' : 'this Kibana is too new for it';
+      // same major with a lower minor, or only older majors: the host is behind the remote.
+      // only newer majors: the remote is behind. otherwise the host skips that major.
+      const hint =
+        servedMajors.includes(want.major) || want.major > Math.max(...servedMajors)
+          ? 'this Kibana is too old for it'
+          : want.major < Math.min(...servedMajors)
+            ? 'this Kibana is too new for it'
+            : `this Kibana does not serve major ${want.major}`;
       reasons.push(
         `remote needs ${formatModuleRef(name, neededVersion)}, this Kibana serves ${served
           .map((version) => formatModuleRef(name, version))
