@@ -2225,6 +2225,8 @@
       "@kbn/reindex-service-plugin/*": ["./x-pack/platform/plugins/private/reindex_service/*"],
       "@kbn/relocate": ["./packages/kbn-relocate"],
       "@kbn/relocate/*": ["./packages/kbn-relocate/*"],
+      "@kbn/remote-apps-plugin": ["./src/platform/plugins/private/remote_apps"],
+      "@kbn/remote-apps-plugin/*": ["./src/platform/plugins/private/remote_apps/*"],
       "@kbn/remote-clusters-plugin": ["./x-pack/platform/plugins/private/remote_clusters"],
       "@kbn/remote-clusters-plugin/*": ["./x-pack/platform/plugins/private/remote_clusters/*"],
       "@kbn/rendering-plugin": ["./src/platform/test_plugins/plugin_functional/rendering_plugin"],

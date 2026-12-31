@@ -1,0 +1,21 @@
+{
+  "extends": "@kbn/tsconfig-base/tsconfig.json",
+  "compilerOptions": {
+    "outDir": "target/types"
+  },
+  "include": [
+    "common/**/*",
+    "public/**/*",
+    "server/**/*"
+  ],
+  "exclude": [
+    "target/**/*"
+  ],
+  "kbn_references": [
+    "@kbn/platform-sdk-browser",
+    "@kbn/i18n",
+    "@kbn/core",
+    "@kbn/config-schema",
+    "@kbn/repo-info",
+  ]
+}

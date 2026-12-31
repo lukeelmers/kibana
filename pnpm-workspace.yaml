@@ -1105,6 +1105,7 @@ packages:
   - 'src/platform/plugins/private/kibana_usage_collection'
   - 'src/platform/plugins/private/links'
   - 'src/platform/plugins/private/maps_ems'
+  - 'src/platform/plugins/private/remote_apps'
   - 'src/platform/plugins/private/url_forwarding'
   - 'src/platform/plugins/private/vis_default_editor'
   - 'src/platform/plugins/private/vis_types/gauge'

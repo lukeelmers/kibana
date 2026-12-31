@@ -1086,6 +1086,7 @@
     "@kbn/react-query": "workspace:*",
     "@kbn/recently-accessed": "workspace:*",
     "@kbn/reindex-service-plugin": "workspace:*",
+    "@kbn/remote-apps-plugin": "workspace:*",
     "@kbn/remote-clusters-plugin": "workspace:*",
     "@kbn/rendering-plugin": "workspace:*",
     "@kbn/repo-info": "workspace:*",

@@ -892,6 +892,7 @@ src/platform/plugins/private/kibana_overview @elastic/appex-sharedux
 src/platform/plugins/private/kibana_usage_collection @elastic/kibana-core
 src/platform/plugins/private/links @elastic/kibana-dashboards
 src/platform/plugins/private/maps_ems @elastic/kibana-dashboards
+src/platform/plugins/private/remote_apps @elastic/kibana-core
 src/platform/plugins/private/url_forwarding @elastic/kibana-dashboards
 src/platform/plugins/private/vis_default_editor @elastic/kibana-dashboards
 src/platform/plugins/private/vis_types/gauge @elastic/kibana-dashboards

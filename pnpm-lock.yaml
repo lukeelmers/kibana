@@ -3191,6 +3191,9 @@ importers:
       '@kbn/reindex-service-plugin':
         specifier: workspace:*
         version: link:x-pack/platform/plugins/private/reindex_service
+      '@kbn/remote-apps-plugin':
+        specifier: workspace:*
+        version: link:src/platform/plugins/private/remote_apps
       '@kbn/remote-clusters-plugin':
         specifier: workspace:*
         version: link:x-pack/platform/plugins/private/remote_clusters
@@ -8834,6 +8837,8 @@ importers:
   src/platform/plugins/private/links: {}
 
   src/platform/plugins/private/maps_ems: {}
+
+  src/platform/plugins/private/remote_apps: {}
 
   src/platform/plugins/private/url_forwarding: {}
 
