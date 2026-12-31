@@ -7,6 +7,7 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import { isDeepStrictEqual } from 'util';
 import {
   PlatformSdkError,
   type PluginOperationId,
@@ -43,6 +44,13 @@ export async function connectAndInit(client: PluginHttpClient, context: BackendC
       'incompatible',
       `process serves ${manifest?.id}@${manifest?.version}, Kibana registered ` +
         `${context.manifest.id}@${context.manifest.version}`
+    );
+  }
+  // Kibana registered routes and permissions from its copy: the process must serve the same one.
+  if (!isDeepStrictEqual(manifest, JSON.parse(JSON.stringify(context.manifest)))) {
+    throw new PlatformSdkError(
+      'incompatible',
+      `process serves a different manifest for ${manifest.id}@${manifest.version} than the one Kibana registered`
     );
   }
   await initializeAndStart((op, body, options) => client.call(op, body, options), context);

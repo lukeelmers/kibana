@@ -216,6 +216,35 @@ describe('url backend with a plugin process the host did not start', () => {
     }
   });
 
+  it('refuses a process whose manifest differs from the registered one', async () => {
+    const secret = generateSecret();
+    const { child, port } = await spawnStandalone({
+      KBN_SDK_SECRET: secret,
+      KBN_SDK_LISTEN_HOST: '127.0.0.1',
+      KBN_SDK_LISTEN_PORT: '0',
+    });
+    try {
+      const url = `http://127.0.0.1:${port}`;
+      const harness = createHarness();
+      await harness.startApiServer();
+      // Same id and version, 1 route fewer: Kibana would expose routes the process does not serve.
+      const registered = {
+        ...testPluginManifest,
+        contributes: { routes: testPluginManifest.contributes.routes!.slice(1) },
+      };
+      const plugin = harness.register(registered, { mode: 'url', url, secret }, secret);
+      const backend = new UrlBackend(harness.backendContext(plugin), url);
+      backend.start();
+      await expect(backend.whenReady(STARTUP_TIMEOUT_MS)).rejects.toMatchObject({
+        message: expect.stringContaining('different manifest'),
+      });
+      await backend.stop();
+      await harness.apiServer.stop();
+    } finally {
+      await stopChild(child);
+    }
+  });
+
   it('refuses a host that presents the wrong secret', async () => {
     const { child, port } = await spawnStandalone({
       KBN_SDK_SECRET: generateSecret(),
