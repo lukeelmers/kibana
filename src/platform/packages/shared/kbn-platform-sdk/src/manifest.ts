@@ -260,10 +260,15 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
 }
 
 /**
- * The canonical JSON text of a manifest (or any JSON value): object keys sorted by UTF-16 code
- * unit order, no whitespace, `JSON.stringify` for strings and numbers. The manifest hash is the
- * SHA-256 of its UTF-8 bytes, written `sha256:<hex>` (see `spec/plugin.openapi.yaml`, "Manifest
- * identity"). Key order and whitespace of the file therefore never change the hash.
+ * The canonical JSON text of a manifest (or any JSON value), per RFC 8785, the JSON
+ * Canonicalization Scheme (JCS): object keys sorted by their UTF-16 code units, no whitespace,
+ * strings escaped as ECMAScript `JSON.stringify` does, and numbers in ECMAScript's shortest
+ * round-trip form (`1e+30`, `4.5`, `0.002`, `-0` as `0`). JCS is defined in terms of ECMAScript, so
+ * here it is `JSON.stringify` with sorted keys. Inputs must be I-JSON (no lone surrogates).
+ * The manifest hash is the SHA-256 of its UTF-8 bytes, written `sha256:<hex>` (see
+ * `spec/plugin.openapi.yaml`, "Manifest identity"; test vectors in
+ * `spec/examples/canonical_json/vectors.json`). Key order and whitespace of the file therefore
+ * never change the hash.
  */
 export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) {
@@ -282,12 +287,14 @@ export function canonicalJson(value: unknown): string {
 }
 
 /**
- * Rolling upgrade rule for saved object types (R10, core's 2-step rule): an attribute that a model
- * version makes required (in its `schemas.attributes`) must already be required in the previous
- * model version. A release that adds a field must not write it yet, because nodes running the
- * previous release drop it on partial updates; a later release may start writing and requiring it.
- * Returned separately from `validateManifest`: the host refuses these for plugins without a Kibana
- * shell and warns for the others.
+ * Rolling upgrade rule for saved object types (R10, core's 2-step rule): an attribute that model
+ * version N requires (in its `schemas.attributes.required`) must already be known to model version
+ * N-1, that is, listed in N-1's `schemas.attributes.properties` (optional there is enough). Nodes
+ * still on the release with N-1 drop attributes their schema does not know on partial updates, so
+ * a document written by N would lose a required attribute. The legal sequence is 2 releases: N-1
+ * adds the attribute as optional, N makes it required. Model version 1 has no predecessor.
+ * Returned separately from `validateManifest`: the host refuses these for manifests it does not
+ * ship itself (remotes and `manifestPath` releases) and warns for manifests bundled with Kibana.
  */
 export function checkRollingUpgradeRules(manifest: PluginManifest): string[] {
   const problems: string[] = [];
@@ -297,14 +304,16 @@ export function checkRollingUpgradeRules(manifest: PluginManifest): string[] {
       const previous = versions[String(Number(version) - 1)];
       const required = modelVersion.schemas?.attributes?.required ?? [];
       if (!previous || required.length === 0) continue;
-      const before = new Set(previous.schemas?.attributes?.required ?? []);
-      const added = required.filter((name) => !before.has(name));
-      if (added.length > 0) {
+      const known = new Set(Object.keys(previous.schemas?.attributes?.properties ?? {}));
+      const unknown = required.filter((name) => !known.has(name));
+      if (unknown.length > 0) {
+        const names = unknown.map((name) => `"${name}"`).join(', ');
         problems.push(
-          `R10: saved object type "${type.name}" model version ${version} makes ${added
-            .map((name) => `"${name}"`)
-            .join(', ')} required; add a field as optional and require it in a later release ` +
-            `(nodes on the previous release drop unknown attributes on partial updates)`
+          `R10: saved object type "${type.name}" model version ${version} requires ${names}, ` +
+            `which model version ${Number(version) - 1} does not declare in ` +
+            `schemas.attributes.properties; declare it as optional in 1 model version and ` +
+            `require it in the next (nodes on the previous release drop attributes their schema ` +
+            `does not know on partial updates)`
         );
       }
     }

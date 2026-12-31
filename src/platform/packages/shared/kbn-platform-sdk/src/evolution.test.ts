@@ -15,6 +15,9 @@ import {
   validateManifest,
   type PluginManifest,
 } from './manifest';
+import Fs from 'fs';
+import Path from 'path';
+import { createHash } from 'crypto';
 import { negotiate } from './negotiate';
 import type { HostDescriptor } from './protocol';
 
@@ -89,6 +92,26 @@ describe('manifest identity', () => {
   });
 });
 
+describe('canonical JSON (RFC 8785 JCS)', () => {
+  const { vectors } = JSON.parse(
+    Fs.readFileSync(Path.resolve(__dirname, '../spec/examples/canonical_json/vectors.json'), 'utf8')
+  ) as { vectors: Array<{ name: string; input: string; canonical: string; sha256: string }> };
+
+  it.each(vectors)('$name', ({ input, canonical, sha256 }) => {
+    expect(canonicalJson(JSON.parse(input))).toBe(canonical);
+    expect(`sha256:${createHash('sha256').update(canonical, 'utf8').digest('hex')}`).toBe(sha256);
+  });
+
+  it('matches the outputs printed in RFC 8785', () => {
+    expect(vectors[0].canonical).toBe(
+      '{"\\r":"Carriage Return","1":"One","\u0080":"Control","\u00f6":"Latin Small Letter O With Diaeresis","\u20ac":"Euro Sign","\ud83d\ude00":"Emoji: Grinning Face","\ufb33":"Hebrew Letter Dalet With Dagesh"}'
+    );
+    expect(vectors[1].canonical).toBe(
+      '{"literals":[null,true,false],"numbers":[333333333.3333333,1e+30,4.5,0.002,1e-27],"string":"\u20ac$\\u000f\\nA\'B\\"\\\\\\\\\\"/"}'
+    );
+  });
+});
+
 describe('string lengths', () => {
   it('count Unicode code points, as JSON Schema does', () => {
     expect(codePointLength('\u{1F600}')).toBe(1);
@@ -97,32 +120,66 @@ describe('string lengths', () => {
 });
 
 describe('rolling upgrade rule (R10)', () => {
-  it('refuses an attribute that becomes required in a later model version', () => {
-    const attributes = (required: string[]) => ({
-      type: 'object' as const,
-      properties: { a: { type: 'string' as const }, b: { type: 'string' as const } },
-      required,
+  /** Attribute schema with `properties` and `required` attribute names. */
+  const attributes = (properties: string[], required: string[]) => ({
+    type: 'object' as const,
+    properties: Object.fromEntries(properties.map((name) => [name, { type: 'string' as const }])),
+    required,
+  });
+  /** A type whose model versions have the given attribute schemas, in order from 1. */
+  const typed = (...schemas: Array<ReturnType<typeof attributes>>) =>
+    manifest({
+      needs: { 'savedObjects.types': '1.0' },
+      contributes: {
+        savedObjectTypes: [
+          {
+            name: 'demo-item',
+            namespaceType: 'single',
+            mappings: { properties: { a: { type: 'keyword' }, b: { type: 'keyword' } } },
+            modelVersions: Object.fromEntries(
+              schemas.map((schema, index) => [
+                String(index + 1),
+                { changes: [], schemas: { attributes: schema } },
+              ])
+            ),
+          },
+        ],
+      },
     });
-    const typed = (second: string[]) =>
-      manifest({
-        needs: { 'savedObjects.types': '1.0' },
-        contributes: {
-          savedObjectTypes: [
-            {
-              name: 'demo-item',
-              namespaceType: 'single',
-              mappings: { properties: { a: { type: 'keyword' }, b: { type: 'keyword' } } },
-              modelVersions: {
-                '1': { changes: [], schemas: { attributes: attributes(['a']) } },
-                '2': { changes: [], schemas: { attributes: attributes(second) } },
-              },
-            },
-          ],
-        },
-      });
-    expect(checkRollingUpgradeRules(typed(['a']))).toEqual([]);
-    expect(checkRollingUpgradeRules(typed(['a', 'b']))).toEqual([
-      expect.stringContaining('model version 2 makes "b" required'),
+
+  it('accepts the 2-step sequence: optional in 1 model version, required in the next', () => {
+    expect(
+      checkRollingUpgradeRules(
+        typed(
+          attributes(['a'], ['a']),
+          attributes(['a', 'b'], ['a']),
+          attributes(['a', 'b'], ['a', 'b'])
+        )
+      )
+    ).toEqual([]);
+    // The reviewer's case: `kind` optional in model version 2, required in 3.
+    expect(
+      checkRollingUpgradeRules(
+        typed(attributes(['a', 'b'], ['a']), attributes(['a', 'b'], ['a', 'b']))
+      )
+    ).toEqual([]);
+  });
+
+  it('refuses the 1-step sequence: required in the model version that adds it', () => {
+    const problems = checkRollingUpgradeRules(
+      typed(attributes(['a'], ['a']), attributes(['a', 'b'], ['a', 'b']))
+    );
+    expect(problems).toEqual([
+      expect.stringContaining(
+        'model version 2 requires "b", which model version 1 does not declare in schemas.attributes.properties'
+      ),
     ]);
+    expect(problems[0]).toContain(
+      'declare it as optional in 1 model version and require it in the next'
+    );
+  });
+
+  it('does not apply to model version 1', () => {
+    expect(checkRollingUpgradeRules(typed(attributes(['a', 'b'], ['a', 'b'])))).toEqual([]);
   });
 });

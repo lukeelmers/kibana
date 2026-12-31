@@ -1,0 +1,35 @@
+{
+  "description": "RFC 8785 (JSON Canonicalization Scheme) test vectors for the manifest identity. For each case, parse `input` (JSON text), canonicalize it with JCS, and compare with `canonical`; `sha256` is the manifest hash of that text (sha256: plus the lowercase hex SHA-256 of its UTF-8 bytes). The first 2 cases are from RFC 8785 sections 3.2.3 and 3.2.2.",
+  "vectors": [
+    {
+      "name": "rfc8785_3_2_3_sorting",
+      "input": "{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"1\":\"One\",\"\\ud83d\\ude00\":\"Emoji: Grinning Face\",\"\\u0080\":\"Control\",\"\\u00f6\":\"Latin Small Letter O With Diaeresis\"}",
+      "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}",
+      "sha256": "sha256:5e321556d22018a9656991a9e94f77ec175fa193e52a2429d312f8419ec8b08c"
+    },
+    {
+      "name": "rfc8785_3_2_2_numbers_strings_literals",
+      "input": "{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}",
+      "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}",
+      "sha256": "sha256:2d5e01a318d0f0879ab568c4be289c8b1f64ef8921a53c6277d5e069978baacb"
+    },
+    {
+      "name": "numbers_edge",
+      "input": "[0,-0,1e21,1e-7,100,0.1,-1.5e-10,9007199254740993]",
+      "canonical": "[0,0,1e+21,1e-7,100,0.1,-1.5e-10,9007199254740992]",
+      "sha256": "sha256:dc4a23fe3eb1a526c02dfafc175b8e65afa07095e7c9cf4b0a39662f8c30b4c6"
+    },
+    {
+      "name": "nested_whitespace_and_order",
+      "input": "{\n  \"b\": {\"z\": [3, {\"y\": 1, \"x\": 2}], \"a\": \"\"},\n  \"a\": \"\\u00e9\\u2028<>&\"\n}",
+      "canonical": "{\"a\":\"é <>&\",\"b\":{\"a\":\"\",\"z\":[3,{\"x\":2,\"y\":1}]}}",
+      "sha256": "sha256:bb583839c2c08e44feaddaf3b942b450fb568c828494d91680b3a4b095b9be06"
+    },
+    {
+      "name": "manifest",
+      "input": "{\n  \"id\": \"inventoryService\",\n  \"version\": \"1.4.2\",\n  \"protocol\": 1,\n  \"needs\": {\n    \"logging\": \"1.0\",\n    \"config\": \"1.0\",\n    \"http.routes\": \"1.0\",\n    \"elasticsearch\": \"1.0\",\n    \"identity\": \"1.0\",\n    \"licensing\": \"1.0\"\n  },\n  \"permissions\": [\n    \"elasticsearch.internalUser\"\n  ],\n  \"events\": [\n    \"licensing.changed\"\n  ],\n  \"config\": {\n    \"type\": \"object\",\n    \"properties\": {\n      \"index\": {\n        \"type\": \"string\",\n        \"default\": \"inventory\"\n      }\n    },\n    \"additionalProperties\": false\n  },\n  \"contributes\": {\n    \"routes\": [\n      {\n        \"id\": \"listItems\",\n        \"method\": \"get\",\n        \"path\": \"/api/inventory/items\",\n        \"access\": \"public\",\n        \"versions\": [\n          \"2023-10-31\"\n        ],\n        \"security\": {\n          \"authz\": {\n            \"requiredPrivileges\": [\n              \"read_inventory\"\n            ]\n          }\n        },\n        \"options\": {\n          \"timeout\": {\n            \"idleSocket\": 30000\n          },\n          \"summary\": \"List inventory items\"\n        },\n        \"schemas\": {\n          \"query\": {\n            \"type\": \"object\",\n            \"properties\": {\n              \"size\": {\n                \"type\": \"integer\",\n                \"minimum\": 1,\n                \"maximum\": 100\n              }\n            }\n          }\n        }\n      },\n      {\n        \"id\": \"whoami\",\n        \"method\": \"get\",\n        \"path\": \"/internal/inventory/whoami\",\n        \"access\": \"internal\",\n        \"security\": {\n          \"authz\": {\n            \"enabled\": false,\n            \"reason\": \"Only returns the current user\"\n          },\n          \"authc\": {\n            \"enabled\": true\n          }\n        }\n      },\n      {\n        \"id\": \"upsertItem\",\n        \"method\": \"put\",\n        \"path\": \"/api/inventory/items/{id}\",\n        \"security\": {\n          \"authz\": {\n            \"requiredPrivileges\": [\n              {\n                \"allRequired\": [\n                  \"write_inventory\",\n                  {\n                    \"anyOf\": [\n                      \"admin\",\n                      \"editor\"\n                    ]\n                  }\n                ]\n              }\n            ]\n          }\n        },\n        \"options\": {\n          \"body\": {\n            \"maxBytes\": 1048576\n          }\n        }\n      }\n    ]\n  },\n  \"extensions\": {\n    \"contributes\": [\n      \"home.TutorialEntry\"\n    ]\n  }\n}\n",
+      "canonical": "{\"config\":{\"additionalProperties\":false,\"properties\":{\"index\":{\"default\":\"inventory\",\"type\":\"string\"}},\"type\":\"object\"},\"contributes\":{\"routes\":[{\"access\":\"public\",\"id\":\"listItems\",\"method\":\"get\",\"options\":{\"summary\":\"List inventory items\",\"timeout\":{\"idleSocket\":30000}},\"path\":\"/api/inventory/items\",\"schemas\":{\"query\":{\"properties\":{\"size\":{\"maximum\":100,\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\"}},\"security\":{\"authz\":{\"requiredPrivileges\":[\"read_inventory\"]}},\"versions\":[\"2023-10-31\"]},{\"access\":\"internal\",\"id\":\"whoami\",\"method\":\"get\",\"path\":\"/internal/inventory/whoami\",\"security\":{\"authc\":{\"enabled\":true},\"authz\":{\"enabled\":false,\"reason\":\"Only returns the current user\"}}},{\"id\":\"upsertItem\",\"method\":\"put\",\"options\":{\"body\":{\"maxBytes\":1048576}},\"path\":\"/api/inventory/items/{id}\",\"security\":{\"authz\":{\"requiredPrivileges\":[{\"allRequired\":[\"write_inventory\",{\"anyOf\":[\"admin\",\"editor\"]}]}]}}}]},\"events\":[\"licensing.changed\"],\"extensions\":{\"contributes\":[\"home.TutorialEntry\"]},\"id\":\"inventoryService\",\"needs\":{\"config\":\"1.0\",\"elasticsearch\":\"1.0\",\"http.routes\":\"1.0\",\"identity\":\"1.0\",\"licensing\":\"1.0\",\"logging\":\"1.0\"},\"permissions\":[\"elasticsearch.internalUser\"],\"protocol\":1,\"version\":\"1.4.2\"}",
+      "sha256": "sha256:51650c2be50dcf541635477c3cc6f944066c8b0daae5e2f9a1b5d22c60656c4b"
+    }
+  ]
+}
