@@ -6,7 +6,8 @@
   },
   "include": [
     "**/*.ts",
-    "src/**/*.json"
+    "src/**/*.json",
+    "spec/*.json"
   ],
   "exclude": [
     "target/**/*"

@@ -8,7 +8,7 @@
  */
 
 module.exports = {
-  preset: '@kbn/jest/jest_node',
+  preset: '@kbn/jest',
   rootDir: '../../../../..',
   roots: ['<rootDir>/src/platform/packages/shared/kbn-platform-sdk-browser'],
 };

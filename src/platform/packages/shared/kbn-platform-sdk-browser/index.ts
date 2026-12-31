@@ -7,8 +7,10 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-export * from './src/modules';
-export * from './src/remote_app';
+// Everything, for the host. Remotes import `@kbn/platform-sdk-browser/remote`, which has no
+// runtime dependencies.
+export * from './remote';
 export * from './src/manifest';
-export * from './src/satisfies';
+export * from './src/negotiate';
+export * from './src/versions';
 export { SHARED_DEPENDENCIES } from './src/shared';

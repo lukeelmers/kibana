@@ -7,93 +7,68 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { validateManifest, remoteAppManifestJsonSchema } from './manifest';
-import { createManifest } from './test_fixtures';
+import Fs from 'fs';
+import Path from 'path';
+import { validateManifest, isValidManifest } from './manifest';
 
-const errorsFor = (input: unknown) => {
-  const result = validateManifest(input);
-  return result.valid ? [] : result.errors;
-};
+const EXAMPLES_DIR = Path.resolve(__dirname, '../spec/examples');
+const read = (dir: string, file: string) =>
+  JSON.parse(Fs.readFileSync(Path.join(EXAMPLES_DIR, dir, `${file}.json`), 'utf8'));
+const files = (dir: string) =>
+  Fs.readdirSync(Path.join(EXAMPLES_DIR, dir)).map((file) => file.replace(/\.json$/, ''));
 
 describe('validateManifest', () => {
-  it('accepts a valid manifest and returns it', () => {
-    const manifest = createManifest({
-      app: {
-        id: 'helloRemote',
-        title: 'Hello remote',
-        euiIconType: 'globe',
-        category: 'kibana',
-        order: 1000,
-        visibleIn: ['globalSearch', 'classicSideNav'],
-      },
-    });
-    expect(validateManifest(manifest)).toEqual({ valid: true, manifest });
+  it.each(files('valid'))('accepts spec/examples/valid/%s', (file) => {
+    expect(validateManifest(read('valid', file))).toEqual([]);
   });
 
-  it('allows unknown fields so newer remotes work with older hosts', () => {
-    expect(validateManifest({ ...createManifest(), futureField: true }).valid).toBe(true);
-  });
-
-  it('rejects non-objects', () => {
-    expect(errorsFor(null)).toEqual(['manifest must be a JSON object']);
-    expect(errorsFor([])).toEqual(['manifest must be a JSON object']);
-  });
-
-  it('reports every invalid top-level field', () => {
-    expect(errorsFor({})).toEqual([
-      'id must match ^[a-zA-Z][a-zA-Z0-9_-]*$',
-      'version must be a valid semver version',
-      'title must be a non-empty string',
-      'sdk.requires must be an object',
-      'shared must be an object',
-      'app must be an object',
-      'bundle.entry must be a non-empty string',
-    ]);
-  });
-
-  it('rejects invalid SDK majors and shared ranges', () => {
-    const manifest = createManifest({
-      sdk: { requires: { http: 1.5, chrome: 0 } },
-      shared: { react: 'not a range' },
-    });
-    expect(errorsFor(manifest)).toEqual([
-      'sdk.requires.http must be a positive integer major version',
-      'sdk.requires.chrome must be a positive integer major version',
-      'shared.react must be a valid semver range',
-    ]);
-  });
-
-  it('rejects invalid app fields', () => {
-    const manifest = {
-      ...createManifest(),
-      app: { id: '1bad', title: '', category: 'nope', order: '1', visibleIn: ['everywhere'] },
-    };
-    expect(errorsFor(manifest)).toEqual([
-      'app.id must match ^[a-zA-Z][a-zA-Z0-9_-]*$',
-      'app.title must be a non-empty string',
-      'app.category must be one of kibana, enterpriseSearch, observability, security, management',
-      'app.order must be a number',
-      'app.visibleIn must only contain globalSearch, classicSideNav, projectSideNav, home, kibanaOverview',
-    ]);
-  });
-
-  it.each(['/etc/passwd.js', '../outside.js', 'nested/../../outside.js', 'bundle.css'])(
-    'rejects bundle entry %s',
-    (entry) => {
-      expect(errorsFor(createManifest({ bundle: { entry } }))).toEqual([
-        'bundle.entry must be a relative path to a .js file inside the bundle directory',
-      ]);
+  it.each([...files('invalid'), ...files('invalid_semantic')].map((file) => [file]))(
+    'rejects spec/examples/invalid*/%s',
+    (file) => {
+      const dir = files('invalid').includes(file) ? 'invalid' : 'invalid_semantic';
+      expect(validateManifest(read(dir, file))).not.toEqual([]);
     }
   );
 
-  it('keeps the JSON schema in step with the validator', () => {
-    expect(remoteAppManifestJsonSchema.required).toEqual(Object.keys(createManifest()));
-    const entryPattern = new RegExp(
-      remoteAppManifestJsonSchema.properties.bundle.properties.entry.pattern
-    );
-    expect(entryPattern.test('bundle.js')).toBe(true);
-    expect(entryPattern.test('nested/bundle.js')).toBe(true);
-    expect(entryPattern.test('../bundle.js')).toBe(false);
-    expect(entryPattern.test('/bundle.js')).toBe(false);
+  it('reports where the problem is', () => {
+    expect(validateManifest(read('invalid', 'entry_traversal'))).toEqual([
+      expect.stringContaining('"manifest.bundle.entry" must match'),
+      expect.stringContaining('"manifest.bundle.files.../1.0.0/bundle.js (name)" must match'),
+    ]);
+    expect(validateManifest(read('invalid', 'proto_need'))).toEqual([
+      expect.stringContaining('"manifest.needs.__proto__ (name)" must match'),
+    ]);
+    expect(validateManifest(read('invalid', 'proto_top_level_key'))).toEqual([
+      'unknown field "manifest.__proto__"',
+    ]);
+    expect(validateManifest(read('invalid_semantic', 'shared_star'))).toEqual([
+      '"manifest.shared.react" must have a lower bound (0.0.0 satisfies it)',
+    ]);
+    expect(validateManifest(read('invalid_semantic', 'shared_not_a_range'))).toEqual([
+      '"manifest.shared.react" must be a valid semver range',
+    ]);
+    expect(validateManifest(read('invalid_semantic', 'entry_not_in_files'))).toEqual([
+      '"manifest.bundle.entry" must be a key of "manifest.bundle.files"',
+    ]);
+  });
+
+  it('never throws, whatever it is given', () => {
+    const cyclic: Record<string, unknown> = { ...read('valid', 'minimal') };
+    cyclic.uiSettings = [cyclic, cyclic];
+    const throwing = Object.defineProperty({ ...read('valid', 'minimal') }, 'title', {
+      enumerable: true,
+      get() {
+        throw new Error('boom');
+      },
+    });
+    for (const input of [undefined, null, 1, 'x', [], () => {}, cyclic, throwing]) {
+      expect(() => validateManifest(input)).not.toThrow();
+      expect(validateManifest(input)).not.toEqual([]);
+    }
+  });
+
+  it('is a type guard', () => {
+    expect(isValidManifest(read('valid', 'hello_remote'))).toBe(true);
+    expect(isValidManifest({})).toBe(false);
   });
 });

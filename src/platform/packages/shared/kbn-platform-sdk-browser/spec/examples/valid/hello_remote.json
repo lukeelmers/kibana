@@ -1,0 +1,47 @@
+{
+  "id": "helloRemote",
+  "version": "1.0.0",
+  "protocol": 1,
+  "title": "Hello remote",
+  "needs": {
+    "http": "1.0",
+    "notifications": "1.0",
+    "chrome": "1.0",
+    "navigation": "1.0",
+    "i18n": "1.0",
+    "theme": "1.0",
+    "rendering": "1.0"
+  },
+  "shared": {
+    "react": "^18.2.0",
+    "@elastic/eui": "^124.1.0",
+    "@emotion/react": "^11.14.0"
+  },
+  "contributes": {
+    "app": {
+      "id": "helloRemote",
+      "title": "Hello remote",
+      "euiIconType": "globe",
+      "category": "kibana",
+      "order": 9000,
+      "visibleIn": [
+        "globalSearch",
+        "classicSideNav",
+        "projectSideNav"
+      ]
+    }
+  },
+  "bundle": {
+    "entry": "bundle.js",
+    "files": {
+      "bundle.js": "sha512-9DjH5FH1AnzpP6sbOUvnWCyfCvL+S+i0lLG2BhDy/kSk+DGyN75vLhLHmXvya5qUgy6jzIZ5uP1302GuZaTtmw==",
+      "bundle.js.map": "sha512-Hjyu6/uUgcvW+v46K3VN1/kATTCxxsiHpx/O2dMuTrIotyRrfKEV9JJKUMDlg1VJlQB83LU4hTtezYUQzUlMOg==",
+      "chunk-1.a1b2.js": "sha512-9DjH5FH1AnzpP6sbOUvnWCyfCvL+S+i0lLG2BhDy/kSk+DGyN75vLhLHmXvya5qUgy6jzIZ5uP1302GuZaTtmw==",
+      "styles.css": "sha512-9DjH5FH1AnzpP6sbOUvnWCyfCvL+S+i0lLG2BhDy/kSk+DGyN75vLhLHmXvya5qUgy6jzIZ5uP1302GuZaTtmw=="
+    }
+  },
+  "uiSettings": [
+    "dateFormat",
+    "theme:darkMode"
+  ]
+}

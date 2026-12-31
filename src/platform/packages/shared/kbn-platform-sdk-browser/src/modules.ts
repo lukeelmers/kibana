@@ -8,42 +8,42 @@
  */
 
 import type { ReactNode } from 'react';
+import type { ModuleVersion } from './versions';
 
 /**
- * The SDK is a set of capability modules. Each module has a name and an integer
- * major version. A remote app declares the majors it needs in its manifest
- * (`sdk.requires`) and the host hands it exactly those majors at mount time.
+ * The SDK is a set of capability modules. Each module has a name and a version
+ * `"<major>.<minor>"`. A remote app declares the versions it was built against in
+ * its manifest (`needs`) and the host hands it exactly those modules at mount time.
  *
  * Rules for every module:
  * - methods take and return plain data or promises of plain data
  * - no Observables, no class instances, nothing from Kibana core
  * - the only exception is `rendering`, which has to accept a React node
+ *
+ * Lifetime: the SDK object is created for 1 mount. When the remote unmounts, the host
+ * revokes it: synchronous methods throw and asynchronous ones reject with a
+ * `PlatformSdkError` whose code is `scope_closed`, theme subscriptions are closed,
+ * roots created with `rendering.render` are unmounted and http calls in flight are aborted.
  */
 
-/** Names of the SDK modules defined by this package. */
-export type SdkModuleName =
-  | 'http'
-  | 'notifications'
-  | 'chrome'
-  | 'navigation'
-  | 'capabilities'
-  | 'uiSettings'
-  | 'i18n'
-  | 'theme'
-  | 'rendering';
+/**
+ * The version of each module that the types in this package describe. A remote that uses a
+ * member added in a later minor must declare that minor in `needs`.
+ */
+export const SDK_MODULE_VERSIONS = Object.freeze({
+  http: '1.0',
+  notifications: '1.0',
+  chrome: '1.0',
+  navigation: '1.0',
+  capabilities: '1.0',
+  uiSettings: '1.0',
+  i18n: '1.0',
+  theme: '1.0',
+  rendering: '1.0',
+} as const satisfies Record<string, ModuleVersion>);
 
-/** The major version of each module that this version of the package describes. */
-export const SDK_MODULE_VERSIONS: Readonly<Record<SdkModuleName, number>> = Object.freeze({
-  http: 1,
-  notifications: 1,
-  chrome: 1,
-  navigation: 1,
-  capabilities: 1,
-  uiSettings: 1,
-  i18n: 1,
-  theme: 1,
-  rendering: 1,
-});
+/** Names of the SDK modules defined by this package. */
+export type SdkModuleName = keyof typeof SDK_MODULE_VERSIONS;
 
 // ---------------------------------------------------------------------------
 // http@1
@@ -57,24 +57,23 @@ export interface HttpRequestOptionsV1 {
   query?: Record<string, string | number | boolean | undefined>;
   /** Request body. Serialized as JSON. */
   body?: unknown;
+  /**
+   * Extra request headers. Only `accept` and `content-type` are allowed; anything else rejects
+   * with `bad_request`. The host adds the headers Kibana needs itself.
+   */
   headers?: Record<string, string>;
   /** Value for the `elastic-api-version` header, for versioned Kibana routes. */
   version?: string;
-}
-
-/** Rejection value of every http@1 call that fails. */
-export interface HttpErrorV1 extends Error {
-  /** HTTP status code, if a response was received. */
-  status?: number;
-  /** Parsed response body, if any. */
-  body?: unknown;
 }
 
 export interface HttpModuleV1 {
   /**
    * Calls a Kibana route. `path` is relative to the Kibana base path
    * (e.g. `/api/status`); the host adds the base path. Resolves with the
-   * parsed JSON response body.
+   * parsed JSON response body. Rejects with a `PlatformSdkError`: `code` from
+   * the HTTP status (`not_found`, `forbidden`, ...), `statusCode`, and the
+   * parsed body in `details.body`. Calls still in flight when the remote
+   * unmounts are aborted and reject with `scope_closed`.
    */
   fetch<T = unknown>(path: string, options?: HttpRequestOptionsV1): Promise<T>;
   get<T = unknown>(
@@ -150,7 +149,10 @@ export interface CapabilitiesModuleV1 {
 // ---------------------------------------------------------------------------
 
 export interface UiSettingsModuleV1 {
-  /** Resolves with the current value of an advanced setting, or `undefined` if it is unknown. */
+  /**
+   * Resolves with the current value of an advanced setting. Only keys listed in the
+   * manifest's `uiSettings` are readable; any other key resolves with `undefined`.
+   */
   get<T = unknown>(key: string): Promise<T | undefined>;
 }
 
@@ -202,11 +204,8 @@ export interface RenderingModuleV1 {
 // The SDK object
 // ---------------------------------------------------------------------------
 
-/**
- * The SDK object passed to a remote app's `mount`. Only the modules listed in
- * the manifest's `sdk.requires` are guaranteed to be present.
- */
-export interface PlatformSdk {
+/** Every module this package describes, by name. */
+export interface SdkModules {
   http: HttpModuleV1;
   notifications: NotificationsModuleV1;
   chrome: ChromeModuleV1;
@@ -217,3 +216,22 @@ export interface PlatformSdk {
   theme: ThemeModuleV1;
   rendering: RenderingModuleV1;
 }
+
+/**
+ * The SDK object a remote gets for the `needs` it declared: exactly those modules, typed as
+ * present, and nothing else. Use it with the manifest the remote imports:
+ *
+ * ```ts
+ * import manifest from './manifest.json';
+ * type Sdk = PlatformSdkFor<typeof manifest.needs>;
+ * ```
+ */
+export type PlatformSdkFor<Needs> = {
+  readonly [Name in Extract<keyof Needs, SdkModuleName>]: SdkModules[Name];
+};
+
+/**
+ * The SDK object when the needs are not known statically. Every module may be absent, so a
+ * remote has to check before using one.
+ */
+export type PlatformSdk = Partial<SdkModules>;
