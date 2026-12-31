@@ -7397,6 +7397,8 @@ importers:
 
   src/core/packages/data-streams/server: {}
 
+
+
   src/core/packages/deprecations/browser: {}
 
   src/core/packages/deprecations/browser-internal: {}
@@ -7450,6 +7452,7 @@ importers:
   src/core/packages/elasticsearch/server-utils: {}
 
   src/core/packages/environment/server: {}
+
 
   src/core/packages/execution-context/browser: {}
 
@@ -7541,6 +7544,7 @@ importers:
 
   src/core/packages/integrations/browser: {}
 
+
   src/core/packages/lifecycle/browser: {}
 
   src/core/packages/lifecycle/browser-internal: {}
@@ -7577,7 +7581,10 @@ importers:
 
   src/core/packages/mount-utils/browser: {}
 
+
   src/core/packages/node/server: {}
+
+
 
   src/core/packages/notifications/browser: {}
 
@@ -7610,6 +7617,8 @@ importers:
   src/core/packages/plugins/server-mocks: {}
 
   src/core/packages/preboot/server: {}
+
+
 
   src/core/packages/pricing/browser: {}
 
@@ -20452,7 +20461,6 @@ packages:
 
   license-checker@25.0.1:
     resolution: {integrity: sha512-mET5AIwl7MR2IAKYYoVBBpV0OnkKQ1xGj2IMMeEFIs42QAkEVjRtFZGWmQ28WeU7MP779iAgOaOy93Mn44mn6g==}
-    deprecated: "This package has been\_deprecated. Please switch to @lizenz/checker."
     hasBin: true
 
   lie@3.3.0:
