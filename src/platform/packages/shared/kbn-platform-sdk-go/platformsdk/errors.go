@@ -1,8 +1,10 @@
 /*
  * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
- * or more contributor license agreements. Licensed under the Elastic License
- * 2.0; you may not use this file except in compliance with the Elastic License
- * 2.0.
+ * or more contributor license agreements. Licensed under the "Elastic License
+ * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+ * Public License v 1"; you may not use this file except in compliance with, at
+ * your election, the "Elastic License 2.0", the "GNU Affero General Public
+ * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
 package platformsdk
@@ -12,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // Code is an error code of the ErrorEnvelope. Behaviour switches on the code, never on the message.
@@ -29,6 +33,7 @@ const (
 	CodeIncompatible  Code = "incompatible"
 	CodeUnavailable   Code = "unavailable"
 	CodeUpstreamError Code = "upstream_error"
+	CodeRateLimited   Code = "rate_limited"
 	CodeInternalError Code = "internal_error"
 )
 
@@ -45,6 +50,7 @@ var statusByCode = map[Code]int{
 	CodeIncompatible:  503,
 	CodeUnavailable:   503,
 	CodeUpstreamError: 502,
+	CodeRateLimited:   429,
 	CodeInternalError: 500,
 }
 
@@ -63,10 +69,18 @@ type Error struct {
 	StatusCode int            `json:"statusCode,omitempty"`
 	Details    map[string]any `json:"details,omitempty"`
 	Stack      string         `json:"stack,omitempty"`
+	// RetryAfter is set for rate_limited (from `retry-after` or `details.retryAfterMs`).
+	RetryAfter time.Duration `json:"-"`
 }
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
+}
+
+// Retryable reports whether the spec allows retrying the call (while the scope is open):
+// unavailable, upstream_error and rate_limited (after RetryAfter).
+func (e *Error) Retryable() bool {
+	return e.Code == CodeUnavailable || e.Code == CodeUpstreamError || e.Code == CodeRateLimited
 }
 
 // NewError builds an error whose status follows the status table.
@@ -86,7 +100,8 @@ type errorEnvelope struct {
 
 // decodeErrorEnvelope reads a non-2xx body. Anything that is not a valid envelope, and any unknown
 // code, becomes internal_error, as the spec requires.
-func decodeErrorEnvelope(status int, body []byte) *Error {
+func decodeErrorEnvelope(res *http.Response, body []byte) *Error {
+	status := res.StatusCode
 	var envelope errorEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil || envelope.Error == nil || envelope.Error.Code == "" {
 		return &Error{
@@ -95,14 +110,22 @@ func decodeErrorEnvelope(status int, body []byte) *Error {
 			StatusCode: status,
 		}
 	}
-	if _, known := statusByCode[envelope.Error.Code]; !known {
-		envelope.Error.Message = fmt.Sprintf("unknown error code %q: %s", envelope.Error.Code, envelope.Error.Message)
-		envelope.Error.Code = CodeInternalError
+	e := envelope.Error
+	if _, known := statusByCode[e.Code]; !known {
+		e.Message = fmt.Sprintf("unknown error code %q: %s", e.Code, e.Message)
+		e.Code = CodeInternalError
 	}
-	if envelope.Error.StatusCode == 0 {
-		envelope.Error.StatusCode = status
+	if e.StatusCode == 0 {
+		e.StatusCode = status
 	}
-	return envelope.Error
+	if e.Code == CodeRateLimited {
+		if ms, ok := e.Details["retryAfterMs"].(float64); ok && ms > 0 {
+			e.RetryAfter = time.Duration(ms) * time.Millisecond
+		} else if s, err := strconv.Atoi(res.Header.Get("retry-after")); err == nil && s > 0 {
+			e.RetryAfter = time.Duration(s) * time.Second
+		}
+	}
+	return e
 }
 
 func writeError(w http.ResponseWriter, sdkErr *Error) {

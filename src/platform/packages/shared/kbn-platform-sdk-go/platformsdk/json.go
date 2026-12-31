@@ -1,8 +1,10 @@
 /*
  * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
- * or more contributor license agreements. Licensed under the Elastic License
- * 2.0; you may not use this file except in compliance with the Elastic License
- * 2.0.
+ * or more contributor license agreements. Licensed under the "Elastic License
+ * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+ * Public License v 1"; you may not use this file except in compliance with, at
+ * your election, the "Elastic License 2.0", the "GNU Affero General Public
+ * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
 package platformsdk
@@ -82,6 +84,23 @@ func ParseOrderedObject(data []byte) (OrderedObject, error) {
 		obj = append(obj, Member{Key: key, Value: value})
 	}
 	return obj, nil
+}
+
+// UnmarshalJSON decodes a JSON object keeping key order; null leaves it nil.
+func (o *OrderedObject) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		*o = nil
+		return nil
+	}
+	obj, err := ParseOrderedObject(data)
+	if err != nil {
+		return err
+	}
+	if obj == nil {
+		obj = OrderedObject{}
+	}
+	*o = obj
+	return nil
 }
 
 // Without returns a copy without the given key.

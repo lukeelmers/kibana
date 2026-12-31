@@ -1,8 +1,10 @@
 /*
  * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
- * or more contributor license agreements. Licensed under the Elastic License
- * 2.0; you may not use this file except in compliance with the Elastic License
- * 2.0.
+ * or more contributor license agreements. Licensed under the "Elastic License
+ * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+ * Public License v 1"; you may not use this file except in compliance with, at
+ * your election, the "Elastic License 2.0", the "GNU Affero General Public
+ * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
 package platformsdk
@@ -23,10 +25,11 @@ import (
 
 // Environment variables of the process contract (plugin.openapi.yaml).
 const (
-	EnvSecret      = "KBN_SDK_SECRET"
-	EnvListenHost  = "KBN_SDK_LISTEN_HOST"
-	EnvListenPort  = "KBN_SDK_LISTEN_PORT"
-	EnvParentWatch = "KBN_SDK_PARENT_WATCH"
+	EnvSecret       = "KBN_SDK_SECRET"
+	EnvListenHost   = "KBN_SDK_LISTEN_HOST"
+	EnvListenPort   = "KBN_SDK_LISTEN_PORT"
+	EnvParentWatch  = "KBN_SDK_PARENT_WATCH"
+	EnvLogTransport = "KBN_SDK_LOG_TRANSPORT"
 )
 
 // ReadyLine is the readiness line printed on stdout once the listener is up.
@@ -39,7 +42,8 @@ type ReadyLine struct {
 
 // Run serves the plugin until SIGTERM or SIGINT (or end of stdin with KBN_SDK_PARENT_WATCH=stdin),
 // then closes the listener and returns nil. It is the whole process contract: environment,
-// readiness line, logs, graceful shutdown.
+// readiness line, logs, graceful shutdown. It works the same when Kibana spawns the binary
+// (child_process with `command`) and when an operator runs it (url placement, remotes).
 func Run(plugin *Plugin) error {
 	secret := os.Getenv(EnvSecret)
 	if len(secret) < 32 {
@@ -56,22 +60,25 @@ func Run(plugin *Plugin) error {
 			return fmt.Errorf("%s=%q is not a port", EnvListenPort, p)
 		}
 	}
-	watchStdin := os.Getenv(EnvParentWatch) == "stdin"
-	// When Kibana spawned us it reads stdout; otherwise (url placement) ship logs to the host too.
-	server, err := NewServer(plugin, secret, os.Stdout, !watchStdin)
+	server, err := NewServer(plugin, secret, Options{
+		Stdout:       os.Stdout,
+		Stderr:       os.Stderr,
+		LogTransport: os.Getenv(EnvLogTransport),
+	})
 	if err != nil {
 		return err
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if watchStdin {
+	if os.Getenv(EnvParentWatch) == "stdin" {
 		ctx = watchReader(ctx, os.Stdin)
 	}
 	return Serve(ctx, server, net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
-// Serve listens on addr, prints the readiness line and serves until ctx ends.
+// Serve listens on addr, prints the readiness line and serves until ctx ends, then drains
+// in-flight callbacks for up to 5 s.
 func Serve(ctx context.Context, server *Server, addr string) error {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -80,7 +87,9 @@ func Serve(ctx context.Context, server *Server, addr string) error {
 	httpServer := &http.Server{
 		Handler:           server,
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
+		// No ReadTimeout: it would also cancel long callbacks. Bodies get a per-request read deadline
+		// (Server.bodyTimeout) once the caller is authenticated.
+		IdleTimeout: 2 * time.Minute,
 	}
 	m := server.plugin.Manifest
 	server.logs.writeLine(ReadyLine{Type: "ready", PluginID: m.ID, Protocol: m.Protocol, Port: listener.Addr().(*net.TCPAddr).Port})
