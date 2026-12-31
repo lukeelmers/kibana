@@ -45,9 +45,13 @@ info:
 
     Lifecycle, for every Kibana that connects:
     1. `GET /v1/health` answers 200.
-    2. `GET /v1/manifest`: must equal the manifest Kibana registered as a JSON value (object key
-       order ignored), otherwise `incompatible` (routes answer 503 with the reason). Keep 1 source
-       for both (e.g. a `manifest.json` that the Kibana side imports and the process serves).
+    2. `GET /v1/manifest`: must be the manifest Kibana loaded at start (the manifest file shipped
+       with the artifact, see the README "Versioning"). Kibana compares them by hash:
+       `sha256:` + SHA-256 of the canonical JSON (object keys sorted at every level, no whitespace).
+       Another hash is `incompatible` with `details.reason: manifest_mismatch` and both hashes:
+       routes answer `503 incompatible` (no retry-after) and Kibana retries the connection every
+       `platformSdkHost.incompatibleRetryInterval` (30 s), so deploying the matching release recovers
+       without a restart. A new manifest is never hot: it needs a Kibana restart.
     3. `POST /v1/init`: negotiated module versions, config, host descriptor, log level. Init is only
        negotiation and config: it is safe to repeat (reconnect, Kibana restart, several Kibanas). The
        plugin runs its own setup once, at the first init. A later init with a different config must
@@ -98,7 +102,14 @@ info:
 
     Transport:
     - Kibana keeps connections to the plugin alive and reuses them (up to 64 per plugin); support
-      HTTP/1.1 keep-alive.
+      HTTP/1.1 keep-alive, and keep idle connections open for at least 5 s: Kibana does not reuse a
+      connection idle for 4 s or more.
+    - Delivery: a call is not delivered only when it failed before any byte of the request was
+      written to a connected socket. After that, Kibana never re-sends it, except the idempotent
+      `plugin_getHealth`, `plugin_getManifest`, `plugin_init` and `plugin_start` (after a reset on a
+      reused connection).
+    - Unknown fields in any request Kibana sends must be ignored (lenient), and Kibana ignores unknown
+      fields in plugin responses.
     - Neither side follows redirects: a 3xx is an error. (A redirect would carry the secret or the
       scope token to another origin.)
 
@@ -244,8 +255,8 @@ paths:
         Response rules, enforced by Kibana:
         - `statusCode` must be an integer from 200 to 599, otherwise the end user gets a 500.
         - Only these response headers reach the end user: cache-control, content-disposition,
-          content-language, content-type, etag, expires, last-modified, location, pragma, vary,
-          warning. Others are dropped (logged at debug).
+          content-language, content-type, etag, expires, last-modified, location, pragma,
+          retry-after, vary, warning. Others are dropped (logged at debug).
         - `location` is kept only on 201 and 3xx, and only as a path on the same Kibana (starts with
           `/`, not `//`). A 3xx other than 304 without such a `location` becomes a 500.
         - A status of 400 or more is rendered by Kibana as `{ statusCode, error, message, attributes? }`.
@@ -287,6 +298,13 @@ paths:
         - The run was delivered and failed (error response, timeout, connection lost mid-run): a
           failed attempt. Task Manager retries up to the declared `maxAttempts`; a recurring task keeps
           its schedule. A process killed after its side effects therefore sees the run again.
+        - The plugin is refused (incompatible, invalid manifest): not an attempt either; the run is
+          rescheduled after `platformSdkHost.taskIncompatibleRetryDelay` (1h). Logged once per state.
+        State versions: when the task type declares `stateSchemaVersion`, `task.stateSchemaVersion` is
+        the version of the stored `state` (absent for state stored before versioning), and the response
+        must carry the declared version in `stateSchemaVersion` (another value fails the run). A stored
+        version above the declared one is never sent: the run waits, as incompatible, for a release
+        that declares it.
         An unknown task type must be refused with `400 bad_request`.
       x-kbn-scope: background
       requestBody:
@@ -304,6 +322,10 @@ paths:
                 properties:
                   state: { type: object, additionalProperties: true }
                   runAt: { type: string, format: date-time }
+                  stateSchemaVersion:
+                    type: integer
+                    minimum: 1
+                    description: The version of `state`; required when the task type declares one.
         default: { $ref: '#/components/responses/Error' }
   /v1/contract@1/invoke:
     post:
@@ -645,6 +667,10 @@ components:
           type: object
           properties:
             interval: { type: string }
+        stateSchemaVersion:
+          type: integer
+          minimum: 1
+          description: Version of the stored `state`, when the task type declares `stateSchemaVersion`.
     TasksRunRequest:
       allOf:
         - { $ref: '#/components/schemas/CallbackEnvelope' }

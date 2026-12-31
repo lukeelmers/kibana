@@ -10,20 +10,28 @@ A ported Kibana plugin keeps a thin `server/plugin.ts` shim and passes its own r
 
 ```ts
 setup(core: CoreSetup, { platformSdkHost }: { platformSdkHost: PlatformSdkHostSetup }) {
-  platformSdkHost.registerPlugin({
-    manifest,                                                // plain data
+  const handle = platformSdkHost.registerPlugin({
+    id: 'myPlugin',
     router: core.http.createRouter(),                        // routes are registered on it
     logger: this.initContext.logger.get(),                   // plugin logs go here
-    load: async () => (await import('./sdk_plugin')).plugin, // in_process placement
-    entry: require.resolve('./process_entry'),               // child_process placement
+    bundled: {                                               // the artifact in this Kibana build
+      manifestPath: require.resolve('./platform_sdk_manifest.json'),
+      load: async () => (await import('./sdk_plugin')).plugin, // in_process placement
+      entry: require.resolve('./process_entry'),             // child_process placement
+    },
     config: this.initContext.config.get(),
   });
+  core.status.set(handle.status$);                           // the plugin's state in Kibana's status
 }
 ```
 
-For a plugin whose shell keeps a setup/start contract for other Kibana plugins, `registerPlugin` takes `contract: { onEvent }` (events the plugin emits) and returns a handle whose `invoke(method, args, { request })` calls the plugin's contract methods.
+The shell holds no manifest content. Kibana reads the manifest file at setup: the bundled one, or the `manifestPath` of a `url` or `command` placement that runs a separately shipped release. When it connects to a process, it checks by hash that the process is that artifact; another release is `incompatible` and retried every `incompatibleRetryInterval`, so deploying the matching release recovers without a restart. A new manifest needs a Kibana restart.
 
-`registerPlugin` must be called during setup. The manifest is validated (JSON Schema plus cross-field rules) and negotiated against the host's module versions; an invalid manifest is refused and logged, and an incompatible one keeps its routes, which answer `503 incompatible` with the reasons.
+For a plugin whose shell keeps a setup/start contract for other Kibana plugins, `registerPlugin` takes `contract: { methods, events, onEvent }` (the methods the shell forwards and the events it handles, which the manifest must declare, and the event handler) and returns a handle whose `invoke(method, args, { request })` calls the plugin's contract methods.
+
+`registerPlugin` must be called during setup. The manifest is validated (JSON Schema plus cross-field rules) and negotiated against the host's module versions; an invalid manifest is refused and logged, and its routes answer `503 incompatible` with `details.reason: "invalid_manifest"`; an incompatible one keeps its routes, which answer `503 incompatible` with the reasons.
+
+Operators see each SDK plugin's state in Kibana's status API and in `GET /internal/platform_sdk/plugins` (superuser): placement, manifest source and hash, state, negotiated module versions and last error, plus manifests refused before registration.
 
 A plugin with no Kibana plugin shell (any language) is declared in `kibana.yml`. Its routes must be under `/api/<id>` or `/internal/<id>`, and it only gets the permissions the operator allows:
 
@@ -40,7 +48,7 @@ platformSdkHost.remotes:
 ```yaml
 platformSdkHost:
   placement:
-    grokdebugger: child_process          # in_process (default) | child_process | { url, secret }
+    grokdebugger: child_process          # in_process (default) | child_process | { url, secret, manifestPath? } | { command, args, manifestPath? }
   hostApi:
     host: 127.0.0.1                      # loopback only; not Kibana's public server
     port: 0                              # ephemeral
@@ -50,7 +58,12 @@ platformSdkHost:
     maxRestarts: 10
     healthCheckInterval: 10s             # 0 disables the liveness check
     maxOldSpaceSize: 512                 # optional, MB
+    perPlugin: { maxInFlight: 256, ratePerSecond: 5000, burst: 10000 }   # quota defaults, 1 bucket per plugin
+    quotas: { myPlugin: { maxInFlight: 64 } }                         # per-plugin overrides
   requestReadyTimeout: 30s               # how long a request waits for a starting plugin
+  incompatibleRetryInterval: 30s         # retry of a process refused at connect
+  taskUnavailableRetryDelay: 1m          # task runs while the plugin is unreachable (no attempt used)
+  taskIncompatibleRetryDelay: 1h         # task runs while the plugin is refused (no attempt used)
   callbackTimeout: 2m                    # callback deadline when the route sets no idleSocket timeout
   maxScopeLifetime: 10m                  # upper bound for every scope
 ```
@@ -84,8 +97,11 @@ At start the host subscribes to the declared feature flags of plugins that liste
 - `server/host_api/modules/`: 1 file per module (name, version, operations with their scope and permission requirements); adding a module does not touch the dispatcher
 - `server/host_api/dispatcher.ts`, `server/host_api/server.ts`: authentication, authorization and the HTTP listener
 - `server/backends/`: `in_process`, `child_process`, `url`
+- `server/manifest_source.ts`: reads manifest files and computes the manifest hash
+- `server/introspection.ts`: `GET /internal/platform_sdk/plugins`
+- `server/drift.ts`: saved object mappings and model versions against the cluster, at start
 
 ## Tests
 
 - `node scripts/jest src/platform/plugins/shared/platform_sdk_host`: unit tests with Kibana mocks.
-- `node scripts/jest_integration src/platform/plugins/shared/platform_sdk_host`: spawns real plugin processes (child_process and url placement, crash and restart, Kibana restart while a url plugin keeps running, parent death).
+- `node scripts/jest_integration src/platform/plugins/shared/platform_sdk_host`: spawns real plugin processes (child_process and url placement, crash and restart, Kibana restart while a url plugin keeps running, parent death, a refused release recovering when the matching one is deployed) and runs the SDK conformance kit against the test plugin.
