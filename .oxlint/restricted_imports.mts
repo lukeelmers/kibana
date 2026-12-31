@@ -622,6 +622,29 @@ export const restrictedImportsOverrides: OxlintOverride[] = [
       ],
     },
   },
+  {
+    // The browser platform SDK and remote apps built against it must stay independent of Kibana
+    // core and plugins: remotes are built outside the Kibana build and only get the SDK.
+    files: [
+      'src/platform/packages/shared/kbn-platform-sdk-browser/**/*.{js,mjs,ts,tsx}',
+      'examples/remote_apps/**/*.{js,mjs,ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: RESTRICTED_IMPORTS,
+          patterns: [
+            {
+              group: ['@kbn/*', '!@kbn/platform-sdk-browser'],
+              message:
+                'The platform SDK and remote apps may only import @kbn/platform-sdk-browser from @kbn/*.',
+            },
+          ],
+        },
+      ],
+    },
+  },
   // Nested `.eslintrc.js` files
   {
     files: ENZYME_RESTRICTED_DIRS.map((dir) => `${dir}/**/*.{js,mjs,ts,tsx}`),
