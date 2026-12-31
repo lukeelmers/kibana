@@ -318,7 +318,8 @@ export class PluginRuntime {
 
   /**
    * Opens the plugin side of the envelope's scope for the duration of `fn`. The scope's signal aborts
-   * on the caller's signal (the host closed the connection) and at the deadline. Before returning,
+   * on the caller's signal (the host closed the connection) and at the deadline; a callback that
+   * finishes after its deadline fails with `timeout`. Before returning,
    * queued log records are sent while the host still has the scope open.
    */
   private async withScope<T>(
@@ -343,7 +344,14 @@ export class PluginRuntime {
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
-    const deadlineTimer = setTimeout(onAbort, Math.max(0, data.deadline - Date.now()));
+    let pastDeadline = false;
+    const deadlineTimer = setTimeout(
+      () => {
+        pastDeadline = true;
+        controller.abort();
+      },
+      Math.max(0, data.deadline - Date.now())
+    );
     const state: ScopeState = { hostUrl: host.url, token: data.token, controller, logs: [] };
     this.scopes.set(data.id, state);
 
@@ -373,8 +381,14 @@ export class PluginRuntime {
       },
     };
 
+    // Kibana stops waiting at the deadline: whatever the callback does after it, report a timeout.
+    const timeout = () => new PlatformSdkError('timeout', `scope ${data.id} passed its deadline`);
     try {
-      return await fn(scope);
+      const result = await fn(scope);
+      if (pastDeadline) throw timeout();
+      return result;
+    } catch (error) {
+      throw pastDeadline ? timeout() : error;
     } finally {
       clearTimeout(deadlineTimer);
       signal?.removeEventListener('abort', onAbort);

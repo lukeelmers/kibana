@@ -401,7 +401,7 @@ describe('PluginRuntime', () => {
     expect(runtime.openScopeCount).toBe(0);
   });
 
-  it('aborts the scope at the envelope deadline', async () => {
+  it('aborts the scope at the envelope deadline and fails with timeout', async () => {
     transport.handlers.identity_v1_getCurrentUser = (_body, options) =>
       new Promise((_resolve, reject) => {
         options.signal!.addEventListener('abort', () =>
@@ -410,7 +410,18 @@ describe('PluginRuntime', () => {
       });
     await expect(
       runtime.handle('http_routes_v1_invoke', invoke('slow', null, 50))
-    ).rejects.toMatchObject({ code: 'aborted' });
+    ).rejects.toMatchObject({ code: 'timeout' });
+    expect(runtime.openScopeCount).toBe(0);
+  });
+
+  it('fails with timeout when the handler returns a result after the deadline', async () => {
+    transport.handlers.identity_v1_getCurrentUser = (_body, options) =>
+      new Promise((resolve) => {
+        options.signal!.addEventListener('abort', () => resolve({ user: null }));
+      });
+    await expect(
+      runtime.handle('http_routes_v1_invoke', invoke('slow', null, 50))
+    ).rejects.toMatchObject({ code: 'timeout' });
   });
 
   it('refuses host calls for modules not in needs, without calling the host', async () => {

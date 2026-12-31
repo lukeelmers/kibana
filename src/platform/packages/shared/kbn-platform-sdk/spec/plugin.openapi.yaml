@@ -64,7 +64,8 @@ info:
     Deadlines and aborts:
     - `scope.deadline` is when Kibana stops waiting. It comes from the route's `options.timeout.idleSocket`,
       otherwise `platformSdkHost.callbackTimeout` (2 minutes), capped at `maxScopeLifetime` (10 minutes).
-      After it, the end user gets `504` with code `timeout`.
+      After it, the end user gets `504` with code `timeout`. A plugin should abort its work at the
+      deadline and answer a callback that ends after it with `504` and code `timeout`.
     - When the end user goes away, Kibana closes the connection to the plugin and closes the scope.
       The plugin should abort the work for that callback when its HTTP request is closed.
     - Kibana never retries a callback. A failed callback is reported to the end user.
