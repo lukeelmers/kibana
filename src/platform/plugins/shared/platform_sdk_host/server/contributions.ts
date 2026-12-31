@@ -64,6 +64,11 @@ export interface ContributionDeps {
   unavailableRetryDelayMs: number;
   /** When the plugin is refused (incompatible, disabled), the run is retried this much later. */
   incompatibleRetryDelayMs?: number;
+  /**
+   * Delay for a plugin whose process was refused at connect (it serves another manifest): the
+   * backend retries the connection at this interval, so tasks follow it and recover with the routes.
+   */
+  connectRefusalRetryDelayMs?: number;
   logger: Logger;
 }
 
@@ -238,29 +243,43 @@ function taskDefinition(
         `using ${timeout} (platformSdkHost.maxScopeLifetime)`
     );
   }
+  /**
+   * Reschedules the run without using an attempt and without touching the stored task: the state
+   * and its `stateVersion` are written back as they were (`shouldValidate: false`; with validation,
+   * Task Manager would stamp the state with this release's declared version).
+   * - `unavailable`: the process is starting or reconnecting (`unavailableRetryDelayMs`);
+   * - `connect_refused`: the process serves another manifest; the backend keeps retrying at
+   *   `connectRefusalRetryDelayMs`, so tasks recover within that of the routes;
+   * - `incompatible`: refused at start or state too new; only a restart or another release changes
+   *   it (`incompatibleRetryDelayMs`).
+   */
   const retryLater = (
     taskInstance: ConcreteTaskInstance,
     reason: string,
-    kind: 'unavailable' | 'incompatible' = 'unavailable'
+    kind: 'unavailable' | 'connect_refused' | 'incompatible' = 'unavailable'
   ) => {
     const delay =
       kind === 'incompatible'
         ? (deps.incompatibleRetryDelayMs ?? deps.unavailableRetryDelayMs)
-        : deps.unavailableRetryDelayMs;
+        : kind === 'connect_refused'
+          ? (deps.connectRefusalRetryDelayMs ?? deps.unavailableRetryDelayMs)
+          : deps.unavailableRetryDelayMs;
     const retryAt = Date.now() + delay;
     const interval = taskInstance.schedule?.interval;
     const nextScheduled =
       interval && /^[1-9][0-9]*[smh]$/.test(interval)
         ? Date.now() + durationMs(interval)
         : undefined;
+    const label = kind === 'unavailable' ? 'unavailable' : 'incompatible';
     gate.log(
       `${kind}: ${reason}`,
-      `SDK plugin "${plugin.id}" is ${kind} for its tasks (${reason}); runs are rescheduled ` +
+      `SDK plugin "${plugin.id}" is ${label} for its tasks (${reason}); runs are rescheduled ` +
         `every ${Math.round(delay / 1000)}s (or at their next scheduled run) without using an ` +
         `attempt. Logged once until this changes.`
     );
     return {
       state: taskInstance.state,
+      shouldValidate: false,
       taskRunError: createTaskRunError(
         new Error(`plugin "${plugin.id}" is unavailable: ${reason}`),
         TaskErrorSource.FRAMEWORK
@@ -310,7 +329,7 @@ function taskDefinition(
             return retryLater(
               taskInstance,
               error.message,
-              incompatible ? 'incompatible' : 'unavailable'
+              incompatible ? 'connect_refused' : 'unavailable'
             );
           }
           const declaredVersion = task.stateSchemaVersion;
@@ -359,14 +378,16 @@ function taskDefinition(
               }
               throw error;
             }
+            // A declared version must come back: without it Task Manager would stamp the declared
+            // version on state the plugin may not have migrated.
             if (
-              result?.stateSchemaVersion !== undefined &&
-              result.stateSchemaVersion !== declaredVersion
+              (result?.stateSchemaVersion !== undefined || declaredVersion !== undefined) &&
+              result?.stateSchemaVersion !== declaredVersion
             ) {
               throw new PlatformSdkError(
                 'internal_error',
-                `the run returned state at schema version ${result.stateSchemaVersion}; task ` +
-                  `type "${task.type}" declares ${declaredVersion ?? 'none'}`
+                `the run returned state at schema version ${result?.stateSchemaVersion ?? 'none'}; ` +
+                  `task type "${task.type}" declares ${declaredVersion ?? 'none'}`
               );
             }
             const state = result?.state ?? taskInstance.state;

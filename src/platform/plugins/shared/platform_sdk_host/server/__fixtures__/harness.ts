@@ -81,7 +81,7 @@ export function createHarness(options: HarnessOptions = {}) {
   let apiServerStarted = false;
   const callbacks = new CallbackFactory({
     scopes,
-    instanceId: 'kibana-instance-1',
+    instanceId: 'test',
     hostUrl: () => (apiServerStarted ? apiServer.url : 'in-process:'),
     getLicensing: () => licensing,
     locale: () => 'en',

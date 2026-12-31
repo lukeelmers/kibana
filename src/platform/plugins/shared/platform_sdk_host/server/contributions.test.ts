@@ -11,6 +11,10 @@ import { coreMock, httpServerMock } from '@kbn/core/server/mocks';
 import { PlatformSdkError, type PluginManifest } from '@kbn/platform-sdk';
 import { taskManagerMock } from '@kbn/task-manager-plugin/server/mocks';
 import { TaskCost, TaskPriority } from '@kbn/task-manager-plugin/server';
+// eslint-disable-next-line @kbn/imports/no_boundary_crossing
+import { TaskTypeDictionary } from '@kbn/task-manager-plugin/server/task_type_dictionary';
+// eslint-disable-next-line @kbn/imports/no_boundary_crossing
+import { TaskValidator } from '@kbn/task-manager-plugin/server/task_validator';
 import { createHarness } from './__fixtures__/harness';
 import { durationMs, registerContributions, toSavedObjectsType } from './contributions';
 
@@ -113,6 +117,7 @@ describe('registerContributions', () => {
       maxScopeLifetimeMs: 600_000,
       unavailableRetryDelayMs: 60_000,
       incompatibleRetryDelayMs: 3_600_000,
+      connectRefusalRetryDelayMs: 30_000,
       logger: harness.logger,
     });
     const definition = taskManager.registerTaskDefinitions.mock.calls[0][0]['p:count'];
@@ -246,7 +251,7 @@ describe('registerContributions', () => {
     await expect(runner().run()).rejects.toThrow('ECONNRESET');
   });
 
-  it('backs off a refused plugin for the incompatible delay and logs once per state change', async () => {
+  it('retries a process refused at connect with the connect retries, and logs once per state change', async () => {
     const { harness, plugin, definition } = setupDeps();
     const runner = () =>
       definition.createTaskRunner({
@@ -265,7 +270,10 @@ describe('registerContributions', () => {
     for (let run = 0; run < 3; run++) {
       const result: any = await runner().run();
       expect(result.taskRunError).toBeDefined();
-      expect(result.runAt.getTime()).toBeGreaterThanOrEqual(before + 3_600_000);
+      // The backend retries the connection every 30 s, so tasks recover with the routes.
+      expect(result.runAt.getTime()).toBeGreaterThanOrEqual(before + 30_000);
+      expect(result.runAt.getTime()).toBeLessThan(before + 60_000);
+      expect(result.shouldValidate).toBe(false);
     }
     const refusalLogs = () =>
       warn.mock.calls.filter(([message]) => /is incompatible for its tasks/.test(message));
@@ -291,6 +299,10 @@ describe('registerContributions', () => {
     } as any;
     await runner().run();
     expect(refusalLogs()).toHaveLength(2);
+    // Refused at start (only a restart changes it): the longer incompatible delay.
+    plugin.manifestProblems.push('route conflicts: x');
+    const refused: any = await runner().run();
+    expect(refused.runAt.getTime()).toBeGreaterThanOrEqual(before + 3_600_000);
   });
 
   describe('task state schema versions', () => {
@@ -333,6 +345,10 @@ describe('registerContributions', () => {
       await expect(runner(2).run()).rejects.toThrow(
         'the run returned state at schema version 3; task type "p:count" declares 2'
       );
+      call.mockResolvedValueOnce({ state: { runs: 3 } });
+      await expect(runner(2).run()).rejects.toThrow(
+        'the run returned state at schema version none; task type "p:count" declares 2'
+      );
     });
 
     it('does not run a state written by a newer release, and keeps it', async () => {
@@ -348,6 +364,38 @@ describe('registerContributions', () => {
       expect(call).not.toHaveBeenCalled();
       expect(result.state).toEqual({ runs: 1 });
       expect(result.taskRunError).toBeDefined();
+    });
+
+    it('keeps the newer state version through Task Manager writes, so the guard holds on retry', async () => {
+      const { harness, plugin, definition } = setupDeps(versioned);
+      const call = jest.fn();
+      plugin.backend = { whenReady: jest.fn().mockResolvedValue(undefined), call } as any;
+      // Task Manager's own validator, as `bufferedTaskStore.partialUpdate` uses it on the write.
+      const definitions = new TaskTypeDictionary(harness.logger);
+      definitions.registerTaskDefinitions({ 'p:count': definition });
+      const validator = new TaskValidator({
+        definitions,
+        allowReadingInvalidState: false,
+        logger: harness.logger,
+      });
+      let stored = { ...taskInstance, stateVersion: 3 };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const result: any = await definition
+          .createTaskRunner({ taskInstance: stored, signal: new AbortController().signal } as any)
+          .run();
+        expect(result.shouldValidate).toBe(false);
+        const written = validator.getValidatedTaskInstanceForUpdating(
+          { ...stored, state: result.state },
+          { validate: result.shouldValidate ?? true }
+        );
+        stored = { ...stored, ...written };
+        expect(stored.stateVersion).toBe(3);
+      }
+      expect(call).not.toHaveBeenCalled();
+      // Without `shouldValidate: false`, Task Manager stamps this release's version (the bug).
+      expect(
+        validator.getValidatedTaskInstanceForUpdating(stored, { validate: true }).stateVersion
+      ).toBe(2);
     });
   });
 

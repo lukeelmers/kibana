@@ -140,8 +140,15 @@ export class ChildProcessBackend implements PluginBackend {
   public readonly placement = 'child_process' as const;
   private readonly readiness: Readiness;
   private child?: ChildProcess;
-  /** Set when the last start was refused as incompatible: respawned slowly, not counted. */
+  /**
+   * Set when the current start was refused as incompatible. Respawned with its own backoff (from
+   * `incompatibleRetryIntervalMs`, doubling up to 10 times that) and cap (`maxRestarts`), since a
+   * matching release may be deployed. Cleared at each start, so a start that crashes gets the crash
+   * backoff, cap and status instead.
+   */
   private refusal?: PlatformSdkError;
+  /** Consecutive starts refused as incompatible. */
+  private refusedStarts = 0;
   private client?: PluginHttpClient;
   private stopping = false;
   private consecutiveFailures = 0;
@@ -181,6 +188,8 @@ export class ChildProcessBackend implements PluginBackend {
       this.readiness.set('starting');
     }
     this.client = undefined;
+    // Set again only if this start is refused: a start that crashes is a crash, whatever came before.
+    this.refusal = undefined;
     const { logger } = this.context;
 
     const { executable } = this.options;
@@ -218,8 +227,9 @@ export class ChildProcessBackend implements PluginBackend {
         // executable may be replaced by a matching release) and logs once per distinct refusal.
         if (this.refusal?.message !== error.message) {
           logger.error(
-            `plugin process is incompatible: ${error.message}; retrying every ` +
-              `${this.context.incompatibleRetryIntervalMs} ms`
+            `plugin process is incompatible: ${error.message} (manifest loaded from ` +
+              `${this.context.manifestSource}); retrying from every ` +
+              `${this.context.incompatibleRetryIntervalMs} ms, backing off`
           );
         }
         this.refusal = error;
@@ -254,6 +264,7 @@ export class ChildProcessBackend implements PluginBackend {
             this.client?.destroy();
             this.client = client;
             this.refusal = undefined;
+            this.refusedStarts = 0;
             this.readiness.set('ready');
             this.scheduleHealthCheck(child, client);
             logger.info(`plugin process ready (pid ${child.pid}, port ${ready.port})`);
@@ -294,29 +305,53 @@ export class ChildProcessBackend implements PluginBackend {
         return;
       }
       if (this.refusal) {
-        this.restartTimer = setTimeout(
-          () => this.spawnChild(),
-          this.context.incompatibleRetryIntervalMs
-        );
+        this.refusedStarts++;
+        const refusal = this.refusal;
+        if (this.refusedStarts > this.options.maxRestarts) {
+          const message =
+            `${refusal.message}; gave up after ${this.options.maxRestarts} refused starts ` +
+            `(deploy a matching release and restart Kibana)`;
+          logger.error(`plugin process is incompatible: ${message}`);
+          this.readiness.set(
+            'failed',
+            message,
+            new PlatformSdkError('incompatible', message, { details: refusal.details })
+          );
+          return;
+        }
+        const interval = this.context.incompatibleRetryIntervalMs;
+        const delay = Math.min(interval * 2 ** (this.refusedStarts - 1), interval * 10);
+        this.restartTimer = setTimeout(() => this.spawnChild(), delay);
         return;
       }
       if (Date.now() - this.startedAt > STABLE_AFTER_MS) {
         this.consecutiveFailures = 0;
       }
       this.consecutiveFailures++;
+      const exit = `exited (code ${code}, signal ${signal})`;
       if (this.consecutiveFailures > this.options.maxRestarts) {
         logger.error(
-          `plugin process exited (code ${code}, signal ${signal}); giving up after ` +
-            `${this.options.maxRestarts} restarts`
+          `plugin process ${exit}; giving up after ${this.options.maxRestarts} restarts`
         );
-        this.readiness.set('failed', 'too many restarts');
+        this.readiness.set(
+          'failed',
+          `crash loop: gave up after ${this.options.maxRestarts} restarts (last ${exit})`
+        );
         return;
       }
       const delay = Math.min(MIN_BACKOFF_MS * 2 ** (this.consecutiveFailures - 1), MAX_BACKOFF_MS);
       logger.warn(
         `plugin process exited (pid ${child.pid}, code ${code}, signal ${signal}); restarting in ${delay} ms`
       );
-      this.readiness.set('starting', `restarting after exit (code ${code}, signal ${signal})`);
+      const reason =
+        this.consecutiveFailures > 1
+          ? `crash loop: ${this.consecutiveFailures} failed starts in a row (last ${exit}); restarting in ${delay} ms`
+          : `restarting after it ${exit}`;
+      this.readiness.set(
+        'starting',
+        reason,
+        new PlatformSdkError('unavailable', `plugin process ${exit}`)
+      );
       this.restartTimer = setTimeout(() => this.spawnChild(), delay);
     });
     child.on('error', (error) => {

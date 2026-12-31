@@ -205,7 +205,12 @@ describe('route registration', () => {
           'plugin "sdkTestFixture" is not compatible with this Kibana: host does not serve module "uiSettings"',
         attributes: {
           code: 'incompatible',
-          details: { missingModules: ['uiSettings'], unsupportedVersions: [] },
+          // R10: negotiation refusals carry `details.reason` like every other refusal.
+          details: {
+            reason: 'incompatible',
+            missingModules: ['uiSettings'],
+            unsupportedVersions: [],
+          },
         },
       },
     });

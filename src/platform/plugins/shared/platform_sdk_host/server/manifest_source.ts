@@ -12,8 +12,9 @@ import Fs from 'fs';
 import { canonicalJson } from '@kbn/platform-sdk';
 
 /**
- * Identity of a manifest: `sha256:<hex>` of its canonical JSON (sorted keys, no whitespace). 2
- * manifests with the same hash are the same artifact, whatever their key order or formatting.
+ * Identity of a manifest: `sha256:<hex>` of its RFC 8785 (JCS) canonical JSON. 2
+ * manifests with the same hash are the same manifest, whatever their key order or formatting. The
+ * hash says nothing about the code that serves it.
  */
 export function manifestHash(manifest: unknown): string {
   return `sha256:${createHash('sha256').update(canonicalJson(manifest), 'utf8').digest('hex')}`;

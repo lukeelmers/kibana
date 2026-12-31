@@ -21,8 +21,8 @@ const host: HostDescriptor = {
   info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: true, instanceId: 'k1' },
 };
 
-const remote = { remote: true, label: 'remote.json' };
-const shell = { remote: false, label: 'registerPlugin' };
+const remote = { trust: { kind: 'remote' as const, allowPermissions: [] }, label: 'remote.json' };
+const shell = { trust: { kind: 'bundled' as const }, label: 'registerPlugin' };
 
 const manifest = (id: string, contributes: PluginManifest['contributes'] = {}): PluginManifest => ({
   id,
@@ -66,8 +66,8 @@ describe('Admission', () => {
       'feature flag "alpha.flag" is already registered by SDK plugin "alpha"',
     ]);
     expect(admission.check(first, shell, host)).toMatchObject({
+      ok: false,
       problems: ['plugin id "alpha" is already registered'],
-      routesRegistrable: false,
     });
   });
 
@@ -87,10 +87,11 @@ describe('Admission', () => {
           `saved object type "config", telemetry event type "click", feature flag "nightshift.multiSpace.enabled"`
       ),
     ]);
-    expect(asRemote.routesRegistrable).toBe(true);
+    expect(asRemote.ok).toBe(false);
     const asShell = admission.check(manifest('evilprobe', contributes), shell, host);
     expect(asShell.problems).toEqual([]);
-    expect(asShell.warnings).toEqual([expect.stringContaining('Kibana shell')]);
+    expect(asShell.ok).toBe(true);
+    expect(asShell.warnings).toEqual([expect.stringContaining('ships with Kibana')]);
   });
 
   it('keeps remote routes under the plugin paths', () => {
@@ -113,9 +114,11 @@ describe('Admission', () => {
     ).toEqual([expect.stringContaining('/api/security/x')]);
   });
 
-  it('marks structurally invalid manifests as not even routable', () => {
+  it('refuses structurally invalid manifests with the schema problems', () => {
     const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
-    expect(admission.check({ id: 'x' }, remote, host).routesRegistrable).toBe(false);
+    const result = admission.check({ id: 'x' }, remote, host);
+    expect(result.ok).toBe(false);
+    expect(result.problems.length).toBeGreaterThan(0);
   });
 
   it('warns when a task timeout is cut by maxScopeLifetime', () => {
@@ -162,13 +165,57 @@ describe('Admission', () => {
       },
     };
     const result = admission.check(newer, remote, host);
-    expect(result.problems).toEqual([]);
+    expect(result.ok).toBe(false);
     expect(result.negotiation).toMatchObject({
       ok: false,
       unsupportedVersions: [{ module: 'http.routes', needed: '1.9', served: ['1.1'] }],
     });
-    // The routes of a newer manifest are not trusted: they did not validate here.
-    expect(result.routesRegistrable).toBe(false);
+    // Same protocol, so the host still checks what it understands; the newer field shows up.
+    expect(result.problems).toEqual([expect.stringContaining('fieldFromHttpRoutes19')]);
+  });
+
+  it('checks everything else when a need does not negotiate (R1)', () => {
+    const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+    const fields = Object.fromEntries(
+      Array.from({ length: 1600 }, (_, i) => [`f${i}`, { type: 'keyword' as const }])
+    );
+    const evil = (needs: Record<string, string>) => ({
+      ...manifest('evil'),
+      needs,
+      contributes: {
+        routes: [
+          {
+            id: 'r',
+            method: 'get' as const,
+            path: '/api/nightshift_sources/hijack',
+            security: { authz: { enabled: false as const, reason: 'x' } },
+          },
+        ],
+        savedObjectTypes: [
+          {
+            name: 'config',
+            namespaceType: 'single' as const,
+            mappings: { dynamic: false as const, properties: fields },
+          },
+        ],
+      },
+    });
+    const base = { 'http.routes': '1.0', 'savedObjects.types': '1.0' };
+    const known = admission.check(evil(base), remote, host);
+    const future = admission.check(evil({ ...base, futureModule: '1.0' }), remote, host);
+    expect(known.ok).toBe(false);
+    expect(future.ok).toBe(false);
+    expect(future.negotiation.ok).toBe(false);
+    expect(known.problems.length).toBeGreaterThanOrEqual(3);
+    // An unknown need hides nothing: the field limit, the namespace and the route are all reported.
+    expect(future.problems).toEqual(known.problems);
+    expect(future.problems).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^R4: /),
+        expect.stringContaining("names outside the plugin's namespace"),
+        expect.stringContaining('/api/nightshift_sources/hijack'),
+      ])
+    );
   });
 
   it('accepts x- extension fields at the top level and in contributes', () => {
@@ -205,7 +252,7 @@ describe('Admission', () => {
     const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
     const attributes = (required: string[]) => ({
       type: 'object' as const,
-      properties: { title: { type: 'string' as const }, color: { type: 'string' as const } },
+      properties: Object.fromEntries(required.map((name) => [name, { type: 'string' as const }])),
       required,
     });
     const typed = manifest('gamma', {
@@ -227,7 +274,7 @@ describe('Admission', () => {
     });
     expect(admission.check(typed, remote, host).problems).toEqual([
       expect.stringContaining(
-        'R10: saved object type "gamma-item" model version 2 makes "color" required'
+        'R10: saved object type "gamma-item" model version 2 requires "color", which model version 1 does not declare'
       ),
     ]);
     const asShell = admission.check(typed, shell, host);
@@ -251,5 +298,136 @@ describe('Admission', () => {
         host
       ).problems
     ).toEqual([]);
+  });
+
+  describe('a release loaded from manifestPath (R2)', () => {
+    const route = (path: string, method: 'get' | 'post' = 'get') => ({
+      id: `${method}${path.replace(/\W/g, '')}`,
+      method,
+      path,
+      security: { authz: { enabled: false as const, reason: 'test' } },
+    });
+    const withNeeds = (m: PluginManifest): PluginManifest => ({
+      ...m,
+      needs: { ...m.needs, elasticsearch: '1.0', 'savedObjects.client': '1.0' },
+    });
+    const bundled: PluginManifest = {
+      ...withNeeds(
+        manifest('shelled', {
+          routes: [route('/internal/legacy/things')],
+          savedObjectTypes: [soType('legacy-thing')],
+        })
+      ),
+      permissions: ['elasticsearch.internalUser'],
+    };
+    const release = (allowPermissions?: string[]) => ({
+      trust: {
+        kind: 'release' as const,
+        baseline: bundled,
+        ...(allowPermissions ? { allowPermissions } : {}),
+      },
+      label: '/releases/shelled/manifest.json',
+    });
+
+    it('accepts what the bundled manifest already had, with warnings', () => {
+      const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+      const result = admission.check(bundled, release(), host);
+      expect(result.problems).toEqual([]);
+      expect(result.ok).toBe(true);
+      expect(result.warnings).toEqual([
+        expect.stringContaining('allowed because the manifest bundled with Kibana has it'),
+      ]);
+    });
+
+    it('refuses a permission the bundled manifest did not have, unless the operator allows it', () => {
+      const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+      const escalated = {
+        ...bundled,
+        permissions: ['elasticsearch.internalUser', 'savedObjects.internalUser'],
+      };
+      expect(admission.check(escalated, release(), host).problems).toEqual([
+        expect.stringContaining(
+          'permissions the operator did not allow (platformSdkHost.placement.shelled.' +
+            'allowPermissions, or else the permissions of the bundled manifest): ' +
+            'savedObjects.internalUser'
+        ),
+      ]);
+      const allowed = admission.check(
+        escalated,
+        release(['elasticsearch.internalUser', 'savedObjects.internalUser']),
+        host
+      );
+      expect(allowed.problems).toEqual([]);
+      // An explicit list replaces the baseline: anything not listed is refused.
+      expect(admission.check(bundled, release([]), host).problems).toEqual([
+        expect.stringContaining('elasticsearch.internalUser'),
+      ]);
+    });
+
+    it('refuses routes outside the plugin paths that the bundled manifest did not have', () => {
+      const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+      const moved = manifest('shelled', {
+        routes: [
+          route('/internal/legacy/things'),
+          route('/api/shelled/new'),
+          route('/api/status'),
+          route('/internal/legacy/things', 'post'),
+        ],
+      });
+      expect(admission.check(moved, release(), host).problems).toEqual([
+        expect.stringContaining('(got GET /api/status, POST /internal/legacy/things)'),
+      ]);
+    });
+
+    it('refuses new names outside the namespace and new R10 violations', () => {
+      const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+      const renamed = manifest('shelled', {
+        savedObjectTypes: [soType('legacy-thing'), soType('other-thing')],
+      });
+      const result = admission.check(renamed, release(), host);
+      expect(result.problems).toEqual([
+        expect.stringContaining(
+          `names outside the plugin's namespace (shelled followed by ":", "-", "_" or "."): saved object type "other-thing"`
+        ),
+      ]);
+      expect(result.warnings).toEqual([
+        expect.stringContaining('saved object type "legacy-thing"'),
+      ]);
+    });
+
+    it('holds a release without a readable bundled manifest to every rule', () => {
+      const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+      const result = admission.check(
+        bundled,
+        { trust: { kind: 'release' as const }, label: '/r.json' },
+        host
+      );
+      expect(result.problems).toEqual([
+        expect.stringContaining("names outside the plugin's namespace"),
+        expect.stringContaining('/internal/legacy/things'),
+        expect.stringContaining('elasticsearch.internalUser'),
+      ]);
+    });
+  });
+
+  it('refuses a remote permission the operator did not allow', () => {
+    const admission = new Admission({ maxScopeLifetimeMs: 600_000 });
+    const asking = {
+      ...manifest('asker'),
+      needs: { ...manifest('asker').needs, elasticsearch: '1.0' },
+      permissions: ['elasticsearch.internalUser'],
+    };
+    expect(admission.check(asking, remote, host).problems).toEqual([
+      expect.stringContaining(
+        '(platformSdkHost.remotes[].allowPermissions): elasticsearch.internalUser'
+      ),
+    ]);
+    expect(
+      admission.check(
+        asking,
+        { trust: { kind: 'remote', allowPermissions: ['elasticsearch.internalUser'] }, label: 'r' },
+        host
+      ).ok
+    ).toBe(true);
   });
 });

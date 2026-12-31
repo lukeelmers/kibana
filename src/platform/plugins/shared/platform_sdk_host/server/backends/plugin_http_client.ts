@@ -42,7 +42,19 @@ const IDEMPOTENT_OPERATIONS: readonly PluginOperationId[] = [
 
 const FREE_SINCE = Symbol('freeSince');
 
-/** A keep-alive agent that never hands out a socket idle for `IDLE_SOCKET_MS` or more. */
+/** Whether a TLS socket finished its handshake (a reused kept-alive socket has). */
+function isSecured(socket: unknown) {
+  return (
+    (socket as { encrypted?: boolean; authorized?: boolean; _secureEstablished?: boolean })
+      ._secureEstablished === true
+  );
+}
+
+/**
+ * A keep-alive agent that never hands out a socket idle for `IDLE_SOCKET_MS` or more. The check
+ * runs where the agent picks a free socket. It works because Node keeps free sockets oldest first
+ * and skips destroyed ones when it picks: the sockets destroyed here are a prefix of that list.
+ */
 function createAgent(https: boolean, maxSockets: number): Http.Agent {
   const agent = https
     ? new Https.Agent({ keepAlive: true, maxSockets })
@@ -254,8 +266,14 @@ export class PluginHttpClient {
       request.on('socket', (assigned) => {
         socket = assigned;
         bytesBefore = assigned.bytesWritten;
-        if (assigned.connecting) assigned.once('connect', () => (connected = true));
-        else connected = true;
+        // Over TLS, bytes reach the plugin only after the handshake: handshake bytes written before
+        // a failed handshake must not count the call as delivered.
+        const ready = this.baseUrl.protocol === 'https:' ? 'secureConnect' : 'connect';
+        if (assigned.connecting || (ready === 'secureConnect' && !isSecured(assigned))) {
+          assigned.once(ready, () => (connected = true));
+        } else {
+          connected = true;
+        }
       });
       request.on('finish', () => {
         requestFlushed = true;

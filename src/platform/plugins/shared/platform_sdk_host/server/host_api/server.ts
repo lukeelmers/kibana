@@ -8,17 +8,25 @@
  */
 
 import Http from 'http';
-import type { AddressInfo } from 'net';
+import type { AddressInfo, Socket } from 'net';
 import type { Logger } from '@kbn/logging';
 import { PlatformSdkError, SDK_HEADERS, toErrorEnvelope } from '@kbn/platform-sdk';
 import { bearerValue, headerValue } from '@kbn/platform-sdk-node';
 import type { HostApiDispatcher } from './dispatcher';
 
 /**
- * Connection limits of the listener, shared by every plugin (a connection is not attributed to a
- * plugin before its first request is authenticated). Runtimes keep a bounded keep-alive pool each.
+ * Connection limits of the listener. `MAX_CONNECTIONS` is shared by every plugin: a connection is
+ * not attributed to a plugin before its first request is authenticated. Once attributed, a plugin
+ * may hold at most `maxConnectionsPerPlugin` (default `MAX_CONNECTIONS_PER_PLUGIN`); a request on a
+ * new connection over that is answered `429 rate_limited` and the connection is closed. Runtimes
+ * keep a bounded keep-alive pool each (the Node runtime: 64 sockets per host).
+ *
+ * Known gap: connections that never send an authenticated request (from any local process) count
+ * only against `MAX_CONNECTIONS`, bounded in time by `HEADERS_TIMEOUT_MS` per request and the
+ * keep-alive timeout between requests.
  */
 const MAX_CONNECTIONS = 512;
+const MAX_CONNECTIONS_PER_PLUGIN = 128;
 const HEADERS_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 const KEEP_ALIVE_TIMEOUT_MS = 5000;
@@ -28,6 +36,8 @@ export interface HostApiServerOptions {
   port: number;
   publicUrl?: string;
   dev: boolean;
+  /** Connections 1 plugin may hold open (`MAX_CONNECTIONS_PER_PLUGIN` by default). */
+  maxConnectionsPerPlugin?: number;
 }
 
 /**
@@ -38,6 +48,9 @@ export interface HostApiServerOptions {
 export class HostApiServer {
   private server?: Http.Server;
   private baseUrl?: string;
+  /** The plugin each connection was attributed to, at its first authenticated request. */
+  private readonly socketOwners = new WeakMap<Socket, string>();
+  private readonly connectionsByPlugin = new Map<string, number>();
 
   constructor(
     private readonly dispatcher: HostApiDispatcher,
@@ -97,8 +110,20 @@ export class HostApiServer {
         scopeToken: headerValue(req.headers[SDK_HEADERS.scope]),
       });
       authenticated = true;
-      const body = req.method === 'POST' ? await readJson(req, call.scope.maxBodyBytes) : undefined;
-      send(res, 200, await this.dispatcher.execute(call, body as never, controller.signal));
+      this.attribute(req.socket, call.target.id, res);
+      // The quota is taken before the body is read, so a slow upload holds 1 of the plugin's slots.
+      const release = this.dispatcher.reserve(call);
+      try {
+        const body =
+          req.method === 'POST' ? await readJson(req, call.scope.maxBodyBytes) : undefined;
+        send(
+          res,
+          200,
+          await this.dispatcher.executeReserved(call, body as never, controller.signal)
+        );
+      } finally {
+        release();
+      }
     } catch (error) {
       // No stacks before authentication, and only in development mode after it.
       const envelope = toErrorEnvelope(error, { includeStack: authenticated && this.options.dev });
@@ -119,6 +144,37 @@ export class HostApiServer {
         res.once('finish', () => req.destroy());
       }
     }
+  }
+
+  /**
+   * Attributes a connection to `pluginId` at its first authenticated request, and refuses it when
+   * the plugin already holds `maxConnectionsPerPlugin` connections (the connection is closed after
+   * the `429`). A connection keeps its first owner.
+   */
+  private attribute(socket: Socket, pluginId: string, res: Http.ServerResponse) {
+    if (this.socketOwners.has(socket)) return;
+    const limit = this.options.maxConnectionsPerPlugin ?? MAX_CONNECTIONS_PER_PLUGIN;
+    const open = this.connectionsByPlugin.get(pluginId) ?? 0;
+    if (open >= limit) {
+      res.setHeader('connection', 'close');
+      throw new PlatformSdkError(
+        'rate_limited',
+        `plugin "${pluginId}" holds ${open} connections to the host API (limit ${limit})`,
+        { details: { retryAfterMs: 100 } }
+      );
+    }
+    this.socketOwners.set(socket, pluginId);
+    this.connectionsByPlugin.set(pluginId, open + 1);
+    socket.once('close', () => {
+      const count = (this.connectionsByPlugin.get(pluginId) ?? 1) - 1;
+      if (count > 0) this.connectionsByPlugin.set(pluginId, count);
+      else this.connectionsByPlugin.delete(pluginId);
+    });
+  }
+
+  /** Connections attributed to each plugin, for tests and diagnostics. */
+  public connectionCounts() {
+    return Object.fromEntries(this.connectionsByPlugin);
   }
 }
 

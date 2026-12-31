@@ -29,7 +29,6 @@ import {
   type SdkErrorBody,
   type SdkResponse,
 } from '@kbn/platform-sdk';
-import { isOwnedPath } from './admission';
 import type { CallbackFactory } from './callbacks';
 import type { RegisteredPlugin } from './registered_plugin';
 
@@ -70,53 +69,36 @@ export function splitProblem(problem: string, namespace: string) {
 }
 
 /**
- * Registers the declared routes of a manifest Kibana refused so that they answer `503` with the
- * reason instead of 404. Best effort: only routes with a known method and a path are registered,
- * each answering with `error`, and for a plugin without a shell only under its own paths.
+ * Registers 1 route of a manifest Kibana refused, answering `503` with `error` instead of 404.
+ * The caller decides which routes (`PlatformSdkHostPlugin.planPlaceholders`) and checks first that
+ * hapi will accept the path (`RouteTable`). The handler only answers the refusal, so it needs no
+ * authorization; it reads no body.
  */
-export function registerPlaceholderRoutes(
+export function registerPlaceholderRoute(
   router: IRouter,
-  manifest: unknown,
+  { method, path }: { method: string; path: string },
   error: SdkErrorBody,
-  { remote, logger }: { remote: boolean; logger: Logger }
+  logger: Logger
 ) {
-  const m = manifest as { id?: unknown; contributes?: { routes?: unknown } } | undefined;
-  const routes = Array.isArray(m?.contributes?.routes) ? m!.contributes!.routes : [];
-  const seen = new Set<string>();
-  for (const route of routes as Array<Record<string, unknown>>) {
-    const method = route?.method;
-    const path = route?.path;
-    if (
-      typeof method !== 'string' ||
-      !['get', 'post', 'put', 'patch', 'delete'].includes(method) ||
-      typeof path !== 'string' ||
-      !path.startsWith('/') ||
-      seen.has(`${method} ${path}`) ||
-      (remote && !isOwnedPath(m?.id, path))
-    ) {
-      continue;
-    }
-    seen.add(`${method} ${path}`);
-    try {
-      (router[method as 'post'] as IRouter['post'])(
-        {
-          path,
-          security: {
-            authz: {
-              enabled: false,
-              reason: 'Answers 503: Kibana refused the SDK plugin manifest',
-            },
+  try {
+    (router[method as 'post'] as IRouter['post'])(
+      {
+        path,
+        security: {
+          authz: {
+            enabled: false,
+            reason: 'Answers 503: Kibana refused the SDK plugin manifest',
           },
-          options: { access: path.startsWith('/internal') ? 'internal' : 'public' },
-          validate: false,
         },
-        async (_context, _request, response) => errorResponse(response, error)
-      );
-    } catch (registrationError) {
-      logger.debug(
-        `could not register ${method} ${path} to answer 503: ${registrationError.message}`
-      );
-    }
+        options: { access: path.startsWith('/internal') ? 'internal' : 'public' },
+        validate: false,
+      },
+      async (_context, _request, response) => errorResponse(response, error)
+    );
+  } catch (registrationError) {
+    logger.debug(
+      `could not register ${method} ${path} to answer 503: ${registrationError.message}`
+    );
   }
 }
 

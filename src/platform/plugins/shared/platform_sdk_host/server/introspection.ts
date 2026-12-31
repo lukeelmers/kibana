@@ -8,18 +8,25 @@
  */
 
 import { ReservedPrivilegesSet, type IRouter } from '@kbn/core/server';
-import type { HostDescriptor } from '@kbn/platform-sdk';
+import type { HostDescriptor, SdkErrorBody } from '@kbn/platform-sdk';
 import type { RegisteredPlugin } from './registered_plugin';
 
 /** Path of the operator route that lists every SDK plugin and its state. */
 export const INTROSPECTION_PATH = '/internal/platform_sdk/plugins';
 
-/** A manifest refused before a plugin could be registered (unreadable, structurally invalid). */
+/**
+ * A manifest Kibana refused (unreadable, invalid, not negotiated, a rule broken). Nothing of it is
+ * registered; its routes answer `error` where they collide with nothing.
+ */
 export interface RefusedManifest {
   id?: string;
+  /** Where it was read from. Only the operator sees it (logs, this route). */
   source: string;
   problems: string[];
   hash?: string;
+  reason?: 'invalid_manifest' | 'incompatible';
+  /** What its routes and contract calls answer. */
+  error?: SdkErrorBody;
 }
 
 export interface IntrospectionData {

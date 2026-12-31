@@ -66,9 +66,10 @@ export interface AuthenticatedCall {
  *   and the major in the operation's path must be the major the plugin negotiated for it: a plugin
  *   on `savedObjects.client@1.x` cannot call `@2/...` and the reverse. An operation of a major the
  *   host does not serve (a dropped major) is not registered at all (`404 not_found`).
- * - `execute`: takes 1 call from the plugin's quotas (`429 rate_limited` when over), checks the
- *   scope kind, permission and module minor the operation needs for this body, then runs the
- *   handler with Kibana's real services.
+ * - `reserve`: takes 1 call from the plugin's quotas (`429 rate_limited` when over), before the
+ *   body is read;
+ * - `executeReserved`: checks the scope kind, permission and module minor the operation needs for
+ *   this body, then runs the handler with Kibana's real services. `execute` is both.
  */
 export class HostApiDispatcher {
   private readonly operations = new Map<
@@ -163,16 +164,35 @@ export class HostApiDispatcher {
     return { operation: registered.operation, target, scope: lookup.scope };
   }
 
+  /**
+   * Takes 1 call from the plugin's quotas (`429 rate_limited` when over). The HTTP listener does
+   * it right after `authenticate`, before reading the body, so a slow upload counts against the
+   * plugin's in-flight limit for as long as it is read. Call the returned function when the call
+   * ends.
+   */
+  reserve(call: AuthenticatedCall): () => void {
+    return this.deps.quotas?.acquire(call.target.id) ?? (() => {});
+  }
+
+  /** Runs a call whose quota was taken with `reserve`. */
+  async executeReserved<K extends HostOperationId>(
+    call: AuthenticatedCall,
+    body: HostOperationTypes[K]['request'],
+    signal?: AbortSignal
+  ): Promise<HostOperationTypes[K]['response']> {
+    return this.run<K>(call, body, signal);
+  }
+
   async execute<K extends HostOperationId>(
     call: AuthenticatedCall,
     body: HostOperationTypes[K]['request'],
     signal?: AbortSignal
   ): Promise<HostOperationTypes[K]['response']> {
-    const release = this.deps.quotas?.acquire(call.target.id);
+    const release = this.reserve(call);
     try {
       return await this.run<K>(call, body, signal);
     } finally {
-      release?.();
+      release();
     }
   }
 

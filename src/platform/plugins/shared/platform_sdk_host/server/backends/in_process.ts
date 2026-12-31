@@ -56,7 +56,11 @@ export class InProcessBackend implements PluginBackend {
       () => this.readiness.set('ready'),
       (error) => {
         this.runtime = undefined;
-        this.context.logger.error(`in-process plugin failed to start: ${error.message}`);
+        // The manifest's file path is for the operator: logged, never in responses or status.
+        this.context.logger.error(
+          `in-process plugin failed to start: ${error.message} (manifest loaded from ` +
+            `${this.context.manifestSource})`
+        );
         this.readiness.set(
           'failed',
           error.message,
@@ -72,7 +76,7 @@ export class InProcessBackend implements PluginBackend {
 
   private async startAsync() {
     const definition = await this.load();
-    // The bundled code must carry the manifest Kibana loaded: same artifact.
+    // The bundled code must carry the manifest Kibana loaded (same manifest hash).
     const loaded = manifestHash(definition.manifest);
     if (loaded !== this.context.manifestHash) {
       const { id, version } = definition.manifest;
@@ -80,7 +84,7 @@ export class InProcessBackend implements PluginBackend {
         'incompatible',
         `the bundled code carries ${id}@${version} (${loaded}), Kibana loaded ` +
           `${this.context.manifest.id}@${this.context.manifest.version} ` +
-          `(${this.context.manifestHash}) from ${this.context.manifestSource}`,
+          `(${this.context.manifestHash}) at start`,
         { details: { reason: 'manifest_mismatch' } }
       );
     }

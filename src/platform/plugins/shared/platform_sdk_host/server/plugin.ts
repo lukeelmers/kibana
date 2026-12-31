@@ -32,7 +32,7 @@ import {
   type SdkErrorBody,
 } from '@kbn/platform-sdk';
 import { generateSecret, type PluginDefinition } from '@kbn/platform-sdk-node';
-import { Admission } from './admission';
+import { Admission, isOwnedPath, routeKey, type ManifestTrust } from './admission';
 import type { PlatformSdkHostConfig } from './config';
 import { ChildProcessBackend } from './backends/child_process';
 import { InProcessBackend } from './backends/in_process';
@@ -50,7 +50,8 @@ import { HostApiServer } from './host_api/server';
 import { registerIntrospectionRoute, type RefusedManifest } from './introspection';
 import { manifestHash, readManifestFile } from './manifest_source';
 import { RegisteredPlugin } from './registered_plugin';
-import { registerManifestRoutes, registerPlaceholderRoutes } from './routes';
+import { registerManifestRoutes, registerPlaceholderRoute } from './routes';
+import { RouteTable } from './route_table';
 import { ScopeStore } from './scopes';
 import type {
   Placement,
@@ -75,6 +76,19 @@ interface Registration {
   entry?: string;
 }
 
+/** Routes to register at start: a registered plugin's, or 503 placeholders of a refused manifest. */
+type PendingRoutes =
+  | { kind: 'plugin'; plugin: RegisteredPlugin; router: IRouter }
+  | {
+      kind: 'placeholder';
+      owner: string;
+      router: IRouter;
+      routes: Array<{ method: string; path: string }>;
+      error: SdkErrorBody;
+    };
+
+const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete'];
+
 /** Base URL sent to in-process plugins while the host API listener is not running. */
 const IN_PROCESS_HOST_URL = 'in-process:';
 
@@ -94,8 +108,15 @@ export class PlatformSdkHostPlugin implements Plugin<
   private readonly apiServer: HostApiServer;
   private readonly callbacks: CallbackFactory;
   private readonly admission: Admission;
-  /** Manifests refused before a plugin could be registered (unreadable, structurally invalid). */
+  /** Manifests Kibana refused: nothing of them is registered except 503 placeholder routes. */
   private readonly refusedManifests: RefusedManifest[] = [];
+  /**
+   * Routes are registered at start, when every plugin has set up: then the routes Kibana shells
+   * registered themselves are known, and no SDK route can make hapi throw at HTTP start.
+   */
+  private readonly pendingRoutes: PendingRoutes[] = [];
+  /** Routers whose existing routes an SDK route must not collide with, and who owns them. */
+  private readonly knownRouters = new Map<IRouter, string>();
   /** The host's own status: degraded while any SDK plugin is not ready, with the reasons. */
   private readonly status$ = new BehaviorSubject<ServiceStatus>({
     level: ServiceStatusLevels.available,
@@ -143,7 +164,11 @@ export class PlatformSdkHostPlugin implements Plugin<
       getTarget: (pluginId) => this.registrations.get(pluginId)?.plugin,
       scopes: this.scopes,
       quotas: new PluginQuotas(
-        this.config.hostApi.perPlugin,
+        {
+          maxInFlight: this.config.hostApi.perPlugin.maxInFlight,
+          ratePerSecond: this.config.hostApi.perPlugin.ratePerSecond,
+          burst: this.config.hostApi.perPlugin.burst,
+        },
         undefined,
         this.config.hostApi.quotas
       ),
@@ -165,6 +190,7 @@ export class PlatformSdkHostPlugin implements Plugin<
       port: this.config.hostApi.port,
       publicUrl: this.config.hostApi.publicUrl,
       dev: mode.dev,
+      maxConnectionsPerPlugin: this.config.hostApi.perPlugin.maxConnections,
     });
     this.callbacks = new CallbackFactory({
       scopes: this.scopes,
@@ -183,6 +209,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     this.getStartServices = core.getStartServices;
     this.coreSetup = core;
     this.taskManagerSetup = taskManager;
+    this.knownRouters.set(this.hostRouter, 'platformSdkHost');
     core.status.set(this.status$);
     registerIntrospectionRoute(this.hostRouter, () => ({
       host: this.descriptor,
@@ -209,7 +236,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     }
     const id = (manifest as PluginManifest)?.id;
     this.registerInternal({
-      manifest: manifest as PluginManifest,
+      manifest,
       placement: remote.command
         ? {
             mode: 'child_process',
@@ -225,9 +252,8 @@ export class PlatformSdkHostPlugin implements Plugin<
       logger: this.logger.get(
         typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id) ? id : 'remote'
       ),
-      allowPermissions: remote.allowPermissions,
       source: remote.manifestPath,
-      remote: true,
+      trust: { kind: 'remote', allowPermissions: remote.allowPermissions },
     });
   }
 
@@ -235,6 +261,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     if (this.setupDone) {
       throw new Error(`platformSdkHost.registerPlugin(${options.id}) must be called during setup`);
     }
+    this.knownRouters.set(options.router, `Kibana plugin "${options.id}"`);
     const placement = this.placementFor(options.id);
     const loaded = this.loadManifest(options, placement);
     let plugin: RegisteredPlugin | undefined;
@@ -248,10 +275,18 @@ export class PlatformSdkHostPlugin implements Plugin<
         load: options.bundled.load,
         entry: options.bundled.entry,
         source: loaded.source,
-        shellProblems: shellProblems(options, loaded.manifest),
+        trust: loaded.trust,
+        shellProblems: shellProblems(options, loaded.manifest as PluginManifest),
       });
     }
     if (plugin) plugin.contractShell = options.contract;
+    const refusal = () =>
+      this.refusedManifests.find((refused) => refused.id === options.id)?.error ?? {
+        code: 'incompatible',
+        message: `plugin "${options.id}" is disabled because Kibana refused its manifest`,
+        statusCode: 503,
+        details: { reason: 'invalid_manifest' },
+      };
     return {
       status$: plugin
         ? plugin.status$.asObservable()
@@ -261,13 +296,8 @@ export class PlatformSdkHostPlugin implements Plugin<
           }),
       invoke: async (method, args, invokeOptions = {}) => {
         if (!plugin) {
-          throw toBoom(
-            new PlatformSdkError(
-              'incompatible',
-              `SDK plugin "${options.id}" was not registered (see the error logged at setup)`,
-              { details: { reason: 'invalid_manifest' } }
-            )
-          );
+          const error = refusal();
+          throw toBoom(new PlatformSdkError(error.code, error.message, { details: error.details }));
         }
         return invokeContract(plugin, method, args, invokeOptions, {
           callbacks: this.callbacks,
@@ -279,39 +309,133 @@ export class PlatformSdkHostPlugin implements Plugin<
   }
 
   /**
-   * The manifest Kibana registers for a plugin with a shell: the 1 shipped with the artifact that
-   * runs at its placement. A `url` or `command` placement with `manifestPath` runs a separately
-   * shipped artifact, so its manifest file is read (at start, synchronously: registration happens
-   * now). Otherwise the artifact is the 1 bundled with this Kibana build.
+   * The manifest Kibana registers for a plugin with a shell, and how far it is trusted:
+   * - a `url` or `command` placement with `manifestPath` runs a separately shipped release, so
+   *   its manifest file is read (at start, synchronously: registration happens now) and admitted
+   *   as untrusted input, with the bundled manifest as the reviewed baseline;
+   * - otherwise the process runs the artifact bundled with this Kibana build, whose manifest was
+   *   reviewed in Kibana's repository.
+   * A manifest file that cannot be read refuses the plugin; the bundled manifest's routes then
+   * answer `503` instead of 404.
    */
   private loadManifest(
     options: RegisterPluginOptions,
     placement: Placement
-  ): { manifest: PluginManifest; source: string } | undefined {
-    const external =
+  ): { manifest: unknown; source: string; trust: ManifestTrust } | undefined {
+    const release =
       placement.mode === 'url' || (placement.mode === 'child_process' && placement.executable)
-        ? placement.manifestPath
+        ? placement
         : undefined;
-    const path = external ?? options.bundled.manifestPath;
-    let manifest: unknown = options.bundled.manifest;
-    if (path !== undefined) {
+    let bundled: unknown = options.bundled.manifest;
+    let bundledProblem: string | undefined;
+    if (options.bundled.manifestPath !== undefined) {
       try {
-        manifest = readManifestFile(path);
+        bundled = readManifestFile(options.bundled.manifestPath);
       } catch (error) {
-        this.refuse({ id: options.id, source: path, problems: [`cannot read: ${error.message}`] });
-        return undefined;
+        bundled = undefined;
+        bundledProblem = `cannot read the bundled manifest: ${error.message}`;
       }
     }
-    const source = path ?? 'registerPlugin (bundled manifest)';
-    if ((manifest as PluginManifest)?.id !== options.id) {
-      this.refuse({
-        id: options.id,
-        source,
-        problems: [`the manifest is for plugin "${(manifest as PluginManifest)?.id}"`],
-      });
+    const baseline =
+      (bundled as PluginManifest)?.id === options.id ? (bundled as PluginManifest) : undefined;
+    const refuse = (source: string, problems: string[]) => {
+      this.refuse({ id: options.id, source, problems });
+      // The routes users know are the bundled manifest's: they answer 503 instead of 404.
+      this.planPlaceholders(
+        options.id,
+        options.router,
+        baseline,
+        { kind: 'bundled' },
+        this.refusalError(options.id, 'invalid_manifest')
+      );
       return undefined;
+    };
+
+    if (release?.manifestPath !== undefined) {
+      let manifest: unknown;
+      try {
+        manifest = readManifestFile(release.manifestPath);
+      } catch (error) {
+        return refuse(release.manifestPath, [`cannot read: ${error.message}`]);
+      }
+      if ((manifest as PluginManifest)?.id !== options.id) {
+        return refuse(release.manifestPath, [
+          `the manifest is for plugin "${(manifest as PluginManifest)?.id}"`,
+        ]);
+      }
+      return {
+        manifest,
+        source: release.manifestPath,
+        trust: {
+          kind: 'release',
+          baseline,
+          ...(release.allowPermissions ? { allowPermissions: release.allowPermissions } : {}),
+        },
+      };
     }
-    return { manifest: manifest as PluginManifest, source };
+    const source = options.bundled.manifestPath ?? 'registerPlugin (bundled manifest)';
+    if (bundledProblem) return refuse(source, [bundledProblem]);
+    if ((bundled as PluginManifest)?.id !== options.id) {
+      return refuse(source, [`the manifest is for plugin "${(bundled as PluginManifest)?.id}"`]);
+    }
+    return { manifest: bundled, source, trust: { kind: 'bundled' } };
+  }
+
+  /** The `503 incompatible` a refused plugin's routes and contract calls answer. */
+  private refusalError(id: string | undefined, reason: 'invalid_manifest' | 'incompatible') {
+    return {
+      code: 'incompatible' as const,
+      message: `plugin${id ? ` "${id}"` : ''} is disabled because Kibana refused its manifest`,
+      statusCode: 503,
+      details: { reason },
+    };
+  }
+
+  /**
+   * Plans `503` placeholder routes for a refused manifest, registered at start where they collide
+   * with nothing. Only routes with a known method and a path, and for untrusted manifests only
+   * under the plugin's own paths (`/api/<id>`, `/internal/<id>`), plus where the bundled manifest
+   * has routes.
+   */
+  private planPlaceholders(
+    id: string | undefined,
+    router: IRouter,
+    manifest: unknown,
+    trust: ManifestTrust,
+    error: SdkErrorBody
+  ) {
+    const declared = (manifest as { contributes?: { routes?: unknown } } | undefined)?.contributes
+      ?.routes;
+    const baseline = trust.kind === 'release' ? trust.baseline : undefined;
+    const candidates = [
+      ...(Array.isArray(declared) ? declared : []),
+      ...(baseline?.contributes.routes ?? []),
+    ] as Array<Record<string, unknown>>;
+    const reviewed = new Set((baseline?.contributes.routes ?? []).map(routeKey));
+    const routes = new Map<string, { method: string; path: string }>();
+    for (const route of candidates) {
+      const { method, path } = route ?? {};
+      if (
+        typeof method !== 'string' ||
+        !ROUTE_METHODS.includes(method) ||
+        typeof path !== 'string' ||
+        !path.startsWith('/')
+      ) {
+        continue;
+      }
+      const key = routeKey({ method, path });
+      const allowed = trust.kind === 'bundled' || isOwnedPath(id, path) || reviewed.has(key);
+      if (allowed) routes.set(key, { method, path });
+    }
+    if (routes.size > 0) {
+      this.pendingRoutes.push({
+        kind: 'placeholder',
+        owner: `refused SDK plugin "${id ?? 'unknown'}"`,
+        router,
+        routes: [...routes.values()],
+        error,
+      });
+    }
   }
 
   /** Logs and records a manifest refused before a plugin could be registered. */
@@ -330,7 +454,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     const notReady = plugins.filter((plugin) => plugin.state.state !== 'ready');
     const problems = [
       ...notReady.map((plugin) => `${plugin.id}: ${plugin.state.state}`),
-      ...this.refusedManifests.map((r) => `${r.id ?? r.source}: refused`),
+      ...this.refusedManifests.map((r) => `${r.id ?? 'a manifest without an id'}: refused`),
     ];
     this.status$.next(
       problems.length === 0
@@ -352,7 +476,10 @@ export class PlatformSdkHostPlugin implements Plugin<
     const configured = this.config.placement[pluginId];
     if (configured === undefined || configured === 'in_process') return { mode: 'in_process' };
     if (configured === 'child_process') return { mode: 'child_process' };
-    const manifestPath = configured.manifestPath ? { manifestPath: configured.manifestPath } : {};
+    const manifestPath = {
+      ...(configured.manifestPath ? { manifestPath: configured.manifestPath } : {}),
+      ...(configured.allowPermissions ? { allowPermissions: configured.allowPermissions } : {}),
+    };
     if ('command' in configured) {
       return {
         mode: 'child_process',
@@ -373,143 +500,183 @@ export class PlatformSdkHostPlugin implements Plugin<
     config,
     router,
     logger,
-    allowPermissions,
     load,
     entry,
     source,
-    remote = false,
+    trust,
     shellProblems: shellRequirementProblems = [],
   }: {
-    manifest: PluginManifest;
+    manifest: unknown;
     placement: Placement;
     config?: unknown;
     router: IRouter;
     logger: Logger;
-    /** Operator allowlist for plugins without a shell. Undefined: the manifest is trusted. */
-    allowPermissions?: string[];
     load?: () => Promise<PluginDefinition<any>>;
     entry?: string;
     source: string;
-    /** No Kibana plugin shell: held to the naming and route rules. */
-    remote?: boolean;
+    trust: ManifestTrust;
     /** What the shell needs (contract methods, events) and the manifest lacks. */
     shellProblems?: string[];
   }): RegisteredPlugin | undefined {
     // Nothing is registered before the manifest passed admission, so a bad manifest disables
     // only its own plugin and Kibana keeps booting.
-    const admission = this.admission.check(manifest, { remote, label: source }, this.descriptor);
+    const admission = this.admission.check(manifest, { trust, label: source }, this.descriptor);
     for (const warning of admission.warnings) {
       this.logger.warn(`SDK plugin manifest from ${source}: ${warning}`);
     }
+    const candidate = manifest as PluginManifest;
+    const id = typeof candidate?.id === 'string' ? candidate.id : undefined;
     const problems = [...admission.problems, ...shellRequirementProblems];
-    if (!admission.routesRegistrable) {
-      const id = typeof manifest?.id === 'string' ? manifest.id : undefined;
-      const reasons = admission.negotiation.ok ? problems : admission.negotiation.reasons;
-      this.refuse({ id, source, problems: reasons, hash: manifestHash(manifest) });
-      // The declared routes still answer `503` with the reason (instead of 404), when they parse,
-      // unless another plugin with that id holds them.
-      if (id === undefined || !this.admission.has(id))
-        registerPlaceholderRoutes(
-          router,
-          manifest,
-          {
-            code: 'incompatible',
-            message: `plugin${id ? ` "${id}"` : ''} is disabled because Kibana refused its manifest`,
-            statusCode: 503,
-            details: { reason: admission.negotiation.ok ? 'invalid_manifest' : 'incompatible' },
-          },
-          { remote, logger: this.logger }
-        );
+    if (!admission.ok || problems.length > 0) {
+      // Refused for any reason: no saved object types, tasks, EBT event types or routes. Only
+      // placeholders answer `503` with the reason, where they collide with nothing.
+      const negotiated = admission.negotiation.ok;
+      const reason = negotiated ? 'invalid_manifest' : 'incompatible';
+      this.refuse({
+        id,
+        source,
+        problems: [...(negotiated ? [] : admission.negotiation.reasons), ...problems],
+        hash: manifestHash(manifest),
+        reason,
+        error: negotiated
+          ? this.refusalError(id, reason)
+          : {
+              ...this.refusalError(id, reason),
+              details: {
+                reason,
+                missingModules: admission.negotiation.missingModules,
+                unsupportedVersions: admission.negotiation.unsupportedVersions,
+                ...(admission.negotiation.protocolMismatch
+                  ? { protocolMismatch: admission.negotiation.protocolMismatch }
+                  : {}),
+              },
+            },
+      });
+      const refusal = this.refusedManifests[this.refusedManifests.length - 1];
+      if (id === undefined || !this.admission.has(id)) {
+        this.planPlaceholders(id, router, manifest, trust, refusal.error!);
+      }
       return undefined;
     }
-    if (problems.length > 0) {
-      this.logger.error(
-        `SDK plugin "${manifest.id}" from ${source} is disabled, its manifest was refused: ` +
-          problems.join('; ')
-      );
-    }
-    if (this.registrations.has(manifest.id)) {
-      this.logger.error(`SDK plugin "${manifest.id}" is already registered; ignoring ${source}`);
+    const m = candidate;
+    if (this.registrations.has(m.id)) {
+      this.logger.error(`SDK plugin "${m.id}" is already registered; ignoring ${source}`);
       return undefined;
     }
     if (placement.mode === 'in_process' && !load) {
-      this.logger.error(`SDK plugin "${manifest.id}" has no loader, so it cannot run in_process`);
+      this.logger.error(`SDK plugin "${m.id}" has no loader, so it cannot run in_process`);
       return undefined;
     }
 
-    const declared = manifest.permissions ?? [];
-    const permissions = allowPermissions
-      ? declared.filter((permission) => allowPermissions.includes(permission))
-      : declared;
-    const refused = declared.filter((permission) => !permissions.includes(permission));
-    if (refused.length > 0) {
-      this.logger.warn(
-        `SDK plugin "${manifest.id}" declares permissions the operator did not allow ` +
-          `(platformSdkHost.remotes[].allowPermissions): ${refused.join(', ')}; calls that need them are refused`
-      );
-    }
-
-    const negotiation = admission.negotiation;
     const plugin = new RegisteredPlugin(
-      manifest,
+      m,
       placement,
       placement.mode === 'url' ? placement.secret : generateSecret(),
       config,
       logger,
-      negotiation,
-      permissions
+      admission.negotiation,
+      m.permissions ?? []
     );
     plugin.stdoutCaptured = placement.mode === 'child_process';
     plugin.manifestSource = source;
-    plugin.manifestHash = manifestHash(manifest);
-    plugin.manifestProblems.push(...problems);
-    if (!negotiation.ok && problems.length === 0) {
-      // Logged once. The routes are still registered and answer 503 with the reason.
-      this.logger.error(plugin.problem!.message);
-    }
-    this.registrations.set(manifest.id, { plugin, load, entry });
+    plugin.manifestHash = manifestHash(m);
+    this.registrations.set(m.id, { plugin, load, entry });
     this.statusSubscriptions.push(plugin.status$.subscribe(() => this.updateStatus()));
-    if (problems.length === 0) {
-      this.admission.claim(manifest);
-      // Registration as data, at setup: saved object types, task definitions, EBT event types.
-      // Done even when negotiation failed, so stored objects keep a known type.
-      const failed = registerContributions(plugin, {
-        core: this.coreSetup!,
-        taskManager: this.taskManagerSetup,
-        callbacks: this.callbacks,
-        readyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
-        maxScopeLifetimeMs: this.config.maxScopeLifetime.asMilliseconds(),
-        unavailableRetryDelayMs: this.config.taskUnavailableRetryDelay.asMilliseconds(),
-        incompatibleRetryDelayMs: this.config.taskIncompatibleRetryDelay.asMilliseconds(),
-        logger: this.logger,
-      });
-      if (failed.length > 0) {
-        plugin.manifestProblems.push(...failed);
-        this.logger.error(
-          `SDK plugin "${manifest.id}" from ${source} is disabled: ${failed.join('; ')}`
-        );
-      }
-    }
-
-    try {
-      registerManifestRoutes(router, plugin, {
-        callbacks: this.callbacks,
-        getCoreStart: async () => (await this.getStartServices!())[0],
-        requestReadyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
-      });
-    } catch (error) {
-      plugin.manifestProblems.push(`cannot register its routes: ${error.message}`);
-      this.logger.error(
-        `SDK plugin "${manifest.id}" from ${source} is disabled: cannot register its routes: ${error.message}`
+    this.admission.claim(m);
+    // Registration as data, at setup: saved object types, task definitions, EBT event types.
+    const failed = registerContributions(plugin, {
+      core: this.coreSetup!,
+      taskManager: this.taskManagerSetup,
+      callbacks: this.callbacks,
+      readyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+      maxScopeLifetimeMs: this.config.maxScopeLifetime.asMilliseconds(),
+      unavailableRetryDelayMs: this.config.taskUnavailableRetryDelay.asMilliseconds(),
+      incompatibleRetryDelayMs: this.config.taskIncompatibleRetryDelay.asMilliseconds(),
+      connectRefusalRetryDelayMs: this.config.incompatibleRetryInterval.asMilliseconds(),
+      logger: this.logger,
+    });
+    if (failed.length > 0) {
+      plugin.manifestProblems.push(...failed);
+      this.logger.error(`SDK plugin "${m.id}" from ${source} is disabled: ${failed.join('; ')}`);
+      plugin.setState(
+        'refused',
+        plugin.problem!.message,
+        problemWithReasons(plugin, plugin.problem!)
       );
     }
-    const problem = plugin.problem;
-    if (problem) plugin.setState('refused', problem.message, problemWithReasons(plugin, problem));
+    // Routes are registered at start (`registerRoutes`).
+    this.pendingRoutes.push({ kind: 'plugin', plugin, router });
     this.logger.debug(
-      `registered SDK plugin ${manifest.id}@${manifest.version} (${placement.mode}, ` +
-        `${manifest.contributes.routes?.length ?? 0} routes, manifest ${plugin.manifestHash} from ${source})`
+      `registered SDK plugin ${m.id}@${m.version} (${placement.mode}, ` +
+        `${m.contributes.routes?.length ?? 0} routes, manifest ${plugin.manifestHash} from ${source})`
     );
     return plugin;
+  }
+
+  /**
+   * Registers every SDK route on its router, once every plugin has set up and before Kibana's HTTP
+   * server starts (core starts plugins first). Each route is first claimed in a `RouteTable`, which
+   * asks hapi whether it would accept it next to the routes the host and the shells registered and
+   * the SDK routes before it. A registered plugin with a route hapi would refuse is refused itself
+   * (its other routes answer 503); a placeholder that would collide is skipped and logged. So no SDK
+   * route can stop Kibana from booting. Registered plugins go first: a refused manifest's
+   * placeholders never take a path a running plugin needs.
+   */
+  private registerRoutes() {
+    const table = new RouteTable();
+    for (const [router, owner] of this.knownRouters) table.seed(router, owner);
+    const pending = [
+      ...this.pendingRoutes.filter((entry) => entry.kind === 'plugin'),
+      ...this.pendingRoutes.filter((entry) => entry.kind === 'placeholder'),
+    ];
+    for (const entry of pending) {
+      if (entry.kind === 'placeholder') {
+        for (const route of entry.routes) {
+          const conflict = table.claim(route.method, route.path, entry.owner);
+          if (conflict) {
+            this.logger.warn(
+              `${entry.owner}: ${routeKey(route)} does not answer 503, it ${conflict}`
+            );
+            continue;
+          }
+          registerPlaceholderRoute(entry.router, route, entry.error, this.logger);
+        }
+        continue;
+      }
+      const { plugin, router } = entry;
+      const routes = plugin.manifest.contributes.routes ?? [];
+      const owner = `SDK plugin "${plugin.id}"`;
+      const claimed: typeof routes = [];
+      const conflicts: string[] = [];
+      for (const route of routes) {
+        const conflict = table.claim(route.method, route.path, owner);
+        if (conflict) conflicts.push(`${routeKey(route)} ${conflict}`);
+        else claimed.push(route);
+      }
+      if (conflicts.length === 0) {
+        try {
+          registerManifestRoutes(router, plugin, {
+            callbacks: this.callbacks,
+            getCoreStart: async () => (await this.getStartServices!())[0],
+            requestReadyTimeoutMs: this.config.requestReadyTimeout.asMilliseconds(),
+          });
+          continue;
+        } catch (error) {
+          conflicts.push(`cannot register its routes: ${error.message}`);
+        }
+      }
+      plugin.manifestProblems.push(`route conflicts: ${conflicts.join('; ')}`);
+      this.logger.error(
+        `SDK plugin "${plugin.id}" from ${plugin.manifestSource} is disabled: ` +
+          `route conflicts: ${conflicts.join('; ')}`
+      );
+      const problem = plugin.problem!;
+      plugin.setState('refused', problem.message, problemWithReasons(plugin, problem));
+      for (const route of claimed) {
+        registerPlaceholderRoute(router, route, problem, this.logger);
+      }
+    }
+    this.pendingRoutes.length = 0;
   }
 
   start(core: CoreStart, { licensing, taskManager }: StartDeps): PlatformSdkHostStart {
@@ -517,6 +684,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     this.coreStart = core;
     this.licensing = licensing;
     this.taskManager = taskManager;
+    this.registerRoutes();
 
     const runnable = [...this.registrations.values()].filter((r) => !r.plugin.problem);
     // Backends exist right away so early requests wait for readiness instead of failing.
@@ -641,6 +809,7 @@ export class PlatformSdkHostPlugin implements Plugin<
         return new UrlBackend(context, plugin.placement.url, {
           reconnectIntervalMs: this.config.reconnectInterval.asMilliseconds(),
           maxResponseBytes: this.config.maxPluginResponseBytes.getValueInBytes(),
+          probeIntervalMs: this.config.urlProbeInterval.asMilliseconds(),
         });
     }
   }

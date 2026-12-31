@@ -33,8 +33,8 @@ export interface BackendContext {
   /** Time allowed for init plus start. */
   startupTimeoutMs: number;
   /**
-   * Hash of the manifest Kibana loaded at start (`sha256:<hex>` of its canonical JSON). The
-   * process must serve a manifest with the same hash: same artifact.
+   * Hash of the manifest Kibana loaded at start (`sha256:<hex>` of its RFC 8785 canonical JSON). The
+   * process must serve a manifest with the same hash (the same manifest; the code may differ).
    */
   manifestHash: string;
   /** Where Kibana loaded the manifest from, for messages. */
@@ -50,7 +50,10 @@ export interface ReadinessChange {
   /** `reconnecting` when a plugin that was ready is starting again. */
   detail: ReadinessState | 'reconnecting';
   reason: string;
-  /** The failure, for `failed` (e.g. `incompatible` with its details). */
+  /**
+   * The failure, for `failed` (e.g. `incompatible` with its details), or what caused another state
+   * (the crash a restart follows).
+   */
   error?: PlatformSdkError;
 }
 
@@ -150,7 +153,8 @@ export class Readiness {
 
   /**
    * Moves to `state`. A `failed` state may carry the error callers get (e.g. `incompatible` with
-   * details); otherwise they get `unavailable`.
+   * details); otherwise they get `unavailable`. Another state may carry the error that caused it
+   * (e.g. the crash a restart follows): it is reported as the last error and replaces an older one.
    */
   set(state: ReadinessState, reason = '', error?: PlatformSdkError) {
     const changed =

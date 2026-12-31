@@ -69,7 +69,7 @@ export class RegisteredPlugin {
   public stdoutCaptured = false;
   /** Where Kibana loaded the manifest from (a file path, or `registerPlugin`). */
   public manifestSource = 'registerPlugin';
-  /** `sha256:<hex>` of the manifest's canonical JSON. */
+  /** `sha256:<hex>` of the manifest's RFC 8785 (JCS) canonical JSON. */
   public manifestHash = '';
   private stateInfo: PluginStateInfo = {
     state: 'registered',
@@ -154,11 +154,13 @@ export class RegisteredPlugin {
     }
     const state: PluginState =
       change.detail === 'reconnecting' ? 'reconnecting' : (change.state as PluginState);
-    this.setState(
-      state,
-      change.reason,
-      change.state === 'failed' ? { code: 'unavailable', message: change.reason } : undefined
-    );
+    // A new error replaces the last one: a crash after a refusal is reported as the crash.
+    const error = change.error
+      ? change.error.toEnvelope().error
+      : change.state === 'failed'
+        ? { code: 'unavailable' as const, message: change.reason }
+        : undefined;
+    this.setState(state, change.reason, error);
   }
 
   hasPermission(permission: string) {
@@ -192,6 +194,7 @@ export class RegisteredPlugin {
       message: `plugin "${this.id}" is not compatible with this Kibana: ${this.negotiation.reasons.join('; ')}`,
       statusCode: 503,
       details: {
+        reason: 'incompatible',
         missingModules: this.negotiation.missingModules,
         unsupportedVersions: this.negotiation.unsupportedVersions,
         ...(this.negotiation.protocolMismatch

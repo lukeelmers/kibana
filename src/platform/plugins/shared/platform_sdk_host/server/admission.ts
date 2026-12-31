@@ -19,26 +19,42 @@ import {
   type PluginManifest,
 } from '@kbn/platform-sdk';
 
-/** Where a manifest comes from. Plugins without a shell are held to the naming rule. */
+/**
+ * How much Kibana trusts a manifest, which decides how strictly it is admitted:
+ * - `bundled`: shipped in this Kibana build with the plugin's Kibana shell, so it was reviewed in
+ *   Kibana's repository. Older names, routes outside `/api/<id>`, permissions and R10 are allowed
+ *   (logged as warnings).
+ * - `release`: a separately shipped release of a plugin with a shell
+ *   (`placement.<id>.manifestPath`). It is untrusted input: every rule is a refusal, except what
+ *   the bundled manifest (`baseline`) already has, which was reviewed. Permissions must be within
+ *   `allowPermissions` (`placement.<id>.allowPermissions`), or the baseline's when the operator set
+ *   none.
+ * - `remote`: no Kibana shell (`platformSdkHost.remotes`). Every rule is a refusal; permissions must
+ *   be within the operator's `allowPermissions`.
+ */
+export type ManifestTrust =
+  | { kind: 'bundled' }
+  | { kind: 'release'; baseline?: PluginManifest; allowPermissions?: string[] }
+  | { kind: 'remote'; allowPermissions: string[] };
+
 export interface AdmissionSource {
-  /** `true` for `platformSdkHost.remotes` (no Kibana plugin shell, operator config). */
-  remote: boolean;
+  trust: ManifestTrust;
   /** For messages: `registerPlugin` or the manifest path. */
   label: string;
 }
 
 export interface AdmissionResult {
-  /** Why the plugin is refused. Empty when it may be registered. */
+  /** `true` when the manifest may be registered: negotiation succeeded and `problems` is empty. */
+  ok: boolean;
+  /**
+   * Why the manifest is refused, besides negotiation. Filled even when negotiation failed: the
+   * manifest is checked as far as this host understands it, so a newer module version never hides
+   * a problem (only a newer protocol skips the checks, since this host cannot read its manifest).
+   */
   problems: string[];
   /** Accepted, but worth an operator's attention (logged at warn). */
   warnings: string[];
-  /** The manifest is structurally valid, so its routes can be registered to answer 503. */
-  routesRegistrable: boolean;
-  /**
-   * The outcome of negotiation, which runs before validation: a manifest for a protocol or a
-   * module version this host does not serve is `incompatible` (its new fields would only produce
-   * schema errors), and `problems` stays empty.
-   */
+  /** The outcome of negotiation, which runs first. */
   negotiation: NegotiationResult;
 }
 
@@ -51,17 +67,24 @@ type NameKind = 'savedObjectType' | 'taskType' | 'telemetryEventType' | 'feature
 /**
  * Checks a manifest before the host registers anything from it, so a bad manifest disables that
  * plugin instead of stopping Kibana (core, Task Manager and the analytics client throw on
- * duplicates, and Elasticsearch refuses some mappings only at migration time):
+ * duplicates, hapi throws on conflicting routes at HTTP start, and Elasticsearch refuses some
+ * mappings only at migration time). A refused manifest registers nothing: no saved object types,
+ * tasks, EBT event types or routes (see `PlatformSdkHostPlugin.registerInternal`).
+ * - negotiation (protocol, then each need);
  * - `validateManifest` (schema and rules R1-R9, which include mapping limits and EBT schemas);
  * - the plugin id and every registry name (saved object type, task type, EBT event type, feature
  *   flag) are not taken by another SDK plugin (flags are read-only, but a flag belongs to 1 plugin);
- * - names follow the naming rule (`namespacePrefixes`): refused for remotes, logged for plugins
- *   with a Kibana shell, whose names may predate the SDK;
- * - remote routes stay under `/api/<id>` and `/internal/<id>`.
- * Names registered by Kibana plugins that set up before this host make core throw at registration,
- * which `registerContributions` catches. Names registered by Kibana plugins that set up after it
- * cannot be seen from here (core lists no types at setup); the naming rule keeps remotes out of
- * Kibana's names as long as a remote's id is not a Kibana plugin's id.
+ * - names follow the naming rule (`namespacePrefixes`);
+ * - routes stay under `/api/<id>` and `/internal/<id>` (or, for a release, where the bundled
+ *   manifest had them);
+ * - permissions are within what the operator allowed;
+ * - saved object model versions follow the 2-step rule (R10).
+ * How each rule applies depends on `ManifestTrust`. Names registered by Kibana plugins that set up
+ * before this host make core throw at registration, which `registerContributions` catches. Names
+ * registered by Kibana plugins that set up after it cannot be seen from here (core lists no types
+ * at setup); the naming rule keeps untrusted manifests out of Kibana's names as long as a remote's
+ * id is not a Kibana plugin's id. Route collisions are checked when routes are registered, at start
+ * (`RouteTable`).
  */
 export class Admission {
   private readonly ids = new Map<string, Claim>();
@@ -75,50 +98,58 @@ export class Admission {
   constructor(private readonly options: { maxScopeLifetimeMs: number }) {}
 
   /**
-   * Decides whether a manifest may be registered. Order matters:
-   * 1. negotiation (protocol, then each need). A newer manifest is refused as `incompatible` with
-   *    the versions, before its unknown fields can produce schema errors;
-   * 2. validation (schema, R1 to R9) and, unless the manifest is structurally broken, every other
-   *    check at once (id, collisions, naming, route ownership, R10), so an operator sees all the
-   *    problems after 1 restart.
+   * Decides whether a manifest may be registered. Order:
+   * 1. negotiation. A manifest for a protocol this host does not speak gets only that answer: its
+   *    shape is unknown here, so other checks would only produce noise;
+   * 2. validation (schema, R1 to R9). Structural problems stop here: the declarations cannot be
+   *    trusted enough to check further;
+   * 3. every other check at once (id, collisions, naming, routes, permissions, R10), so an
+   *    operator sees all the problems after 1 restart.
+   * Steps 2 and 3 run even when a module version did not negotiate.
    */
   check(manifest: unknown, source: AdmissionSource, host: HostDescriptor): AdmissionResult {
     const negotiation = negotiate(manifest as PluginManifest, host);
-    const schemaProblems = validateManifest(manifest);
-    const structural = schemaProblems.some((problem) => !/^R\d+: /.test(problem));
-    const candidate = manifest as Partial<PluginManifest> | undefined;
-    const negotiable =
-      Number.isInteger(candidate?.protocol) &&
-      typeof candidate?.needs === 'object' &&
-      candidate.needs !== null &&
-      !Array.isArray(candidate.needs);
-    if (negotiable && !negotiation.ok) {
-      return { problems: [], warnings: [], routesRegistrable: !structural, negotiation };
+    const refuse = (problems: string[], warnings: string[] = []): AdmissionResult => ({
+      ok: false,
+      problems,
+      warnings,
+      negotiation,
+    });
+    if (
+      !negotiation.ok &&
+      negotiation.protocolMismatch &&
+      Number.isInteger((manifest as PluginManifest)?.protocol)
+    ) {
+      return refuse([]);
     }
-    if (structural) {
-      // Structural problems make the declarations untrustworthy: register nothing of them.
-      return { problems: schemaProblems, warnings: [], routesRegistrable: false, negotiation };
+    const schemaProblems = validateManifest(manifest);
+    if (schemaProblems.some((problem) => !/^R\d+: /.test(problem))) {
+      return refuse(schemaProblems);
     }
     const m = manifest as PluginManifest;
+    const { trust } = source;
+    const baseline = trust.kind === 'release' ? trust.baseline : undefined;
     const problems: string[] = [...schemaProblems];
     const warnings: string[] = [];
+    /** A rule broken: a warning for a bundled manifest, or for what the baseline already has. */
+    const broken = (message: string, grandfathered: boolean) => {
+      if (trust.kind === 'bundled') {
+        warnings.push(`${message}; allowed because the manifest ships with Kibana`);
+      } else if (grandfathered) {
+        warnings.push(`${message}; allowed because the manifest bundled with Kibana has it`);
+      } else {
+        problems.push(message);
+      }
+    };
 
-    const owner = this.ids.get(m.id);
-    if (owner) {
+    if (this.ids.has(m.id)) {
       problems.push(`plugin id "${m.id}" is already registered`);
-      return { problems, warnings, routesRegistrable: false, negotiation };
+      return { ok: false, problems, warnings, negotiation };
     }
 
-    const rollingUpgrade = checkRollingUpgradeRules(m);
-    if (rollingUpgrade.length > 0) {
-      if (source.remote) problems.push(...rollingUpgrade);
-      else {
-        warnings.push(
-          ...rollingUpgrade.map(
-            (problem) => `${problem}; allowed because the plugin has a Kibana shell`
-          )
-        );
-      }
+    const reviewedR10 = new Set(baseline ? checkRollingUpgradeRules(baseline) : []);
+    for (const problem of checkRollingUpgradeRules(m)) {
+      broken(problem, reviewedR10.has(problem));
     }
 
     const { contributes } = m;
@@ -141,25 +172,46 @@ export class Admission {
       }
     }
 
-    const outOfNamespace = [
-      ...(contributes.savedObjectTypes ?? []).map((t) => `saved object type "${t.name}"`),
-      ...(contributes.telemetryEvents ?? []).map((e) => `telemetry event type "${e.eventType}"`),
-      ...(contributes.featureFlags ?? []).map((f) => `feature flag "${f.key}"`),
-    ].filter((label) => !isInNamespace(m.id, /"(.*)"$/.exec(label)![1]));
-    if (outOfNamespace.length > 0) {
-      const message = `names outside the plugin's namespace (${namespacePrefixes(m.id).join(
-        ', '
-      )} followed by ":", "-", "_" or "."): ${outOfNamespace.join(', ')}`;
-      if (source.remote) problems.push(message);
-      else warnings.push(`${message}; allowed because the plugin has a Kibana shell`);
-    }
+    const baselineNames = new Set(baseline ? namespacedNames(baseline) : []);
+    const outOfNamespace = namespacedNames(m).filter(
+      (label) => !isInNamespace(m.id, /"(.*)"$/.exec(label)![1])
+    );
+    const newNames = outOfNamespace.filter((label) => !baselineNames.has(label));
+    const prefix = `names outside the plugin's namespace (${namespacePrefixes(m.id).join(
+      ', '
+    )} followed by ":", "-", "_" or ".")`;
+    if (newNames.length > 0) broken(`${prefix}: ${newNames.join(', ')}`, false);
+    const oldNames = outOfNamespace.filter((label) => baselineNames.has(label));
+    if (oldNames.length > 0) broken(`${prefix}: ${oldNames.join(', ')}`, true);
 
-    if (source.remote) {
-      const outside = (contributes.routes ?? []).filter((route) => !isOwnedPath(m.id, route.path));
+    if (trust.kind !== 'bundled') {
+      const reviewed = new Set((baseline?.contributes.routes ?? []).map(routeKey));
+      const outside = (contributes.routes ?? []).filter(
+        (route) => !isOwnedPath(m.id, route.path) && !reviewed.has(routeKey(route))
+      );
       if (outside.length > 0) {
         problems.push(
-          `a plugin without a Kibana plugin shell may only declare routes under /api/${m.id}/ or ` +
-            `/internal/${m.id}/ (got ${outside.map((route) => route.path).join(', ')})`
+          `routes may only be declared under /api/${m.id}/ or /internal/${m.id}/` +
+            `${baseline ? ' or where the manifest bundled with Kibana declares them' : ''} ` +
+            `(got ${outside.map(routeKey).join(', ')})`
+        );
+      }
+      const allowed =
+        trust.kind === 'remote'
+          ? trust.allowPermissions
+          : (trust.allowPermissions ?? baseline?.permissions ?? []);
+      const notAllowed = (m.permissions ?? []).filter((p) => !allowed.includes(p));
+      if (notAllowed.length > 0) {
+        const setting =
+          trust.kind === 'remote'
+            ? 'platformSdkHost.remotes[].allowPermissions'
+            : `platformSdkHost.placement.${m.id}.allowPermissions${
+                trust.allowPermissions || !baseline
+                  ? ''
+                  : ', or else the permissions of the bundled manifest'
+              }`;
+        problems.push(
+          `permissions the operator did not allow (${setting}): ${notAllowed.join(', ')}`
         );
       }
     }
@@ -172,7 +224,7 @@ export class Admission {
         );
       }
     }
-    return { problems, warnings, routesRegistrable: true, negotiation };
+    return { ok: negotiation.ok && problems.length === 0, problems, warnings, negotiation };
   }
 
   /** Records the plugin's id and names once it is registered. */
@@ -197,6 +249,21 @@ export class Admission {
   has(id: string) {
     return this.ids.has(id);
   }
+}
+
+/** Names that the naming rule covers, labeled for messages (`saved object type "x"`). */
+function namespacedNames(manifest: PluginManifest) {
+  const { contributes } = manifest;
+  return [
+    ...(contributes.savedObjectTypes ?? []).map((t) => `saved object type "${t.name}"`),
+    ...(contributes.telemetryEvents ?? []).map((e) => `telemetry event type "${e.eventType}"`),
+    ...(contributes.featureFlags ?? []).map((f) => `feature flag "${f.key}"`),
+  ];
+}
+
+/** `GET /api/x` for messages and comparisons. */
+export function routeKey(route: { method: string; path: string }) {
+  return `${route.method.toUpperCase()} ${route.path}`;
 }
 
 /** Whether `path` is under `/api/<id>` or `/internal/<id>`. */

@@ -13,7 +13,7 @@ import Path from 'path';
 import Readline from 'readline';
 import { PROCESS_BOOTSTRAP_PATH, generateSecret } from '@kbn/platform-sdk-node';
 import { httpServerMock } from '@kbn/core/server/mocks';
-import { createHarness } from '../__fixtures__/harness';
+import { createHarness, testDescriptor } from '../__fixtures__/harness';
 import { testPluginManifest } from '../__fixtures__/test_plugin';
 import { ChildProcessBackend } from '../backends/child_process';
 import { UrlBackend } from '../backends/url';
@@ -288,6 +288,107 @@ describe('url backend with a plugin process the host did not start', () => {
     }
   });
 
+  /**
+   * R5: another release replaces the service behind a ready url plugin, and something else (a
+   * second Kibana, the conformance kit) already initialized it. The runtime answers this Kibana
+   * `unavailable` (it never called init there), which makes Kibana check the manifest first: the
+   * first request after the swap already gets `incompatible`.
+   */
+  it('refuses a swapped process that another Kibana initialized, from the first request', async () => {
+    const secret = generateSecret();
+    const env = { KBN_SDK_SECRET: secret, KBN_SDK_LISTEN_HOST: '127.0.0.1' };
+    const first = await spawnStandalone({ ...env, KBN_SDK_LISTEN_PORT: '0' });
+    const url = `http://127.0.0.1:${first.port}`;
+    const harness = createHarness();
+    await harness.startApiServer();
+    const plugin = harness.register(testPluginManifest, { mode: 'url', url, secret }, secret);
+    const backend = new UrlBackend(harness.backendContext(plugin), url, {
+      probeIntervalMs: 0,
+    });
+    plugin.backend = backend;
+    let current = first.child;
+    try {
+      backend.start();
+      await backend.whenReady(STARTUP_TIMEOUT_MS);
+      // The swap: another release on the same port, initialized by another Kibana.
+      await stopChild(first.child);
+      const swapped = await spawnStandalone({
+        ...env,
+        KBN_SDK_LISTEN_PORT: String(first.port),
+        SDK_TEST_PLUGIN_VERSION: '0.9.0',
+      });
+      current = swapped.child;
+      const init = plugin.buildInitRequest({
+        ...testDescriptor,
+        info: { ...testDescriptor.info, instanceId: 'another-kibana' },
+      });
+      const initialized = await fetch(`${url}/v1/init`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        body: JSON.stringify(init),
+      });
+      expect(initialized.status).toBe(200);
+
+      const response = await harness.callRoute('get', '/api/sdk_test_fixture/pid');
+      expect(response.customError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          statusCode: 503,
+          body: expect.objectContaining({
+            attributes: expect.objectContaining({
+              code: 'incompatible',
+              details: expect.objectContaining({ reason: 'manifest_mismatch' }),
+            }),
+          }),
+        })
+      );
+      expect(plugin.state).toMatchObject({ state: 'incompatible' });
+    } finally {
+      await backend.stop();
+      await harness.apiServer.stop();
+      await stopChild(current);
+    }
+  });
+
+  it('finds a swapped process with the periodic manifest probe, without any request', async () => {
+    const secret = generateSecret();
+    const env = { KBN_SDK_SECRET: secret, KBN_SDK_LISTEN_HOST: '127.0.0.1' };
+    const first = await spawnStandalone({ ...env, KBN_SDK_LISTEN_PORT: '0' });
+    const url = `http://127.0.0.1:${first.port}`;
+    const harness = createHarness();
+    await harness.startApiServer();
+    const plugin = harness.register(testPluginManifest, { mode: 'url', url, secret }, secret);
+    const backend = new UrlBackend(harness.backendContext(plugin), url, {
+      probeIntervalMs: 200,
+    });
+    plugin.backend = backend;
+    let current = first.child;
+    try {
+      backend.start();
+      await backend.whenReady(STARTUP_TIMEOUT_MS);
+      await stopChild(first.child);
+      const swapped = await spawnStandalone({
+        ...env,
+        KBN_SDK_LISTEN_PORT: String(first.port),
+        SDK_TEST_PLUGIN_VERSION: '0.9.0',
+      });
+      current = swapped.child;
+      const deadline = Date.now() + 30_000;
+      while (plugin.state.state !== 'incompatible' && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(plugin.state).toMatchObject({
+        state: 'incompatible',
+        message: expect.stringContaining('sdkTestFixture@0.9.0'),
+      });
+      // The message reaches end users and the status API: it names no file path (R9).
+      expect(plugin.state.message).not.toContain('/');
+    } finally {
+      await backend.stop();
+      await harness.apiServer.stop();
+      await stopChild(current);
+    }
+  });
+
   it('refuses a host that presents the wrong secret', async () => {
     const { child, port } = await spawnStandalone({
       KBN_SDK_SECRET: generateSecret(),
@@ -345,6 +446,78 @@ describe('child_process backend with an executable command', () => {
     } finally {
       await backend.stop();
       await harness.apiServer.stop();
+    }
+  });
+});
+
+/**
+ * R8: an executable whose behavior a file decides: `incompatible` prints a readiness line for
+ * another plugin id and waits, `crash` exits at once.
+ */
+const SCRIPTED_PLUGIN = `
+const mode = require('fs').readFileSync(process.argv[1], 'utf8').trim();
+if (mode === 'crash') process.exit(1);
+process.stdout.write(JSON.stringify({ type: 'ready', pluginId: 'otherPlugin', protocol: 1, port: 1 }) + '\\n');
+setInterval(() => {}, 1000);
+`;
+
+describe('child_process backend refusals (R8)', () => {
+  const Fs = jest.requireActual('fs') as typeof import('fs');
+  const Os = jest.requireActual('os') as typeof import('os');
+
+  const start = (modeFile: string, maxRestarts: number) => {
+    const harness = createHarness();
+    const plugin = harness.register(testPluginManifest, { mode: 'child_process' });
+    const backend = new ChildProcessBackend(harness.backendContext(plugin, 10_000), {
+      executable: { command: process.execPath, args: ['-e', SCRIPTED_PLUGIN, modeFile] },
+      dist: false,
+      startupTimeoutMs: 10_000,
+      maxRestarts,
+      healthCheckIntervalMs: 0,
+    });
+    plugin.backend = backend;
+    backend.start();
+    return { plugin, backend };
+  };
+
+  const waitFor = async (condition: () => boolean, timeoutMs = 30_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error('condition not met in time');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+
+  it('reports a crash loop after a refusal as a crash loop, and gives up at the restart cap', async () => {
+    const modeFile = Path.join(Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdk-r8-')), 'mode');
+    Fs.writeFileSync(modeFile, 'incompatible');
+    const { plugin, backend } = start(modeFile, 2);
+    try {
+      await waitFor(() => plugin.state.state === 'incompatible');
+      expect(plugin.state.lastError).toMatchObject({ code: 'incompatible' });
+      // A new release that crashes replaces the old one: status must say crash, not incompatible.
+      Fs.writeFileSync(modeFile, 'crash');
+      await waitFor(() => plugin.state.state === 'failed');
+      expect(plugin.state.message).toMatch(/^crash loop: gave up after 2 restarts/);
+      expect(plugin.state.lastError).toMatchObject({ code: 'unavailable' });
+      expect(plugin.state.lastError!.message).not.toContain('readiness line');
+    } finally {
+      await backend.stop();
+    }
+  });
+
+  it('backs off refused starts and gives up after maxRestarts of them', async () => {
+    const modeFile = Path.join(Fs.mkdtempSync(Path.join(Os.tmpdir(), 'sdk-r8-')), 'mode');
+    Fs.writeFileSync(modeFile, 'incompatible');
+    const started = Date.now();
+    const { plugin, backend } = start(modeFile, 2);
+    try {
+      await waitFor(() => /gave up after 2 refused starts/.test(plugin.state.message));
+      expect(plugin.state.state).toBe('incompatible');
+      // 3 starts with backoff 200 ms then 400 ms between them.
+      expect(Date.now() - started).toBeGreaterThanOrEqual(600);
+    } finally {
+      await backend.stop();
     }
   });
 });

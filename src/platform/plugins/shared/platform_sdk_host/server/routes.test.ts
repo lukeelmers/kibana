@@ -12,7 +12,7 @@ import type { RouteValidationFunction } from '@kbn/core/server';
 import { SchemaTypeError, ValidationError } from '@kbn/config-schema';
 import type { PluginManifest } from '@kbn/platform-sdk';
 import { createHarness } from './__fixtures__/harness';
-import { registerPlaceholderRoutes, splitProblem } from './routes';
+import { registerPlaceholderRoute, splitProblem } from './routes';
 
 describe('splitProblem', () => {
   it('splits the namespace and path off a validation problem', () => {
@@ -103,34 +103,23 @@ describe('host validation (http.routes 1.1)', () => {
   });
 });
 
-describe('registerPlaceholderRoutes', () => {
+describe('registerPlaceholderRoute', () => {
   const error = {
     code: 'incompatible' as const,
     message: 'plugin "r" is disabled because Kibana refused its manifest',
     statusCode: 503,
     details: { reason: 'invalid_manifest' },
   };
-  const refused = {
-    id: 'r',
-    contributes: {
-      routes: [
-        { method: 'get', path: '/api/r/things' },
-        { method: 'get', path: '/api/r/things' },
-        { method: 'post', path: '/api/other/things' },
-        { method: 'teleport', path: '/api/r/x' },
-        { path: '/api/r/no-method' },
-      ],
-    },
-  };
 
-  it('answers 503 with the reason on the declared routes, without retry-after', async () => {
+  it('answers 503 with the reason, without retry-after', async () => {
     const router = httpServiceMock.createRouter();
-    registerPlaceholderRoutes(router, refused, error, {
-      remote: false,
-      logger: loggingSystemMock.createLogger(),
-    });
+    registerPlaceholderRoute(
+      router,
+      { method: 'get', path: '/api/r/things' },
+      error,
+      loggingSystemMock.createLogger()
+    );
     expect(router.get).toHaveBeenCalledTimes(1);
-    expect(router.post).toHaveBeenCalledTimes(1);
     const [config, handler] = router.get.mock.calls[0];
     expect(config).toMatchObject({
       path: '/api/r/things',
@@ -145,26 +134,5 @@ describe('registerPlaceholderRoutes', () => {
         attributes: { code: 'incompatible', details: error.details },
       },
     });
-  });
-
-  it('only registers paths a remote plugin owns', () => {
-    const router = httpServiceMock.createRouter();
-    registerPlaceholderRoutes(router, refused, error, {
-      remote: true,
-      logger: loggingSystemMock.createLogger(),
-    });
-    expect(router.get).toHaveBeenCalledTimes(1);
-    expect(router.post).not.toHaveBeenCalled();
-  });
-
-  it('ignores manifests that are not objects', () => {
-    const router = httpServiceMock.createRouter();
-    for (const manifest of [undefined, null, 'x', { contributes: { routes: 'x' } }]) {
-      registerPlaceholderRoutes(router, manifest, error, {
-        remote: false,
-        logger: loggingSystemMock.createLogger(),
-      });
-    }
-    expect(router.get).not.toHaveBeenCalled();
   });
 });

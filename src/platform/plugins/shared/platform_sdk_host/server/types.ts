@@ -27,8 +27,10 @@ export interface RegisterPluginOptions {
    * The plugin artifact bundled with this Kibana build. Kibana registers from its manifest when
    * the plugin runs from this build (`in_process`, or `child_process` with the Node entry), and
    * when a `url` or `command` placement gives no `manifestPath` (then the process must be this
-   * build). A placement with `manifestPath` runs a separately shipped artifact: Kibana reads that
-   * manifest at start instead, and this copy plays no part.
+   * build). A placement with `manifestPath` runs a separately shipped release: Kibana reads that
+   * manifest at start instead and admits it as untrusted input; this copy is the baseline that
+   * release is compared with (permissions, route paths, names and model versions it already had
+   * were reviewed in Kibana's repository).
    */
   bundled: BundledArtifact;
   /** The plugin's validated configuration, delivered at init. */
@@ -106,7 +108,13 @@ export interface ExecutableCommand {
   cwd?: string;
 }
 
+/** A separately shipped release: its manifest file, and the permissions the operator allows it. */
+export interface ReleaseSource {
+  manifestPath?: string;
+  allowPermissions?: string[];
+}
+
 export type Placement =
   | { mode: 'in_process' }
-  | { mode: 'child_process'; executable?: ExecutableCommand; manifestPath?: string }
-  | { mode: 'url'; url: string; secret: string; manifestPath?: string };
+  | ({ mode: 'child_process'; executable?: ExecutableCommand } & ReleaseSource)
+  | ({ mode: 'url'; url: string; secret: string } & ReleaseSource);
