@@ -7,16 +7,15 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { ElasticsearchAccess } from './elasticsearch';
-import type { LicenseSnapshot } from './licensing';
+import type { CallbackEnvelope } from '../protocol';
 
 /**
  * http.routes@1
  *
  * Registration is data: every route is declared in `manifest.contributes.routes` and the host
  * registers it with Kibana's router at setup, with the declared security configuration, without
- * running plugin code. Execution is a callback: for each matching request the host opens a scope and
- * calls `http_routes_v1_invoke` with the route id.
+ * running plugin code. Execution is a callback: for each matching request the host opens a request
+ * scope and calls `http_routes_v1_invoke` with the route id.
  *
  * Protocol 1 carries JSON bodies only. Streaming, multipart and binary bodies are not supported.
  */
@@ -38,9 +37,7 @@ export interface RouteSecurity {
   authz:
     | { requiredPrivileges: Array<Privilege | PrivilegeSet> }
     | { enabled: false; reason: string };
-  authc?:
-    | { enabled: true }
-    | { enabled: 'minimal' | 'optional' | false; reason: string };
+  authc?: { enabled: true } | { enabled: 'minimal' | 'optional' | false; reason: string };
 }
 
 /** JSON Schema (draft 2020-12) as plain data. */
@@ -61,9 +58,15 @@ export interface RouteDeclaration {
    */
   versions?: string[];
   options?: {
-    /** Route timeouts in milliseconds. */
+    /**
+     * Route timeouts in milliseconds, as in Kibana. `idleSocket` also sets the callback deadline for
+     * this route (otherwise the host's `callbackTimeout`).
+     */
     timeout?: { payload?: number; idleSocket?: number };
-    /** Maximum request body size in bytes. */
+    /**
+     * Maximum end user request body size in bytes, as in Kibana. Also raises the host API body limit
+     * for host calls made in this route's scopes.
+     */
     body?: { maxBytes?: number };
     xsrfRequired?: boolean;
     tags?: string[];
@@ -77,16 +80,62 @@ export interface RouteDeclaration {
   schemas?: { params?: JsonSchema; query?: JsonSchema; body?: JsonSchema; response?: JsonSchema };
 }
 
-/** The request as the plugin sees it. Credential headers are removed by the host. */
+/**
+ * Request headers the host forwards to the plugin, lower-cased. Every other header is dropped,
+ * including `authorization`, `cookie`, `x-client-authentication`, `es-secondary-authorization`,
+ * `proxy-*` and hop-by-hop headers.
+ */
+export const FORWARDED_REQUEST_HEADERS = [
+  'accept',
+  'accept-language',
+  'content-type',
+  'elastic-api-version',
+  'if-modified-since',
+  'if-none-match',
+  'kbn-version',
+  'kbn-xsrf',
+  'referer',
+  'traceparent',
+  'tracestate',
+  'user-agent',
+  'x-elastic-internal-origin',
+  'x-opaque-id',
+] as const;
+
+/**
+ * Response headers a plugin may set, lower-cased. Others (e.g. `set-cookie`, CSP and CORS headers,
+ * `content-length`, hop-by-hop headers) are dropped by the host and logged at debug level.
+ * `location` is kept only on 201 and 3xx responses and only when it is a relative path (`/...`).
+ */
+export const ALLOWED_RESPONSE_HEADERS = [
+  'cache-control',
+  'content-disposition',
+  'content-language',
+  'content-type',
+  'etag',
+  'expires',
+  'last-modified',
+  'location',
+  'pragma',
+  'vary',
+  'warning',
+] as const;
+
+/** The request as the plugin sees it. */
 export interface SdkRequest {
   method: RouteMethod;
   /** Path as received, without the space prefix and without the query string. */
   path: string;
+  /** Path parameters, always strings. */
   params: Record<string, string>;
-  query: Record<string, unknown>;
+  /**
+   * Query parameters as parsed by Kibana: a value is a string, or an array of strings when the key
+   * repeats. Validation runs in the plugin.
+   */
+  query: Record<string, string | string[]>;
   /** Parsed JSON body, or `null` when there is none. */
   body: unknown;
-  /** Lower-cased header names. `authorization`, `cookie` and other credential headers are removed. */
+  /** Only `FORWARDED_REQUEST_HEADERS`, lower-cased. A repeated header is an array. */
   headers: Record<string, string | string[]>;
   /** Resolved version for versioned routes. */
   apiVersion?: string;
@@ -94,30 +143,21 @@ export interface SdkRequest {
 
 /** The response the plugin returns. */
 export interface SdkResponse {
+  /** 200-299, 304, 3xx with a relative `location`, or 400-599. Anything else becomes a 500. */
   statusCode: number;
   /**
    * JSON body. For status >= 400 use `{ message, attributes? }` or a string, which Kibana renders
    * as its usual `{ statusCode, error, message, attributes? }` error body.
    */
   body?: unknown;
+  /** Only `ALLOWED_RESPONSE_HEADERS` are kept. */
   headers?: Record<string, string | string[]>;
 }
 
-/** Scope data the host sends with each callback, next to the signed token. */
-export interface ScopeEnvelope {
-  /** Random scope id; also present in the token. */
-  id: string;
-  /** How to reach Elasticsearch in this scope. */
-  elasticsearch: ElasticsearchAccess;
-  /** License snapshot at dispatch. Present only when the plugin needs `licensing`. */
-  license?: LicenseSnapshot;
-}
-
-/** Body of `POST /v1/http.routes@1/invoke`. The scope token is in the `Authorization` header. */
-export interface HttpRoutesInvokeRequest {
+/** Body of `POST /v1/http.routes@1/invoke`. The envelope carries a request scope. */
+export interface HttpRoutesInvokeRequest extends CallbackEnvelope {
   routeId: string;
   request: SdkRequest;
-  scope: ScopeEnvelope;
 }
 
 export interface HttpRoutesInvokeResponse {

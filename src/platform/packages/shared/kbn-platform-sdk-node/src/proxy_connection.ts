@@ -15,21 +15,26 @@ import type {
   ConnectionRequestResponse,
   ConnectionRequestResponseAsStream,
 } from '@elastic/elasticsearch';
-import type { ElasticsearchPrincipal, ElasticsearchRequest } from '@kbn/platform-sdk';
+import {
+  PlatformSdkError,
+  type ElasticsearchPrincipal,
+  type ElasticsearchRequest,
+} from '@kbn/platform-sdk';
 import type { HostTransport } from './host_transport';
 
 /** Internal headers set on child clients. The connection reads and strips them. */
 export const AS_HEADER = 'x-kbn-sdk-as';
 export const SCOPE_HEADER = 'x-kbn-sdk-scope';
 
-/** What the connection needs to make a host call for a scope (or unscoped, when no scope id). */
+/** What the connection needs to make a host call for a scope. */
 export interface ProxyCallContext {
-  token: string;
+  hostUrl: string;
+  scopeToken: string;
   signal?: AbortSignal;
 }
 
-/** Returns the token and signal for a scope id, or a plugin token when `scopeId` is undefined. */
-export type ProxyContextResolver = (scopeId: string | undefined) => ProxyCallContext;
+/** Returns the call context of an open scope. Throws `scope_closed` when the scope is not open. */
+export type ProxyContextResolver = (scopeId: string) => ProxyCallContext;
 
 function headerValue(headers: ConnectionRequestParams['headers'], name: string) {
   const value = headers?.[name];
@@ -101,8 +106,15 @@ export function createProxyConnectionClass(
       if ('asStream' in options && options.asStream) {
         throw new Error('asStream is not supported by the platform SDK proxy');
       }
-      const as = (headerValue(params.headers, AS_HEADER) ?? 'internalUser') as ElasticsearchPrincipal;
+      // Fail closed: a client without these headers must never fall back to a principal.
+      const as = headerValue(params.headers, AS_HEADER) as ElasticsearchPrincipal | undefined;
       const scopeId = headerValue(params.headers, SCOPE_HEADER);
+      if (!as || !scopeId) {
+        throw new PlatformSdkError(
+          'internal_error',
+          'Elasticsearch client used without a scope; use scope.elasticsearch'
+        );
+      }
       const context = resolve(scopeId);
 
       const response = await transport.call(
@@ -114,7 +126,11 @@ export function createProxyConnectionClass(
           querystring: parseQuerystring(params.querystring),
           ...toWireBody(params.body, headerValue(params.headers, 'content-type')),
         },
-        { token: context.token, signal: anySignal([context.signal, options.signal]) }
+        {
+          hostUrl: context.hostUrl,
+          scopeToken: context.scopeToken,
+          signal: anySignal([context.signal, options.signal]),
+        }
       );
 
       // The client's product check expects this header. Kibana's own cluster client already did the

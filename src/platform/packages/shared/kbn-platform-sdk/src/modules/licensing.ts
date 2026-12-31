@@ -11,8 +11,9 @@
  * licensing@1
  *
  * The license is cluster wide, small, and changes rarely. Route handlers check it on every request.
- * So the host puts a snapshot of the current license in every callback scope (no extra round trip),
- * and offers 1 unscoped host call, `licensing_v1_getLicense`, for code that runs outside a callback.
+ * So the host puts a snapshot of the current license in every callback scope (no extra round trip).
+ * `licensing_v1_getLicense` reads the current license in any scope, and plugins that list
+ * `licensing.changed` in `manifest.events` receive the new license when it changes.
  * Inside a scope, `scope.licensing.getLicense()` returns the snapshot taken at dispatch, which matches
  * what an in-process plugin observes from `license$` at the time the handler runs.
  */
@@ -46,6 +47,12 @@ export interface LicenseSnapshot {
 
 export interface LicensingModule {
   getLicense(): Promise<LicenseSnapshot>;
+}
+
+/** Data of the `licensing.changed` event. */
+export interface LicensingChangedEvent {
+  type: 'licensing.changed';
+  data: { license: LicenseSnapshot };
 }
 
 /** Body of `POST /v1/licensing@1/getLicense`. */

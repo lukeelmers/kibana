@@ -20,15 +20,22 @@ export {
   type JsonLogger,
   type LogSink,
 } from './src/logger';
+export { bearerValue, credentialsMatch, generateSecret, headerValue } from './src/auth';
 export {
-  bearerToken,
-  decodeTokenUnverified,
-  generateSecret,
-  nowInSeconds,
-  signToken,
-  verifyToken,
-  type VerifyOptions,
-} from './src/token';
+  definePlugin,
+  type ElasticsearchClient,
+  type LocalValidator,
+  type PluginDefinition,
+  type PluginImplementation,
+  type PluginSetupSdk,
+  type RouteHandler,
+  type RouteImplementation,
+  type Scope,
+} from './src/define_plugin';
 
-/** Absolute path of the bootstrap script a host spawns with `process.execPath <bootstrap> <entry>`. */
+/**
+ * Absolute path of the bootstrap script a host spawns with
+ * `process.execPath <bootstrap> [--dist] <entry>`. Pass `--dist` when Kibana runs from a
+ * distributable (sources are already JavaScript); without it the TypeScript require hook is installed.
+ */
 export const PROCESS_BOOTSTRAP_PATH = Path.resolve(__dirname, 'bootstrap', 'run_entry.js');

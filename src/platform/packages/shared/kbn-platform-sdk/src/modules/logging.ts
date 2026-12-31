@@ -12,8 +12,10 @@
  *
  * A local library in the plugin process. Records leave the process in 1 of 2 ways:
  * - as JSON lines on stdout (child_process placement; the host re-logs them), or
- * - through the `logging_v1_write` host call (url placement).
+ * - through the `logging_v1_write` host call, which like every host call needs an open scope
+ *   (url placement). Records produced outside a scope stay on the process's own stdout.
  * The logger methods are synchronous because they never wait for the host.
+ * logging is implicit: a plugin may use it without listing it in `needs`.
  */
 
 export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
@@ -30,7 +32,7 @@ export interface LogRecord {
   logger?: string;
   /** JSON metadata. Must not contain secrets. */
   meta?: Record<string, unknown>;
-  /** Set when the record was produced while serving a scope. */
+  /** Id (not token) of the scope the record was produced in, for correlation. */
   scopeId?: string;
 }
 

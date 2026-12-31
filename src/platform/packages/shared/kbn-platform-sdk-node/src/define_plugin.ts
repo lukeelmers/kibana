@@ -7,61 +7,84 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { PluginManifest } from './manifest';
-import type { ConfigModule, HostInfo } from './modules/config';
-import type { ElasticsearchAccess, ElasticsearchClient } from './modules/elasticsearch';
+import type { Client } from '@elastic/elasticsearch';
 import type {
+  ConfigModule,
+  CurrentUser,
+  ElasticsearchAccess,
+  HostInfo,
+  LicenseSnapshot,
+  Logger,
+  PluginManifest,
+  Principal,
   ResponseFactory,
+  ScopeKind,
+  SdkEvent,
   SdkRequest,
   SdkResponse,
-} from './modules/http_routes';
-import type { CurrentUser, Principal } from './modules/identity';
-import type { LicenseSnapshot } from './modules/licensing';
-import type { Logger } from './modules/logging';
+} from '@kbn/platform-sdk';
 
 /**
  * The TypeScript authoring API. These objects live inside the plugin process; none of them cross
- * the boundary. The runtime (`@kbn/platform-sdk-node`, or the host's in-process backend) builds them
- * on top of the wire operations.
+ * the boundary. The runtime builds them on top of the wire operations in `@kbn/platform-sdk`.
  */
 
-/** Unscoped SDK handed to `setup`. */
-export interface PluginSdk<TConfig = unknown> {
+/**
+ * The typed Elasticsearch client the TypeScript binding exposes. It is the official JS client minus
+ * the members that manage connections, which the host owns.
+ */
+export type ElasticsearchClient = Omit<
+  Client,
+  'connectionPool' | 'serializer' | 'extend' | 'close' | 'diagnostic' | 'child'
+>;
+
+/**
+ * Handed to `setup`. Setup runs before any scope exists, so it holds no authority: it cannot call
+ * the host. Use it to read config and build route implementations.
+ */
+export interface PluginSetupSdk<TConfig = unknown> {
   readonly manifest: PluginManifest;
-  /** Facts about the host the plugin runs against. */
+  /** Facts about the host that sent the first init. */
   readonly host: HostInfo;
-  /** logging@1 */
+  /** logging (implicit) */
   readonly logger: Logger;
-  /** config@1 */
+  /** config (implicit) */
   readonly config: ConfigModule<TConfig>;
-  /** licensing@1, unscoped host call. */
-  readonly licensing: { getLicense(): Promise<LicenseSnapshot> };
-  /** elasticsearch@1 as the internal user. */
-  readonly elasticsearch: { readonly asInternalUser: ElasticsearchClient };
 }
 
 /**
- * Request-scoped access, in the spirit of remotable's `RemoteScope`. The scope is valid until the
- * handler returns. Calls made after that fail with `scope_closed`, and in-flight calls are aborted.
+ * Access to the platform for the duration of 1 callback, in the spirit of remotable's `RemoteScope`.
+ * Calls made after the callback returned fail with `scope_closed`, and in-flight calls are aborted.
  */
-export interface RequestScope {
+export interface Scope {
+  /** Correlation id of the scope (not a credential). */
   readonly id: string;
-  /** Aborts when the Kibana request is aborted or the scope closes. */
+  /** `request` for route callbacks, `background` for lifecycle and event callbacks. */
+  readonly kind: ScopeKind;
+  /** Aborts when the end user request is aborted, the deadline passes, or the scope closes. */
   readonly signal: AbortSignal;
-  /** Kibana request id, for log correlation. */
-  readonly requestId?: string;
-  /** Space id of the request, when known. */
-  readonly space?: string;
-  /** Minimal identity from the signed scope token; `null` for unauthenticated requests. */
+  /** Epoch milliseconds after which the host has given up on this callback. */
+  readonly deadline: number;
+  /** End user of a request scope; `null` for background scopes and unauthenticated routes. */
   readonly principal: Principal | null;
+  /** Space id. Request scopes only. */
+  readonly space?: string;
+  /** Kibana request id, for log correlation. Request scopes only. */
+  readonly requestId?: string;
+  /** Locale Kibana renders messages in. */
+  readonly locale: string;
   /** License snapshot at dispatch; present when the plugin needs `licensing`. */
   readonly license?: LicenseSnapshot;
+  /** Logger whose records carry this scope's id. */
   readonly logger: Logger;
   readonly elasticsearch: {
     readonly access: ElasticsearchAccess;
+    /** Fails with `not_available` in a background scope. */
     readonly asCurrentUser: ElasticsearchClient;
+    /** Needs the `elasticsearch.internalUser` permission in the manifest. */
     readonly asInternalUser: ElasticsearchClient;
   };
+  /** identity: fails with `not_available` in a background scope. */
   readonly identity: { getCurrentUser(): Promise<CurrentUser | null> };
   readonly licensing: { getLicense(): Promise<LicenseSnapshot> };
 }
@@ -77,7 +100,7 @@ export interface LocalValidator<T = unknown> {
 
 export type RouteHandler<P = any, Q = any, B = any> = (
   request: SdkRequest & { params: P; query: Q; body: B },
-  scope: RequestScope,
+  scope: Scope,
   response: ResponseFactory
 ) => Promise<SdkResponse>;
 
@@ -93,12 +116,18 @@ export interface RouteImplementation<P = any, Q = any, B = any> {
 /** What `setup` returns: implementations keyed by the ids declared in the manifest. */
 export interface PluginImplementation {
   routes?: Record<string, RouteImplementation | RouteHandler>;
+  /** Receives the events listed in `manifest.events`, each in a background scope. */
+  onEvent?(event: SdkEvent, scope: Scope): Promise<void> | void;
 }
 
 export interface PluginDefinition<TConfig = unknown> {
   manifest: PluginManifest;
-  /** Runs once in the plugin process, after the host delivered config. */
-  setup(sdk: PluginSdk<TConfig>): PluginImplementation | Promise<PluginImplementation>;
+  /** Runs once per process, at the first init, after the host delivered config. No host calls. */
+  setup(sdk: PluginSetupSdk<TConfig>): PluginImplementation | Promise<PluginImplementation>;
+  /** Runs in a background scope each time a host has initialized the plugin. Must be idempotent. */
+  start?(scope: Scope): Promise<void> | void;
+  /** Runs in a background scope when a host stops using the plugin. */
+  stop?(scope: Scope): Promise<void> | void;
 }
 
 /** Identity function that gives type inference for a plugin definition. */

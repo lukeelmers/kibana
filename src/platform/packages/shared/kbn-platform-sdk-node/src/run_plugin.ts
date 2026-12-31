@@ -14,18 +14,29 @@ import {
   PROTOCOL_VERSION,
   PlatformSdkError,
   SDK_ENV,
+  SDK_HEADERS,
   toErrorEnvelope,
-  type LogRecord,
-  type PluginDefinition,
+  type PluginOperationId,
   type ReadyLine,
 } from '@kbn/platform-sdk';
+import { bearerValue } from './auth';
+import type { PluginDefinition } from './define_plugin';
 import { HttpHostTransport } from './host_transport';
-import { stdoutLogSink, type LogSink } from './logger';
+import { stdoutLogSink } from './logger';
 import { PluginRuntime } from './runtime';
-import { bearerToken, signToken } from './token';
 
-/** Largest JSON body the callback server accepts (Kibana's own default route limit is 1 MiB). */
+/**
+ * Largest callback body this server reads. A route callback carries the end user's body, which
+ * Kibana already limited to the route's `options.body.maxBytes` (1 MiB by default).
+ */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+/** Time a shutdown may take before the process exits anyway. */
+const SHUTDOWN_GRACE_MS = 5000;
+
+const ROUTES = new Map<string, PluginOperationId>(
+  Object.values(PLUGIN_OPERATIONS).map((op) => [`${op.method} ${op.path}`, op.operationId])
+);
 
 export interface RunPluginOptions {
   /** Defaults to `process.env`. */
@@ -42,12 +53,17 @@ export interface RunningPlugin {
 
 function readBody(req: Http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length'] ?? 0);
+    if (declared > MAX_BODY_BYTES) {
+      reject(new PlatformSdkError('bad_request', 'request body too large', { statusCode: 413 }));
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
-        reject(new PlatformSdkError('bad_request', 'request body too large'));
+        reject(new PlatformSdkError('bad_request', 'request body too large', { statusCode: 413 }));
         req.destroy();
         return;
       }
@@ -55,12 +71,8 @@ function readBody(req: Http.IncomingMessage): Promise<unknown> {
     });
     req.on('end', () => {
       const text = Buffer.concat(chunks).toString('utf8');
-      if (!text) {
-        resolve(undefined);
-        return;
-      }
       try {
-        resolve(JSON.parse(text));
+        resolve(text ? JSON.parse(text) : undefined);
       } catch {
         reject(new PlatformSdkError('bad_request', 'request body is not valid JSON'));
       }
@@ -79,34 +91,6 @@ function sendJson(res: Http.ServerResponse, statusCode: number, body: unknown) {
   res.end(payload);
 }
 
-/** Sends log records to the host with `logging_v1_write`, batched every 100 ms. */
-function createHostLogSink(transport: HttpHostTransport, pluginId: string, secret: string): LogSink {
-  let buffer: LogRecord[] = [];
-  let timer: NodeJS.Timeout | undefined;
-  const flush = () => {
-    timer = undefined;
-    const records = buffer;
-    buffer = [];
-    const token = signToken({ pluginId }, secret, { ttlSeconds: 60 });
-    transport.call('logging_v1_write', { records }, { token }).catch((error) => {
-      // The host is unreachable: fall back to stdout so records are not lost silently.
-      for (const record of records) stdoutLogSink(record);
-      stdoutLogSink({
-        '@timestamp': new Date().toISOString(),
-        level: 'warn',
-        message: `could not send logs to the host: ${error.message}`,
-      });
-    });
-  };
-  return (record) => {
-    buffer.push(record);
-    if (!timer) {
-      timer = setTimeout(flush, 100);
-      timer.unref();
-    }
-  };
-}
-
 /**
  * Process entry for a plugin running out of process. Starts the callback server
  * (`spec/plugin.openapi.yaml`), prints the readiness line, and handles shutdown:
@@ -118,61 +102,42 @@ export async function runPlugin(
   { env = process.env, standalone = true }: RunPluginOptions = {}
 ): Promise<RunningPlugin> {
   const secret = env[SDK_ENV.secret];
-  if (!secret) {
-    throw new Error(`${SDK_ENV.secret} is required`);
+  if (!secret || secret.length < 32) {
+    throw new Error(`${SDK_ENV.secret} is required (at least 32 characters)`);
   }
-  const transport = new HttpHostTransport(env[SDK_ENV.hostUrl]);
   const pluginId = definition.manifest.id;
-  const logSink =
-    env[SDK_ENV.logTransport] === 'host'
-      ? createHostLogSink(transport, pluginId, secret)
-      : stdoutLogSink;
-
   const runtime = new PluginRuntime({
     definition,
     secret,
-    transport,
-    logSink,
-    onHostUrl: (url) => transport.setBaseUrl(url),
+    transport: new HttpHostTransport(secret),
+    logSink: stdoutLogSink,
+    logToHost: env[SDK_ENV.logTransport] === 'host',
   });
 
   const server = Http.createServer(async (req, res) => {
-    // Aborts the callback when Kibana closes the connection before we answered.
+    // Aborts the callback when the host closes the connection before we answered.
     const controller = new AbortController();
     res.on('close', () => {
       if (!res.writableFinished) controller.abort();
     });
 
-    const method = req.method ?? 'GET';
     const path = (req.url ?? '/').split('?')[0];
+    const operationId = ROUTES.get(`${req.method} ${path}`);
     try {
-      const token = bearerToken(req.headers.authorization);
-      const requireToken = () => {
-        if (!token) throw new PlatformSdkError('unauthorized', 'missing bearer token');
-        return token;
-      };
-
-      if (method === PLUGIN_OPERATIONS.plugin_getHealth.method && path === PLUGIN_OPERATIONS.plugin_getHealth.path) {
-        sendJson(res, 200, runtime.health());
-      } else if (
-        method === PLUGIN_OPERATIONS.plugin_getManifest.method &&
-        path === PLUGIN_OPERATIONS.plugin_getManifest.path
-      ) {
-        sendJson(res, 200, runtime.manifest());
-      } else if (method === PLUGIN_OPERATIONS.plugin_init.method && path === PLUGIN_OPERATIONS.plugin_init.path) {
-        const body = (await readBody(req)) as any;
-        sendJson(res, 200, await runtime.init(body, requireToken()));
-      } else if (
-        method === PLUGIN_OPERATIONS.http_routes_v1_invoke.method &&
-        path === PLUGIN_OPERATIONS.http_routes_v1_invoke.path
-      ) {
-        const body = (await readBody(req)) as any;
-        sendJson(res, 200, await runtime.invokeRoute(body, requireToken(), controller.signal));
-      } else {
-        throw new PlatformSdkError('not_found', `no operation for ${method} ${path}`);
+      if (!operationId) {
+        throw new PlatformSdkError('not_found', `no operation for ${req.method} ${path}`);
       }
+      // Authenticate from the headers before reading any body.
+      if (PLUGIN_OPERATIONS[operationId].auth !== 'none') {
+        runtime.authenticate(bearerValue(req.headers[SDK_HEADERS.authorization]));
+      }
+      const body = req.method === 'POST' ? await readBody(req) : undefined;
+      sendJson(res, 200, await runtime.handle(operationId, body as any, controller.signal));
     } catch (error) {
-      const envelope = toErrorEnvelope(error, { includeStack: runtime.includeStacks });
+      const authenticated = !(error instanceof PlatformSdkError && error.code === 'unauthorized');
+      const envelope = toErrorEnvelope(error, {
+        includeStack: authenticated && runtime.includeStacks,
+      });
       if (envelope.error.code === 'internal_error') {
         runtime.logger.error(error instanceof Error ? error : String(error), { path });
       }
@@ -204,7 +169,7 @@ export async function runPlugin(
       runtime.logger.info(`shutting down (${reason})`);
       close().then(() => process.exit(0));
       // Do not hang forever on stuck connections.
-      setTimeout(() => process.exit(0), 5000).unref();
+      setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS).unref();
     };
     process.once('SIGTERM', () => shutdown('SIGTERM'));
     process.once('SIGINT', () => shutdown('SIGINT'));

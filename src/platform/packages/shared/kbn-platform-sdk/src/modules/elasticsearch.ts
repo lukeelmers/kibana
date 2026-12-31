@@ -7,14 +7,17 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import type { Client } from '@elastic/elasticsearch';
-
 /**
  * elasticsearch@1
  *
  * The wire contract is 1 generic operation, `elasticsearch_v1_request`: the plugin describes an
  * Elasticsearch HTTP request and the host executes it with the scoped (current user) or internal
  * cluster client. This is `proxy` mode. The user's credentials never leave Kibana.
+ *
+ * - `as: currentUser` needs a request scope. In a background scope it fails with `not_available`.
+ * - `as: internalUser` needs the `elasticsearch.internalUser` permission in the manifest (and, for a
+ *   plugin without a Kibana plugin shell, in the operator's allowlist). It runs as the Kibana system
+ *   user, which is PoC-grade: the target design is a restricted credential owned by the plugin.
  *
  * `direct` mode is specified and not implemented: Kibana would grant the plugin a short-lived
  * Elasticsearch credential for the scope and the plugin would call Elasticsearch itself.
@@ -24,7 +27,7 @@ import type { Client } from '@elastic/elasticsearch';
  * existing call sites such as `client.ingest.simulate(...)` stay unchanged.
  */
 
-/** Who the request runs as. `currentUser` requires a scope. */
+/** Who the request runs as. `currentUser` requires a request scope. */
 export type ElasticsearchPrincipal = 'currentUser' | 'internalUser';
 
 /** Tells the plugin how to reach Elasticsearch in a scope. */
@@ -44,10 +47,10 @@ export type ElasticsearchAccess =
 /** Body of `POST /v1/elasticsearch@1/request`. */
 export interface ElasticsearchRequest {
   as: ElasticsearchPrincipal;
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD' | 'PATCH';
+  method: (typeof ELASTICSEARCH_METHODS)[number];
   /** Path including the leading slash, e.g. `/_ingest/pipeline/_simulate`. */
   path: string;
-  /** Query parameters. Values are strings, numbers or booleans. */
+  /** Query parameters. Values are strings, numbers or booleans; the host sends them as strings. */
   querystring?: Record<string, string | number | boolean>;
   /** JSON request body. */
   body?: unknown;
@@ -61,22 +64,21 @@ export interface ElasticsearchRequest {
  * Transport failures (no connection, timeout) are returned as an error envelope with code
  * `upstream_error` or `timeout`.
  */
+export const ELASTICSEARCH_RESPONSE_HEADERS = [
+  'content-type',
+  'warning',
+  'x-elastic-product',
+] as const;
+
+export const ELASTICSEARCH_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'PATCH'] as const;
+
 export interface ElasticsearchResponse {
   statusCode: number;
-  /** Selected response headers (`content-type`, `warning`, `x-elastic-product`). */
+  /** Only these response headers are returned: `content-type`, `warning`, `x-elastic-product`. */
   headers: Record<string, string>;
   /** Parsed JSON body, or a string when the body is not JSON. Absent for HEAD. */
   body?: unknown;
 }
-
-/**
- * The typed client the TypeScript binding exposes. It is the official JS client minus the members
- * that manage connections, which the host owns.
- */
-export type ElasticsearchClient = Omit<
-  Client,
-  'connectionPool' | 'serializer' | 'extend' | 'close' | 'diagnostic' | 'child'
->;
 
 export interface ElasticsearchModule {
   /** The raw operation. */

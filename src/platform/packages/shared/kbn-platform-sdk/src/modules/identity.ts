@@ -13,7 +13,7 @@
  * The current user of a request scope as plain data. Credentials never leave Kibana.
  */
 
-/** The minimal identity carried in the signed scope token. */
+/** The minimal identity of the end user, sent as plain data in a request scope envelope. */
 export interface Principal {
   username: string;
   roles?: string[];
@@ -42,7 +42,7 @@ export interface IdentityModule {
   getCurrentUser(): Promise<CurrentUser | null>;
 }
 
-/** Body of `POST /v1/identity@1/getCurrentUser`. Requires a scope token. */
+/** Body of `POST /v1/identity@1/getCurrentUser`. Requires a request scope. */
 export type IdentityGetCurrentUserRequest = Record<string, never>;
 
 export interface IdentityGetCurrentUserResponse {

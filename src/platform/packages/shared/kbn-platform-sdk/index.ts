@@ -9,14 +9,24 @@
 
 export {
   MODULE_CATALOG,
+  SDK_EVENT_TYPES,
+  SDK_PERMISSIONS,
   createRemoteToken,
-  formatModuleRef,
   getCatalogEntry,
+  ownerOf,
   type CatalogEntry,
   type ModuleDisposition,
   type ModuleStatus,
   type RemoteToken,
 } from './src/catalog';
+
+export {
+  MODULE_VERSION_PATTERN,
+  formatModuleRef,
+  parseModuleVersion,
+  type ModuleVersion,
+  type ParsedModuleVersion,
+} from './src/versions';
 
 export {
   PlatformSdkError,
@@ -30,11 +40,7 @@ export {
   type SdkErrorEnvelope,
 } from './src/errors';
 
-export {
-  validateManifest,
-  type PluginContributions,
-  type PluginManifest,
-} from './src/manifest';
+export { validateManifest, type PluginContributions, type PluginManifest } from './src/manifest';
 
 export { assertJsonSerializable, jsonRoundTrip } from './src/serialization';
 
@@ -45,38 +51,35 @@ export {
   PLUGIN_OPERATIONS,
   PROTOCOL_VERSION,
   SDK_ENV,
+  SDK_HEADERS,
   moduleOperationPath,
+  type CallbackEnvelope,
+  type CallbackHost,
   type HostDescriptor,
   type HostOperationId,
   type HostOperationTypes,
   type OperationDescriptor,
+  type PluginEventsRequest,
+  type PluginEventsResponse,
   type PluginHealthResponse,
   type PluginInitRequest,
   type PluginInitResponse,
+  type PluginLifecycleRequest,
+  type PluginLifecycleResponse,
   type PluginOperationId,
   type PluginOperationTypes,
   type ReadyLine,
-  type SdkTokenClaims,
+  type ScopeEnvelope,
+  type ScopeKind,
+  type SdkEvent,
 } from './src/protocol';
 
-export {
-  definePlugin,
-  type LocalValidator,
-  type PluginDefinition,
-  type PluginImplementation,
-  type PluginSdk,
-  type RequestScope,
-  type RouteHandler,
-  type RouteImplementation,
-} from './src/define_plugin';
-
 export { LOG_LEVELS, type LogLevel, type LogRecord, type Logger } from './src/modules/logging';
-export type {
-  LoggingWriteRequest,
-  LoggingWriteResponse,
-} from './src/modules/logging';
+export type { LoggingWriteRequest, LoggingWriteResponse } from './src/modules/logging';
 export type { ConfigModule, HostInfo } from './src/modules/config';
 export {
+  ALLOWED_RESPONSE_HEADERS,
+  FORWARDED_REQUEST_HEADERS,
   responseFactory,
   type HttpRoutesInvokeRequest,
   type HttpRoutesInvokeResponse,
@@ -88,18 +91,18 @@ export {
   type RouteDeclaration,
   type RouteMethod,
   type RouteSecurity,
-  type ScopeEnvelope,
   type SdkErrorResponseBody,
   type SdkRequest,
   type SdkResponse,
 } from './src/modules/http_routes';
-export type {
-  ElasticsearchAccess,
-  ElasticsearchClient,
-  ElasticsearchModule,
-  ElasticsearchPrincipal,
-  ElasticsearchRequest,
-  ElasticsearchResponse,
+export {
+  ELASTICSEARCH_METHODS,
+  ELASTICSEARCH_RESPONSE_HEADERS,
+  type ElasticsearchAccess,
+  type ElasticsearchModule,
+  type ElasticsearchPrincipal,
+  type ElasticsearchRequest,
+  type ElasticsearchResponse,
 } from './src/modules/elasticsearch';
 export {
   LICENSE_TYPES,
@@ -107,6 +110,7 @@ export {
   type LicenseSnapshot,
   type LicenseStatus,
   type LicenseType,
+  type LicensingChangedEvent,
   type LicensingGetLicenseRequest,
   type LicensingGetLicenseResponse,
   type LicensingModule,

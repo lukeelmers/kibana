@@ -8,7 +8,8 @@
  */
 
 import { Client, ClusterConnectionPool } from '@elastic/elasticsearch';
-import type { ElasticsearchClient, ElasticsearchPrincipal } from '@kbn/platform-sdk';
+import type { ElasticsearchPrincipal } from '@kbn/platform-sdk';
+import type { ElasticsearchClient } from './define_plugin';
 import type { HostTransport } from './host_transport';
 import {
   AS_HEADER,
@@ -38,10 +39,8 @@ export class ProxyElasticsearchClient {
     });
   }
 
-  /** Client acting as `as`, for `scopeId` (omit for unscoped internal user calls). */
-  forScope(as: ElasticsearchPrincipal, scopeId?: string): ElasticsearchClient {
-    return this.client.child({
-      headers: { [AS_HEADER]: as, ...(scopeId ? { [SCOPE_HEADER]: scopeId } : {}) },
-    });
+  /** Client acting as `as` in the scope `scopeId`. */
+  forScope(as: ElasticsearchPrincipal, scopeId: string): ElasticsearchClient {
+    return this.client.child({ headers: { [AS_HEADER]: as, [SCOPE_HEADER]: scopeId } });
   }
 }

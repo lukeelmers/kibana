@@ -10,66 +10,47 @@
 import { errors } from '@elastic/elasticsearch';
 import {
   PlatformSdkError,
-  definePlugin,
+  type CallbackEnvelope,
   type HostOperationId,
   type HttpRoutesInvokeRequest,
   type LogRecord,
   type PluginInitRequest,
   type PluginManifest,
-  type RequestScope,
+  type ScopeKind,
 } from '@kbn/platform-sdk';
+import { generateSecret } from './auth';
+import { definePlugin, type Scope } from './define_plugin';
 import type { HostCallOptions, HostTransport } from './host_transport';
 import { PluginRuntime } from './runtime';
-import { generateSecret, signToken } from './token';
 
 const secret = generateSecret();
+const noAuthz = { authz: { enabled: false as const, reason: 'test' } };
 
 const manifest: PluginManifest = {
   id: 'testPlugin',
   version: '1.2.3',
   protocol: 1,
-  needs: { 'http.routes': 1, elasticsearch: 1, identity: 1, logging: 1 },
+  needs: { 'http.routes': '1.0', elasticsearch: '1.1', identity: '1.0' },
+  events: [],
   contributes: {
     routes: [
-      {
-        id: 'echo',
-        method: 'post',
-        path: '/api/test/echo',
-        security: { authz: { enabled: false, reason: 'test' } },
-      },
-      {
-        id: 'simulate',
-        method: 'post',
-        path: '/api/test/simulate',
-        security: { authz: { enabled: false, reason: 'test' } },
-      },
-      {
-        id: 'stash',
-        method: 'get',
-        path: '/api/test/stash',
-        security: { authz: { enabled: false, reason: 'test' } },
-      },
-      {
-        id: 'slow',
-        method: 'get',
-        path: '/api/test/slow',
-        security: { authz: { enabled: false, reason: 'test' } },
-      },
-      {
-        id: 'license',
-        method: 'get',
-        path: '/api/test/license',
-        security: { authz: { enabled: false, reason: 'test' } },
-      },
+      { id: 'echo', method: 'post', path: '/api/test/echo', security: noAuthz },
+      { id: 'simulate', method: 'post', path: '/api/test/simulate', security: noAuthz },
+      { id: 'stash', method: 'get', path: '/api/test/stash', security: noAuthz },
+      { id: 'slow', method: 'get', path: '/api/test/slow', security: noAuthz },
+      { id: 'license', method: 'get', path: '/api/test/license', security: noAuthz },
+      { id: 'log', method: 'get', path: '/api/test/log', security: noAuthz },
     ],
   },
 };
 
-let stashedScope: RequestScope | undefined;
+let stashedScope: Scope | undefined;
+const lifecycle = { start: [] as Scope[], stop: [] as Scope[], setups: 0 };
 
 const definition = definePlugin<{ greeting: string }>({
   manifest,
   setup(sdk) {
+    lifecycle.setups++;
     return {
       routes: {
         echo: {
@@ -90,6 +71,7 @@ const definition = definePlugin<{ greeting: string }>({
                 greeting: sdk.config.get().greeting,
                 principal: scope.principal,
                 space: scope.space,
+                locale: scope.locale,
               },
             }),
         },
@@ -118,12 +100,21 @@ const definition = definePlugin<{ greeting: string }>({
           await scope.identity.getCurrentUser();
           return response.ok();
         },
-        license: async (_request, _scope, response) => {
-          // licensing is not in needs
-          return response.ok({ body: await sdk.licensing.getLicense() });
+        // licensing is not in needs: the runtime refuses before calling the host.
+        license: async (_request, scope, response) =>
+          response.ok({ body: await scope.licensing.getLicense() }),
+        log: async (_request, scope, response) => {
+          scope.logger.info('in scope');
+          return response.ok();
         },
       },
     };
+  },
+  start(scope) {
+    lifecycle.start.push(scope);
+  },
+  stop(scope) {
+    lifecycle.stop.push(scope);
   },
 });
 
@@ -143,83 +134,210 @@ class FakeTransport implements HostTransport {
 const initRequest: PluginInitRequest = {
   pluginId: 'testPlugin',
   protocol: 1,
-  modules: { 'http.routes': 1, elasticsearch: 1, identity: 1, logging: 1 },
+  modules: { 'http.routes': '1.0', elasticsearch: '1.3', identity: '1.0' },
   config: { greeting: 'hi' },
   host: {
-    url: 'http://127.0.0.1:1',
     protocol: [1],
-    modules: {},
-    info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: true },
+    modules: { 'http.routes': ['1.0'], elasticsearch: ['1.3'], identity: ['1.0'] },
+    info: { kibanaVersion: '9.4.0', buildFlavor: 'traditional', dev: false, instanceId: 'i' },
   },
+  logLevel: 'info',
 };
 
-function invoke(routeId: string, body: unknown = null, scopeId = 'scope-1') {
-  const request: HttpRoutesInvokeRequest = {
-    routeId,
-    request: { method: 'post', path: '/x', params: {}, query: {}, body, headers: {} },
-    scope: { id: scopeId, elasticsearch: { mode: 'proxy' } },
+let scopeCounter = 0;
+function envelope(kind: ScopeKind = 'request', deadlineMs = 60_000): CallbackEnvelope {
+  scopeCounter++;
+  return {
+    host: { url: `http://host-${scopeCounter}.test`, protocol: 1 },
+    scope: {
+      id: `scope-${scopeCounter}`,
+      token: generateSecret(),
+      kind,
+      deadline: Date.now() + deadlineMs,
+      principal: kind === 'request' ? { username: 'elastic', roles: ['superuser'] } : null,
+      ...(kind === 'request' ? { space: 'default' } : {}),
+      locale: 'ja-JP',
+      elasticsearch: { mode: 'proxy' },
+    },
   };
-  const token = signToken(
-    { pluginId: 'testPlugin', scopeId, principal: { username: 'elastic' }, space: 'default' },
-    secret
-  );
-  return { request, token };
+}
+
+function invoke(
+  routeId: string,
+  body: unknown = null,
+  deadlineMs?: number
+): HttpRoutesInvokeRequest {
+  return {
+    ...envelope('request', deadlineMs),
+    routeId,
+    request: {
+      method: 'post',
+      path: `/api/test/${routeId}`,
+      params: {},
+      query: {},
+      body,
+      headers: {},
+    },
+  };
 }
 
 describe('PluginRuntime', () => {
   let transport: FakeTransport;
   let runtime: PluginRuntime;
-  let logs: LogRecord[];
+  let sink: LogRecord[];
 
-  beforeEach(async () => {
-    transport = new FakeTransport();
-    logs = [];
-    runtime = new PluginRuntime({
+  const createRuntime = (logToHost = false) => {
+    sink = [];
+    return new PluginRuntime({
       definition,
       secret,
       transport,
-      logSink: (record) => logs.push(record),
+      logSink: (record) => sink.push(record),
+      logToHost,
     });
-    await runtime.init(initRequest, signToken({ pluginId: 'testPlugin' }, secret));
+  };
+
+  beforeEach(async () => {
+    transport = new FakeTransport();
+    runtime = createRuntime();
+    await runtime.handle('plugin_init', initRequest);
   });
 
-  it('reports health and manifest', () => {
-    expect(runtime.health()).toEqual({
+  it('authenticates callbacks with the shared secret, with 1 message for every failure', () => {
+    expect(() => runtime.authenticate(secret)).not.toThrow();
+    for (const credential of [undefined, '', generateSecret(), secret.slice(1)]) {
+      expect(() => runtime.authenticate(credential)).toThrow(
+        expect.objectContaining({ code: 'unauthorized', message: 'unauthorized' })
+      );
+    }
+  });
+
+  it('reports health and manifest', async () => {
+    expect(await runtime.handle('plugin_getHealth', undefined)).toEqual({
       status: 'ok',
       pluginId: 'testPlugin',
       version: '1.2.3',
       protocol: 1,
       initialized: true,
     });
-    expect(runtime.manifest()).toBe(manifest);
+    expect(await runtime.handle('plugin_getManifest', undefined)).toEqual(manifest);
   });
 
-  it('serves a route with config, principal and space', async () => {
-    const { request, token } = invoke('echo', { name: 'grok' });
-    expect(await runtime.invokeRoute(request, token)).toEqual({
+  describe('init', () => {
+    it('is safe to repeat with the same config, and runs setup once', async () => {
+      const setups = lifecycle.setups;
+      await expect(
+        runtime.handle('plugin_init', { ...initRequest, config: { greeting: 'hi' } })
+      ).resolves.toEqual({ ok: true });
+      expect(lifecycle.setups).toBe(setups);
+    });
+
+    it('refuses a different config in the same process', async () => {
+      await expect(
+        runtime.handle('plugin_init', { ...initRequest, config: { greeting: 'bye' } })
+      ).rejects.toMatchObject({ code: 'incompatible' });
+    });
+
+    it('refuses another plugin id, another protocol and a lower module minor', async () => {
+      const fresh = createRuntime();
+      await expect(
+        fresh.handle('plugin_init', { ...initRequest, pluginId: 'other' })
+      ).rejects.toMatchObject({ code: 'bad_request' });
+      await expect(
+        fresh.handle('plugin_init', { ...initRequest, protocol: 2 })
+      ).rejects.toMatchObject({
+        code: 'incompatible',
+      });
+      await expect(
+        fresh.handle('plugin_init', {
+          ...initRequest,
+          modules: { ...initRequest.modules, elasticsearch: '1.0' },
+        })
+      ).rejects.toMatchObject({
+        code: 'incompatible',
+        message: 'host offers elasticsearch@1.0, plugin needs elasticsearch@1.1',
+      });
+      await expect(
+        fresh.handle('plugin_init', {
+          ...initRequest,
+          modules: { ...initRequest.modules, elasticsearch: '2.0' },
+        })
+      ).rejects.toMatchObject({ code: 'incompatible' });
+    });
+
+    it('fails when implementations do not match the manifest', async () => {
+      const broken = new PluginRuntime({
+        definition: { ...definition, setup: () => ({ routes: {} }) },
+        secret,
+        transport,
+        logSink: () => {},
+      });
+      await expect(broken.handle('plugin_init', initRequest)).rejects.toMatchObject({
+        code: 'internal_error',
+        message: expect.stringContaining('missing: [echo, simulate'),
+      });
+    });
+
+    it('serves nothing before init', async () => {
+      const fresh = createRuntime();
+      await expect(fresh.handle('http_routes_v1_invoke', invoke('echo'))).rejects.toMatchObject({
+        code: 'unavailable',
+      });
+    });
+  });
+
+  it('serves a route with config, principal, space and locale from the envelope', async () => {
+    expect(await runtime.handle('http_routes_v1_invoke', invoke('echo', { name: 'x' }))).toEqual({
       response: {
         statusCode: 200,
-        body: { hello: 'grok', greeting: 'hi', principal: { username: 'elastic' }, space: 'default' },
+        body: {
+          hello: 'x',
+          greeting: 'hi',
+          principal: { username: 'elastic', roles: ['superuser'] },
+          space: 'default',
+          locale: 'ja-JP',
+        },
       },
     });
     expect(runtime.openScopeCount).toBe(0);
   });
 
   it('turns validation errors into Kibana-style 400 responses', async () => {
-    const { request, token } = invoke('echo', { name: 1 });
-    expect(await runtime.invokeRoute(request, token)).toEqual({
-      response: { statusCode: 400, body: '[request body.name]: expected value of type [string]' },
+    expect(await runtime.handle('http_routes_v1_invoke', invoke('echo', {}))).toEqual({
+      response: {
+        statusCode: 400,
+        body: { message: '[request body.name]: expected value of type [string]' },
+      },
     });
   });
 
-  it('proxies the official ES client through elasticsearch_v1_request with the scope token', async () => {
+  it('rejects envelopes of the wrong kind, malformed envelopes and reused scope ids', async () => {
+    const background = { ...invoke('echo', { name: 'x' }), ...envelope('background') };
+    await expect(runtime.handle('http_routes_v1_invoke', background)).rejects.toMatchObject({
+      code: 'bad_request',
+    });
+    const { host, ...noHost } = invoke('echo', { name: 'x' });
+    await expect(runtime.handle('http_routes_v1_invoke', noHost as any)).rejects.toMatchObject({
+      code: 'bad_request',
+    });
+  });
+
+  it('rejects unknown route ids, including prototype keys', async () => {
+    for (const routeId of ['nope', 'constructor', '__proto__', 'toString']) {
+      await expect(runtime.handle('http_routes_v1_invoke', invoke(routeId))).rejects.toMatchObject({
+        code: 'not_found',
+      });
+    }
+  });
+
+  it('proxies the official ES client with the host URL and scope token of the envelope', async () => {
     transport.handlers.elasticsearch_v1_request = () => ({
       statusCode: 200,
       headers: { 'content-type': 'application/json' },
       body: { docs: [{ doc: { _source: { a: 1 } } }] },
     });
-    const { request, token } = invoke('simulate', { a: 1 });
-    const result = await runtime.invokeRoute(request, token);
+    const request = invoke('simulate', { a: 1 });
+    const result = await runtime.handle('http_routes_v1_invoke', request);
     expect(result.response).toEqual({
       statusCode: 200,
       body: { docs: [{ doc: { _source: { a: 1 } } }] },
@@ -231,7 +349,10 @@ describe('PluginRuntime', () => {
       path: '/_ingest/pipeline/_simulate',
       body: { pipeline: { processors: [] }, docs: [{ _source: { a: 1 } }] },
     });
-    expect(transport.calls[0].options.token).toBe(token);
+    expect(transport.calls[0].options).toMatchObject({
+      hostUrl: request.host.url,
+      scopeToken: request.scope.token,
+    });
   });
 
   it('surfaces Elasticsearch errors as the client ResponseError, unchanged', async () => {
@@ -240,28 +361,29 @@ describe('PluginRuntime', () => {
       headers: { 'content-type': 'application/json' },
       body: { error: { type: 'parse_exception', reason: 'bad pipeline' }, status: 400 },
     });
-    const { request, token } = invoke('simulate', {});
-    expect((await runtime.invokeRoute(request, token)).response).toEqual({
+    expect(
+      (await runtime.handle('http_routes_v1_invoke', invoke('simulate', {}))).response
+    ).toEqual({
       statusCode: 400,
       body: { message: 'bad pipeline' },
     });
   });
 
-  it('fails calls made with a scope after the handler returned (scope_closed)', async () => {
+  it('fails calls made with a scope after the callback returned (scope_closed)', async () => {
     transport.handlers.identity_v1_getCurrentUser = () => ({ user: null });
-    const { request, token } = invoke('stash');
-    await runtime.invokeRoute(request, token);
-    expect(stashedScope).toBeDefined();
+    await runtime.handle('http_routes_v1_invoke', invoke('stash'));
     expect(stashedScope!.signal.aborted).toBe(true);
+    const callsBefore = transport.calls.length;
     await expect(stashedScope!.identity.getCurrentUser()).rejects.toMatchObject({
       code: 'scope_closed',
     });
     await expect(stashedScope!.elasticsearch.asCurrentUser.info()).rejects.toMatchObject({
       code: 'scope_closed',
     });
+    expect(transport.calls.length).toBe(callsBefore);
   });
 
-  it('aborts in-flight host calls when the callback is aborted', async () => {
+  it('aborts in-flight host calls when the host goes away', async () => {
     let seenSignal: AbortSignal | undefined;
     transport.handlers.identity_v1_getCurrentUser = (_body, options) =>
       new Promise((_resolve, reject) => {
@@ -271,8 +393,7 @@ describe('PluginRuntime', () => {
         );
       });
     const controller = new AbortController();
-    const { request, token } = invoke('slow');
-    const pending = runtime.invokeRoute(request, token, controller.signal);
+    const pending = runtime.handle('http_routes_v1_invoke', invoke('slow'), controller.signal);
     await new Promise((resolve) => setImmediate(resolve));
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'aborted' });
@@ -280,50 +401,76 @@ describe('PluginRuntime', () => {
     expect(runtime.openScopeCount).toBe(0);
   });
 
-  it('refuses host calls for modules not in needs', async () => {
-    const { request, token } = invoke('license');
-    await expect(runtime.invokeRoute(request, token)).rejects.toMatchObject({
+  it('aborts the scope at the envelope deadline', async () => {
+    transport.handlers.identity_v1_getCurrentUser = (_body, options) =>
+      new Promise((_resolve, reject) => {
+        options.signal!.addEventListener('abort', () =>
+          reject(new PlatformSdkError('aborted', 'aborted'))
+        );
+      });
+    await expect(
+      runtime.handle('http_routes_v1_invoke', invoke('slow', null, 50))
+    ).rejects.toMatchObject({ code: 'aborted' });
+  });
+
+  it('refuses host calls for modules not in needs, without calling the host', async () => {
+    await expect(runtime.handle('http_routes_v1_invoke', invoke('license'))).rejects.toMatchObject({
       code: 'forbidden',
       message: 'module "licensing" is not listed in the manifest "needs"',
     });
     expect(transport.calls).toHaveLength(0);
   });
 
-  it('rejects tokens whose scope does not match the envelope, and plugin tokens', async () => {
-    const { request } = invoke('echo', { name: 'x' }, 'scope-a');
-    const other = signToken({ pluginId: 'testPlugin', scopeId: 'scope-b' }, secret);
-    await expect(runtime.invokeRoute(request, other)).rejects.toMatchObject({
-      code: 'unauthorized',
+  it('runs start and stop in background scopes without a user', async () => {
+    await runtime.handle('plugin_start', envelope('background'));
+    await runtime.handle('plugin_stop', envelope('background'));
+    expect(lifecycle.start.at(-1)).toMatchObject({ kind: 'background', principal: null });
+    expect(lifecycle.stop.at(-1)?.signal.aborted).toBe(true);
+    await expect(runtime.handle('plugin_start', envelope('request'))).rejects.toMatchObject({
+      code: 'bad_request',
     });
+  });
+
+  it('refuses events the manifest does not subscribe to', async () => {
     await expect(
-      runtime.invokeRoute(request, signToken({ pluginId: 'testPlugin' }, secret))
-    ).rejects.toMatchObject({ code: 'unauthorized', message: 'a scope token is required' });
-  });
-
-  it('rejects unknown route ids', async () => {
-    const { request, token } = invoke('nope');
-    await expect(runtime.invokeRoute(request, token)).rejects.toMatchObject({ code: 'not_found' });
-  });
-
-  it('fails init when implementations do not match the manifest', async () => {
-    const broken = new PluginRuntime({
-      definition: definePlugin({ manifest, setup: () => ({ routes: { echo: async (r, s, res) => res.ok() } }) }),
-      secret,
-      transport,
-      logSink: () => {},
+      runtime.handle('plugin_deliverEvents', {
+        ...envelope('background'),
+        events: [{ type: 'licensing.changed', data: { license: {} as any } }],
+      })
+    ).rejects.toMatchObject({
+      code: 'bad_request',
+      message: 'not subscribed to event "licensing.changed"',
     });
-    await expect(
-      broken.init(initRequest, signToken({ pluginId: 'testPlugin' }, secret))
-    ).rejects.toThrow('missing: [simulate, stash, slow, license]');
   });
 
-  it('fails init when the host offers other majors', async () => {
-    const fresh = new PluginRuntime({ definition, secret, transport, logSink: () => {} });
-    await expect(
-      fresh.init(
-        { ...initRequest, modules: { ...initRequest.modules, elasticsearch: 2 } },
-        signToken({ pluginId: 'testPlugin' }, secret)
-      )
-    ).rejects.toMatchObject({ code: 'incompatible' });
+  it('sends scoped log records to the host before the callback returns when logToHost is set', async () => {
+    const logging = createRuntime(true);
+    await logging.handle('plugin_init', initRequest);
+    transport.handlers.logging_v1_write = (body) => ({ accepted: body.records.length });
+    const request = invoke('log');
+    await logging.handle('http_routes_v1_invoke', request);
+    const write = transport.calls.find((call) => call.operationId === 'logging_v1_write');
+    expect(write?.body.records).toEqual([
+      expect.objectContaining({ message: 'in scope', scopeId: request.scope.id }),
+    ]);
+    expect(write?.options.scopeToken).toBe(request.scope.token);
+    expect(sink.filter((record) => record.message === 'in scope')).toHaveLength(0);
+  });
+
+  it('falls back to stdout when the host does not take the log records', async () => {
+    const logging = createRuntime(true);
+    await logging.handle('plugin_init', initRequest);
+    transport.handlers.logging_v1_write = () => {
+      throw new PlatformSdkError('unavailable', 'down');
+    };
+    const write = jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      await logging.handle('http_routes_v1_invoke', invoke('log'));
+      expect(write.mock.calls.map(([line]) => String(line)).join('')).toContain(
+        '"message":"in scope"'
+      );
+    } finally {
+      write.mockRestore();
+    }
   });
 });

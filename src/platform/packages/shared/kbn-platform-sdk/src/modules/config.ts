@@ -10,10 +10,11 @@
 /**
  * config@1
  *
- * The host delivers the plugin's validated configuration once, in the `plugin_init` callback.
+ * The host delivers the plugin's validated configuration in the `plugin_init` callback.
  * Kibana validates it before delivery: with the plugin's own config schema for plugins that keep a
  * Kibana plugin shell, and against `manifest.config` (JSON Schema) for shell-less remotes.
- * Configuration does not change while the process runs; a change requires a restart.
+ * Configuration does not change while the process runs; a change requires a restart. A repeated
+ * init (reconnect, second Kibana) must carry the same configuration.
  */
 
 export interface ConfigModule<TConfig = unknown> {
@@ -25,8 +26,10 @@ export interface ConfigModule<TConfig = unknown> {
 export interface HostInfo {
   /** The Kibana version, e.g. `9.4.0`. */
   kibanaVersion: string;
-  /** Kibana build flavor, e.g. `traditional` or `serverless`. */
-  buildFlavor: string;
+  /** Kibana build flavor. */
+  buildFlavor: 'traditional' | 'serverless';
   /** `true` when Kibana runs in development mode. Enables stacks in error envelopes. */
   dev: boolean;
+  /** Id of this Kibana instance (its server UUID). Several Kibanas may share 1 plugin process. */
+  instanceId: string;
 }

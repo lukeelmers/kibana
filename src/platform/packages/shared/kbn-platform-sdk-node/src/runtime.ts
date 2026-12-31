@@ -11,28 +11,39 @@ import {
   HOST_OPERATIONS,
   PROTOCOL_VERSION,
   PlatformSdkError,
+  getCatalogEntry,
+  parseModuleVersion,
   responseFactory,
+  type CallbackEnvelope,
   type HostInfo,
   type HostOperationId,
   type HostOperationTypes,
   type HttpRoutesInvokeRequest,
   type HttpRoutesInvokeResponse,
-  type LocalValidator,
-  type PluginDefinition,
+  type LogRecord,
+  type PluginEventsRequest,
+  type PluginEventsResponse,
   type PluginHealthResponse,
-  type PluginImplementation,
   type PluginInitRequest,
   type PluginInitResponse,
+  type PluginLifecycleRequest,
+  type PluginLifecycleResponse,
   type PluginManifest,
-  type PluginSdk,
-  type RequestScope,
-  type RouteImplementation,
+  type PluginOperationId,
+  type PluginOperationTypes,
   type SdkResponse,
 } from '@kbn/platform-sdk';
+import { credentialsMatch } from './auth';
+import type {
+  LocalValidator,
+  PluginDefinition,
+  PluginImplementation,
+  RouteImplementation,
+  Scope,
+} from './define_plugin';
 import { ProxyElasticsearchClient, type ProxyCallContext } from './elasticsearch_client';
 import type { HostTransport } from './host_transport';
-import { createJsonLogger, type JsonLogger, type LogSink } from './logger';
-import { signToken, verifyToken } from './token';
+import { createJsonLogger, stdoutLogSink, type JsonLogger, type LogSink } from './logger';
 
 /** Kibana's validation namespaces, so 400 messages match Kibana's own router. */
 const VALIDATION_NAMESPACES = {
@@ -44,25 +55,33 @@ const VALIDATION_NAMESPACES = {
 /** How many closed scope ids to remember, to answer `scope_closed` instead of "unknown scope". */
 const CLOSED_SCOPE_MEMORY = 1000;
 
+/** With `logToHost`, a scope's queued records are sent early once this many are waiting. */
+const LOG_BATCH_SIZE = 50;
+
 interface ScopeState {
+  hostUrl: string;
   token: string;
   controller: AbortController;
+  /** Records waiting for `logging_v1_write` (only with `logToHost`). */
+  logs: LogRecord[];
 }
 
 export interface PluginRuntimeOptions {
   definition: PluginDefinition<any>;
-  /** Shared secret for this plugin, used to verify incoming tokens and sign plugin tokens. */
+  /** Shared secret for this plugin: verified on callbacks, sent on host calls. */
   secret: string;
   transport: HostTransport;
+  /** Receives records produced outside a scope, and every record unless `logToHost` is set. */
   logSink: LogSink;
-  /** Called with `host.url` from `plugin_init`, e.g. to point an HTTP transport at the host. */
-  onHostUrl?: (url: string) => void;
+  /** Send records produced in a scope to the host with `logging_v1_write` (url placement). */
+  logToHost?: boolean;
 }
 
 /**
- * Transport-independent plugin runtime. It verifies tokens, runs `setup` at init, dispatches route
- * callbacks, and manages the plugin side of scopes. `runPlugin` puts an HTTP server in front of it;
- * the host's in-process backend calls it directly.
+ * Transport-independent plugin runtime. It authenticates callbacks, runs `setup` at the first init,
+ * dispatches callbacks, and manages the plugin side of scopes. It keeps no host address: every host
+ * call uses the host URL and scope token of the callback it is made for. `runPlugin` puts an HTTP
+ * server in front of it; the host's in-process backend calls it directly.
  */
 export class PluginRuntime {
   public readonly logger: JsonLogger;
@@ -71,13 +90,13 @@ export class PluginRuntime {
   private readonly scopes = new Map<string, ScopeState>();
   private readonly closedScopes = new Set<string>();
   private implementation?: PluginImplementation;
-  private initializing?: Promise<void>;
+  private setupPromise?: Promise<void>;
+  private initConfig?: { json: string };
   private hostInfo?: HostInfo;
-  private cachedPluginToken?: { token: string; expiresAt: number };
 
   constructor(private readonly options: PluginRuntimeOptions) {
     this.manifestData = options.definition.manifest;
-    this.logger = createJsonLogger({ sink: options.logSink });
+    this.logger = createJsonLogger({ sink: (record) => this.routeLogRecord(record) });
     this.es = new ProxyElasticsearchClient(options.transport, (scopeId) =>
       this.callContext(scopeId)
     );
@@ -85,6 +104,61 @@ export class PluginRuntime {
 
   public get pluginId() {
     return this.manifestData.id;
+  }
+
+  /** Whether error envelopes should carry stacks (host in dev mode). */
+  public get includeStacks() {
+    return this.hostInfo?.dev === true;
+  }
+
+  /** Number of open scopes, for tests and diagnostics. */
+  public get openScopeCount() {
+    return this.scopes.size;
+  }
+
+  /**
+   * Checks the bearer credential of a callback. Runs before the body is read. Every failure has the
+   * same message, so a caller learns nothing about why.
+   */
+  authenticate(credential: string | undefined) {
+    if (!credentialsMatch(credential, this.options.secret)) {
+      throw new PlatformSdkError('unauthorized', 'unauthorized');
+    }
+  }
+
+  /** Runs 1 plugin operation. The caller has already called `authenticate` (except for health). */
+  async handle<K extends PluginOperationId>(
+    operationId: K,
+    body: PluginOperationTypes[K]['request'],
+    signal?: AbortSignal
+  ): Promise<PluginOperationTypes[K]['response']> {
+    switch (operationId) {
+      case 'plugin_getHealth':
+        return this.health() as PluginOperationTypes[K]['response'];
+      case 'plugin_getManifest':
+        return this.manifestData as PluginOperationTypes[K]['response'];
+      case 'plugin_init':
+        return (await this.init(body as PluginInitRequest)) as PluginOperationTypes[K]['response'];
+      case 'plugin_start':
+      case 'plugin_stop':
+        return (await this.lifecycle(
+          operationId === 'plugin_start' ? 'start' : 'stop',
+          body as PluginLifecycleRequest,
+          signal
+        )) as PluginOperationTypes[K]['response'];
+      case 'plugin_deliverEvents':
+        return (await this.deliverEvents(
+          body as PluginEventsRequest,
+          signal
+        )) as PluginOperationTypes[K]['response'];
+      case 'http_routes_v1_invoke':
+        return (await this.invokeRoute(
+          body as HttpRoutesInvokeRequest,
+          signal
+        )) as PluginOperationTypes[K]['response'];
+      default:
+        throw new PlatformSdkError('not_found', `unknown operation ${operationId}`);
+    }
   }
 
   health(): PluginHealthResponse {
@@ -97,62 +171,63 @@ export class PluginRuntime {
     };
   }
 
-  manifest(): PluginManifest {
-    return this.manifestData;
-  }
-
-  /** Whether error envelopes should carry stacks (host in dev mode). */
-  public get includeStacks() {
-    return this.hostInfo?.dev === true;
-  }
-
-  async init(request: PluginInitRequest, token: string): Promise<PluginInitResponse> {
-    verifyToken(token, this.options.secret, { pluginId: this.pluginId });
-    if (request.pluginId !== this.pluginId) {
-      throw new PlatformSdkError('bad_request', `init is for "${request.pluginId}", not "${this.pluginId}"`);
+  /**
+   * Negotiation and config delivery. Safe to repeat: every init applies its host info and log
+   * level; `setup` runs once, at the first init. A repeated init must carry the same config.
+   */
+  async init(request: PluginInitRequest): Promise<PluginInitResponse> {
+    if (request?.pluginId !== this.pluginId) {
+      throw new PlatformSdkError(
+        'bad_request',
+        `init is for "${request?.pluginId}", not "${this.pluginId}"`
+      );
     }
     if (request.protocol !== PROTOCOL_VERSION) {
       throw new PlatformSdkError('incompatible', `protocol ${request.protocol} is not supported`);
     }
-    for (const [name, major] of Object.entries(this.manifestData.needs)) {
-      if (request.modules[name] !== major) {
+    for (const [name, needed] of Object.entries(this.manifestData.needs)) {
+      const offered = Object.hasOwn(request.modules ?? {}, name)
+        ? request.modules[name]
+        : undefined;
+      if (!satisfies(offered, needed)) {
         throw new PlatformSdkError(
           'incompatible',
-          `host offers ${name}@${request.modules[name] ?? 'none'}, plugin needs ${name}@${major}`
+          `host offers ${name}@${offered ?? 'none'}, plugin needs ${name}@${needed}`
         );
       }
     }
 
-    // Init is idempotent: a host that reconnects (url placement) may call it again.
-    if (!this.initializing) {
-      this.initializing = this.runSetup(request).catch((error) => {
-        this.initializing = undefined;
-        throw error;
-      });
+    const configJson = stableStringify(request.config ?? {});
+    if (this.initConfig && this.initConfig.json !== configJson) {
+      throw new PlatformSdkError(
+        'incompatible',
+        'init carries a different config than the one this process was set up with; restart the process to change config'
+      );
     }
-    await this.initializing;
-    return { ok: true };
-  }
-
-  private async runSetup(request: PluginInitRequest) {
     this.hostInfo = request.host.info;
-    this.options.onHostUrl?.(request.host.url);
     if (request.logLevel) {
       this.logger.setLevel(request.logLevel);
     }
 
-    const sdk: PluginSdk<unknown> = {
+    if (!this.setupPromise) {
+      this.initConfig = { json: configJson };
+      this.setupPromise = this.runSetup(request).catch((error) => {
+        this.setupPromise = undefined;
+        this.initConfig = undefined;
+        throw error;
+      });
+    }
+    await this.setupPromise;
+    return { ok: true };
+  }
+
+  private async runSetup(request: PluginInitRequest) {
+    const implementation = await this.options.definition.setup({
       manifest: this.manifestData,
       host: request.host.info,
       logger: this.logger,
       config: { get: () => request.config },
-      licensing: {
-        getLicense: async () => (await this.callHost('licensing_v1_getLicense', {})).license,
-      },
-      elasticsearch: { asInternalUser: this.es.forScope('internalUser') },
-    };
-
-    const implementation = await this.options.definition.setup(sdk);
+    });
     const declared = (this.manifestData.contributes.routes ?? []).map((route) => route.id);
     const implemented = Object.keys(implementation.routes ?? {});
     const missing = declared.filter((id) => !implemented.includes(id));
@@ -165,84 +240,146 @@ export class PluginRuntime {
       );
     }
     this.implementation = implementation;
-    this.logger.debug('plugin initialized', { routes: declared.length });
+    this.logger.debug('plugin set up', { routes: declared.length });
   }
 
-  async invokeRoute(
-    request: HttpRoutesInvokeRequest,
-    token: string,
-    signal?: AbortSignal
-  ): Promise<HttpRoutesInvokeResponse> {
-    const claims = verifyToken(token, this.options.secret, {
-      pluginId: this.pluginId,
-      scope: 'required',
-    });
-    if (claims.scopeId !== request.scope.id) {
-      throw new PlatformSdkError('unauthorized', 'token scope does not match the request scope');
-    }
+  private requireImplementation() {
     if (!this.implementation) {
       throw new PlatformSdkError('unavailable', 'plugin is not initialized');
     }
-    const route = this.implementation.routes?.[request.routeId];
-    if (!route) {
-      throw new PlatformSdkError('not_found', `unknown route id "${request.routeId}"`);
+    return this.implementation;
+  }
+
+  private async lifecycle(
+    phase: 'start' | 'stop',
+    request: PluginLifecycleRequest,
+    signal?: AbortSignal
+  ): Promise<PluginLifecycleResponse> {
+    this.requireImplementation();
+    await this.withScope(request, 'background', signal, async (scope) => {
+      await this.options.definition[phase]?.(scope);
+    });
+    return { ok: true };
+  }
+
+  private async deliverEvents(
+    request: PluginEventsRequest,
+    signal?: AbortSignal
+  ): Promise<PluginEventsResponse> {
+    const implementation = this.requireImplementation();
+    const subscribed = this.manifestData.events ?? [];
+    if (!Array.isArray(request?.events)) {
+      throw new PlatformSdkError('bad_request', '"events" must be an array');
     }
-    if (request.scope.elasticsearch.mode !== 'proxy') {
+    await this.withScope(request, 'background', signal, async (scope) => {
+      for (const event of request.events) {
+        if (!subscribed.includes(event?.type)) {
+          throw new PlatformSdkError('bad_request', `not subscribed to event "${event?.type}"`);
+        }
+        await implementation.onEvent?.(event, scope);
+      }
+    });
+    return { ok: true };
+  }
+
+  private async invokeRoute(
+    request: HttpRoutesInvokeRequest,
+    signal?: AbortSignal
+  ): Promise<HttpRoutesInvokeResponse> {
+    const implementation = this.requireImplementation();
+    const route = Object.hasOwn(implementation.routes ?? {}, request?.routeId)
+      ? implementation.routes![request.routeId]
+      : undefined;
+    if (!route) {
+      throw new PlatformSdkError('not_found', `unknown route id "${request?.routeId}"`);
+    }
+    if (request.scope?.elasticsearch?.mode !== 'proxy') {
       throw new PlatformSdkError('not_available', 'elasticsearch direct mode is not implemented');
     }
-
     const { handler, validate } = normalizeRoute(route);
-    const scopeId = request.scope.id;
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    this.scopes.set(scopeId, { token, controller });
 
-    try {
-      let params = request.request.params;
-      let query = request.request.query;
-      let body = request.request.body;
+    return this.withScope(request, 'request', signal, async (scope) => {
+      let { params, query, body } = request.request;
       try {
         params = runValidator(validate?.params, params, VALIDATION_NAMESPACES.params);
         query = runValidator(validate?.query, query, VALIDATION_NAMESPACES.query);
         body = runValidator(validate?.body, body, VALIDATION_NAMESPACES.body);
       } catch (error) {
-        return { response: responseFactory.badRequest({ body: error.message }) };
+        return { response: responseFactory.badRequest({ body: { message: error.message } }) };
       }
-
-      const scope: RequestScope = {
-        id: scopeId,
-        signal: controller.signal,
-        requestId: claims.requestId,
-        space: claims.space,
-        principal: claims.principal ?? null,
-        license: request.scope.license,
-        logger: this.logger.withScope(scopeId),
-        elasticsearch: {
-          access: request.scope.elasticsearch,
-          asCurrentUser: this.es.forScope('currentUser', scopeId),
-          asInternalUser: this.es.forScope('internalUser', scopeId),
-        },
-        identity: {
-          getCurrentUser: async () =>
-            (await this.callHost('identity_v1_getCurrentUser', {}, scopeId)).user,
-        },
-        licensing: {
-          getLicense: async () =>
-            request.scope.license ??
-            (await this.callHost('licensing_v1_getLicense', {}, scopeId)).license,
-        },
-      };
-
       const response: SdkResponse = await handler(
         { ...request.request, params, query, body },
         scope,
         responseFactory
       );
       return { response };
+    });
+  }
+
+  /**
+   * Opens the plugin side of the envelope's scope for the duration of `fn`. The scope's signal aborts
+   * on the caller's signal (the host closed the connection) and at the deadline. Before returning,
+   * queued log records are sent while the host still has the scope open.
+   */
+  private async withScope<T>(
+    envelope: CallbackEnvelope,
+    kind: 'request' | 'background',
+    signal: AbortSignal | undefined,
+    fn: (scope: Scope) => Promise<T>
+  ): Promise<T> {
+    const { host, scope: data } = envelope ?? ({} as CallbackEnvelope);
+    if (
+      typeof host?.url !== 'string' ||
+      typeof data?.id !== 'string' ||
+      typeof data.token !== 'string' ||
+      data.kind !== kind
+    ) {
+      throw new PlatformSdkError('bad_request', `the callback needs a ${kind} scope envelope`);
+    }
+    if (this.scopes.has(data.id)) {
+      throw new PlatformSdkError('bad_request', `scope ${data.id} is already open`);
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const deadlineTimer = setTimeout(onAbort, Math.max(0, data.deadline - Date.now()));
+    const state: ScopeState = { hostUrl: host.url, token: data.token, controller, logs: [] };
+    this.scopes.set(data.id, state);
+
+    const scope: Scope = {
+      id: data.id,
+      kind: data.kind,
+      signal: controller.signal,
+      deadline: data.deadline,
+      principal: data.principal ?? null,
+      ...(data.space !== undefined ? { space: data.space } : {}),
+      ...(data.requestId !== undefined ? { requestId: data.requestId } : {}),
+      locale: data.locale,
+      ...(data.license !== undefined ? { license: data.license } : {}),
+      logger: this.logger.withScope(data.id),
+      elasticsearch: {
+        access: data.elasticsearch,
+        asCurrentUser: this.es.forScope('currentUser', data.id),
+        asInternalUser: this.es.forScope('internalUser', data.id),
+      },
+      identity: {
+        getCurrentUser: async () =>
+          (await this.callHost('identity_v1_getCurrentUser', {}, data.id)).user,
+      },
+      licensing: {
+        getLicense: async () =>
+          data.license ?? (await this.callHost('licensing_v1_getLicense', {}, data.id)).license,
+      },
+    };
+
+    try {
+      return await fn(scope);
     } finally {
+      clearTimeout(deadlineTimer);
       signal?.removeEventListener('abort', onAbort);
-      this.closeScope(scopeId);
+      await this.flushLogs(state);
+      this.closeScope(data.id);
     }
   }
 
@@ -259,54 +396,99 @@ export class PluginRuntime {
     }
   }
 
-  private callContext(scopeId: string | undefined): ProxyCallContext {
-    if (scopeId === undefined) {
-      return { token: this.pluginToken() };
-    }
+  private callContext(scopeId: string): ProxyCallContext {
     const state = this.scopes.get(scopeId);
     if (!state) {
       throw new PlatformSdkError(
         'scope_closed',
         this.closedScopes.has(scopeId)
-          ? `scope ${scopeId} is closed; it cannot be used after the handler returned`
+          ? `scope ${scopeId} is closed; it cannot be used after the callback returned`
           : `scope ${scopeId} is unknown`
       );
     }
-    return { token: state.token, signal: state.controller.signal };
+    return { hostUrl: state.hostUrl, scopeToken: state.token, signal: state.controller.signal };
   }
 
   private async callHost<K extends HostOperationId>(
     operationId: K,
     body: HostOperationTypes[K]['request'],
-    scopeId?: string
+    scopeId: string
   ): Promise<HostOperationTypes[K]['response']> {
     const operation = HOST_OPERATIONS[operationId];
-    if ('module' in operation && this.manifestData.needs[operation.module.name] === undefined) {
-      throw new PlatformSdkError(
-        'forbidden',
-        `module "${operation.module.name}" is not listed in the manifest "needs"`
+    if ('module' in operation) {
+      const { name } = operation.module;
+      if (!getCatalogEntry(name)?.implicit && !Object.hasOwn(this.manifestData.needs, name)) {
+        throw new PlatformSdkError(
+          'forbidden',
+          `module "${name}" is not listed in the manifest "needs"`
+        );
+      }
+    }
+    return this.options.transport.call(operationId, body, this.callContext(scopeId));
+  }
+
+  /** Records produced in an open scope go to the host when `logToHost` is set; others to the sink. */
+  private routeLogRecord(record: LogRecord) {
+    const state = record.scopeId !== undefined ? this.scopes.get(record.scopeId) : undefined;
+    if (!this.options.logToHost || !state) {
+      this.options.logSink(record);
+      return;
+    }
+    state.logs.push(record);
+    if (state.logs.length >= LOG_BATCH_SIZE) {
+      void this.flushLogs(state);
+    }
+  }
+
+  private async flushLogs(state: ScopeState) {
+    if (state.logs.length === 0) return;
+    const records = state.logs;
+    state.logs = [];
+    try {
+      await this.options.transport.call(
+        'logging_v1_write',
+        { records },
+        { hostUrl: state.hostUrl, scopeToken: state.token }
       );
+    } catch (error) {
+      // The host did not take them: keep them on stdout rather than losing them.
+      for (const record of records) stdoutLogSink(record);
+      stdoutLogSink({
+        '@timestamp': new Date().toISOString(),
+        level: 'warn',
+        message: `could not send ${records.length} log records to the host: ${error.message}`,
+      });
     }
-    const context = this.callContext(scopeId);
-    return this.options.transport.call(operationId, body, context);
   }
+}
 
-  /** Short-lived token for unscoped host calls, reused for up to 30 seconds. */
-  private pluginToken() {
-    const now = Date.now();
-    if (!this.cachedPluginToken || this.cachedPluginToken.expiresAt <= now) {
-      this.cachedPluginToken = {
-        token: signToken({ pluginId: this.pluginId }, this.options.secret, { ttlSeconds: 60 }),
-        expiresAt: now + 30_000,
-      };
-    }
-    return this.cachedPluginToken.token;
-  }
+/** `offered` satisfies `needed` when the majors are equal and the offered minor is not lower. */
+function satisfies(offered: string | undefined, needed: string) {
+  const have = parseModuleVersion(offered);
+  const want = parseModuleVersion(needed);
+  return (
+    have !== undefined &&
+    want !== undefined &&
+    have.major === want.major &&
+    have.minor >= want.minor
+  );
+}
 
-  /** Number of open scopes, for tests and diagnostics. */
-  public get openScopeCount() {
-    return this.scopes.size;
+/** JSON with sorted object keys, to compare configs regardless of key order. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
   }
+  if (typeof value === 'object' && value !== null) {
+    const entries = Object.keys(value)
+      .sort()
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key])}`
+      );
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 function normalizeRoute(route: RouteImplementation | RouteImplementation['handler']) {

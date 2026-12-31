@@ -9,6 +9,7 @@
 
 import type { HostInfo } from './modules/config';
 import type {
+  ElasticsearchAccess,
   ElasticsearchRequest,
   ElasticsearchResponse,
 } from './modules/elasticsearch';
@@ -18,35 +19,51 @@ import type {
   IdentityGetCurrentUserResponse,
   Principal,
 } from './modules/identity';
-import type { LicensingGetLicenseRequest, LicensingGetLicenseResponse } from './modules/licensing';
+import type {
+  LicenseSnapshot,
+  LicensingChangedEvent,
+  LicensingGetLicenseRequest,
+  LicensingGetLicenseResponse,
+} from './modules/licensing';
 import type { LogLevel, LoggingWriteRequest, LoggingWriteResponse } from './modules/logging';
 import type { PluginManifest } from './manifest';
+import type { ModuleVersion } from './versions';
 
 /** The wire protocol version. Bumped only for changes to framing, auth or scope semantics. */
 export const PROTOCOL_VERSION = 1 as const;
 
 /**
+ * HTTP headers of the protocol (lower-cased).
+ * - Host to plugin: `authorization: Bearer <shared secret>` on every operation except health.
+ * - Plugin to host: `authorization: Bearer <shared secret>` and `kbn-sdk-scope: <scope token>`.
+ */
+export const SDK_HEADERS = {
+  authorization: 'authorization',
+  scope: 'kbn-sdk-scope',
+} as const;
+
+/**
  * Environment variables a host sets for a plugin process it spawns. A service started
- * independently (url placement) sets them itself; `KBN_SDK_HOST_URL` is also sent in `plugin_init`.
+ * independently (url placement) is configured by its operator with the same names.
+ * The host API address is not here: it travels in every callback envelope.
  */
 export const SDK_ENV = {
-  /** Shared secret for this plugin (base64url, at least 32 bytes of entropy). */
+  /** Shared secret for this plugin (at least 32 characters; a spawned process gets 43 base64url). */
   secret: 'KBN_SDK_SECRET',
-  /** Base URL of the host API, e.g. `http://127.0.0.1:43123`. */
-  hostUrl: 'KBN_SDK_HOST_URL',
   /** Interface the plugin listens on. Defaults to `127.0.0.1`. */
   listenHost: 'KBN_SDK_LISTEN_HOST',
   /** Port the plugin listens on. Defaults to 0 (ephemeral). */
   listenPort: 'KBN_SDK_LISTEN_PORT',
   /** `stdin`: exit when stdin closes (the parent died). Set by hosts that spawn the process. */
   parentWatch: 'KBN_SDK_PARENT_WATCH',
-  /** `stdout` (default) or `host`: where log records go. */
+  /** `stdout` (default) or `host`: where log records produced in a scope go. */
   logTransport: 'KBN_SDK_LOG_TRANSPORT',
 } as const;
 
 /**
- * The readiness line a spawned plugin process prints on stdout once it listens.
- * Every other stdout line is a log record with `type: "log"`.
+ * The readiness line a spawned plugin process prints on stdout once it listens. The host uses the
+ * first stdout line that parses as JSON with `type: "ready"`; `pluginId` and `protocol` must match.
+ * Every other JSON stdout line with `type: "log"` is a log record.
  */
 export interface ReadyLine {
   type: 'ready';
@@ -56,42 +73,73 @@ export interface ReadyLine {
 }
 
 /**
- * Claims of the compact token (JWS, HS256, signed with the plugin's shared secret) carried in
- * `Authorization: Bearer <token>` on every authenticated call in both directions.
- * Scope tokens are minted by the host per callback. Plugin tokens (no `scopeId`) authenticate
- * unscoped calls and are minted by whichever side makes the call.
+ * - `request`: opened for 1 Kibana HTTP request. Has the end user (`principal`), allows
+ *   `as: currentUser`.
+ * - `background`: opened by the host for a callback with no user request (lifecycle, events).
+ *   `principal` is null and user-only operations fail with `not_available`.
  */
-export interface SdkTokenClaims {
-  pluginId: string;
-  scopeId?: string;
-  principal?: Principal | null;
-  /** Space id of the request, when known. */
+export type ScopeKind = 'request' | 'background';
+
+/**
+ * The scope part of every scoped callback. Everything the plugin needs to know about the caller is
+ * plain data here. `token` is opaque authority: echo it in `kbn-sdk-scope` on host calls.
+ */
+export interface ScopeEnvelope {
+  /** Correlation id. Not a credential; safe to log. */
+  id: string;
+  /** Opaque bearer string (43 base64url characters). Never log it. Valid until the scope closes. */
+  token: string;
+  kind: ScopeKind;
+  /**
+   * Epoch milliseconds. The host stops waiting for the callback and closes the scope at this time,
+   * whichever comes first of: the callback returns, the end user request is aborted, the deadline.
+   */
+  deadline: number;
+  /** The end user of a request scope, or null (background scope, unauthenticated route). */
+  principal: Principal | null;
+  /** Space id of the request. Request scopes only. */
   space?: string;
-  /** Kibana request id, for log correlation. */
+  /** Kibana request id, for log correlation. Request scopes only. */
   requestId?: string;
-  /** Issued at, epoch seconds. */
-  iat: number;
-  /** Expiry, epoch seconds. */
-  exp: number;
+  /** Locale Kibana renders messages in, e.g. `en` or `ja-JP`. */
+  locale: string;
+  /** License snapshot at dispatch. Present when the plugin needs `licensing`. */
+  license?: LicenseSnapshot;
+  /** How to reach Elasticsearch in this scope. */
+  elasticsearch: ElasticsearchAccess;
+}
+
+/** Where to call back. Sent with every scoped callback; the plugin keeps no host address. */
+export interface CallbackHost {
+  /** Base URL of the host API, e.g. `http://127.0.0.1:43123`. */
+  url: string;
+  protocol: number;
+}
+
+/** The common part of every scoped callback body. */
+export interface CallbackEnvelope {
+  host: CallbackHost;
+  scope: ScopeEnvelope;
 }
 
 /** Host descriptor: what the host serves. Returned by `host_getDescriptor` and sent in init. */
 export interface HostDescriptor {
   protocol: number[];
-  /** Module name to the majors the host serves, newest first. */
-  modules: Record<string, number[]>;
+  /** Module name to the versions served, 1 per major, newest first, e.g. `["2.0", "1.3"]`. */
+  modules: Record<string, ModuleVersion[]>;
   info: HostInfo;
 }
 
-/** Body of `POST /v1/init`. */
+/** Body of `POST /v1/init`. Safe to send again (reconnect, another Kibana). */
 export interface PluginInitRequest {
   pluginId: string;
   protocol: number;
-  /** The majors the host will use for each module the plugin needs. */
-  modules: Record<string, number>;
+  /** The version the host serves for each module the plugin needs. */
+  modules: Record<string, ModuleVersion>;
   config: unknown;
-  host: HostDescriptor & { url: string };
-  logLevel?: LogLevel;
+  host: HostDescriptor;
+  /** Minimum level Kibana logs for this plugin's context. */
+  logLevel: LogLevel;
 }
 
 export interface PluginInitResponse {
@@ -100,11 +148,30 @@ export interface PluginInitResponse {
 
 /** Body of `GET /v1/health`. */
 export interface PluginHealthResponse {
-  status: 'ok' | 'starting';
+  status: 'ok';
   pluginId: string;
   version: string;
   protocol: number;
   initialized: boolean;
+}
+
+/** Body of `POST /v1/start` and `POST /v1/stop`. The scope is a background scope. */
+export type PluginLifecycleRequest = CallbackEnvelope;
+
+export interface PluginLifecycleResponse {
+  ok: true;
+}
+
+/** A host event. `type` is a value the plugin listed in `manifest.events`. */
+export type SdkEvent = LicensingChangedEvent;
+
+/** Body of `POST /v1/events`. The scope is a background scope. */
+export interface PluginEventsRequest extends CallbackEnvelope {
+  events: SdkEvent[];
+}
+
+export interface PluginEventsResponse {
+  ok: true;
 }
 
 /** Description of 1 wire operation. Used by both sides and checked against the OpenAPI docs. */
@@ -114,13 +181,22 @@ export interface OperationDescriptor {
   path: string;
   /** Module and major, for module operations. */
   module?: { name: string; major: number };
-  /** Token requirement: `scope` (scope token), `plugin` (any valid token), or `none`. */
-  auth: 'scope' | 'plugin' | 'scope_or_plugin' | 'none';
+  /**
+   * - `none`: no credentials (only `plugin_getHealth`)
+   * - `secret`: `authorization: Bearer <shared secret>` (host to plugin)
+   * - `secret_and_scope`: the secret plus `kbn-sdk-scope: <scope token>` (plugin to host)
+   */
+  auth: 'none' | 'secret' | 'secret_and_scope';
+  /**
+   * The scope kind involved. Host operations: the scope the call must be made in (`any` or
+   * `request`). Plugin operations: the kind of scope the envelope carries.
+   */
+  scope?: 'any' | ScopeKind;
 }
 
 /* eslint-disable @kbn/compat/typescript-naming-convention -- keys are OpenAPI operationIds (`<module>_v<major>_<op>`) */
 
-/** Builds a module operation path, e.g. `/v1/elasticsearch@1/request`. */
+/** Builds a module operation path, e.g. `/v1/elasticsearch@1/request`. Paths carry the major only. */
 export function moduleOperationPath(module: string, major: number, operation: string) {
   return `/v${PROTOCOL_VERSION}/${module}@${major}/${operation}`;
 }
@@ -131,35 +207,41 @@ export const HOST_OPERATIONS = {
     operationId: 'host_getDescriptor',
     method: 'GET',
     path: '/v1/host',
-    auth: 'plugin',
+    auth: 'secret_and_scope',
+    scope: 'any',
   },
   logging_v1_write: {
     operationId: 'logging_v1_write',
     method: 'POST',
     path: moduleOperationPath('logging', 1, 'write'),
     module: { name: 'logging', major: 1 },
-    auth: 'scope_or_plugin',
+    auth: 'secret_and_scope',
+    scope: 'any',
   },
   elasticsearch_v1_request: {
     operationId: 'elasticsearch_v1_request',
     method: 'POST',
     path: moduleOperationPath('elasticsearch', 1, 'request'),
     module: { name: 'elasticsearch', major: 1 },
-    auth: 'scope_or_plugin',
+    auth: 'secret_and_scope',
+    // `as: currentUser` additionally needs a request scope.
+    scope: 'any',
   },
   licensing_v1_getLicense: {
     operationId: 'licensing_v1_getLicense',
     method: 'POST',
     path: moduleOperationPath('licensing', 1, 'getLicense'),
     module: { name: 'licensing', major: 1 },
-    auth: 'scope_or_plugin',
+    auth: 'secret_and_scope',
+    scope: 'any',
   },
   identity_v1_getCurrentUser: {
     operationId: 'identity_v1_getCurrentUser',
     method: 'POST',
     path: moduleOperationPath('identity', 1, 'getCurrentUser'),
     module: { name: 'identity', major: 1 },
-    auth: 'scope',
+    auth: 'secret_and_scope',
+    scope: 'request',
   },
 } as const satisfies Record<string, OperationDescriptor>;
 
@@ -192,20 +274,42 @@ export const PLUGIN_OPERATIONS = {
     operationId: 'plugin_getManifest',
     method: 'GET',
     path: '/v1/manifest',
-    auth: 'none',
+    auth: 'secret',
   },
   plugin_init: {
     operationId: 'plugin_init',
     method: 'POST',
     path: '/v1/init',
-    auth: 'plugin',
+    auth: 'secret',
+  },
+  plugin_start: {
+    operationId: 'plugin_start',
+    method: 'POST',
+    path: '/v1/start',
+    auth: 'secret',
+    scope: 'background',
+  },
+  plugin_stop: {
+    operationId: 'plugin_stop',
+    method: 'POST',
+    path: '/v1/stop',
+    auth: 'secret',
+    scope: 'background',
+  },
+  plugin_deliverEvents: {
+    operationId: 'plugin_deliverEvents',
+    method: 'POST',
+    path: '/v1/events',
+    auth: 'secret',
+    scope: 'background',
   },
   http_routes_v1_invoke: {
     operationId: 'http_routes_v1_invoke',
     method: 'POST',
     path: moduleOperationPath('http.routes', 1, 'invoke'),
     module: { name: 'http.routes', major: 1 },
-    auth: 'scope',
+    auth: 'secret',
+    scope: 'request',
   },
 } as const satisfies Record<string, OperationDescriptor>;
 
@@ -216,5 +320,8 @@ export interface PluginOperationTypes {
   plugin_getHealth: { request: undefined; response: PluginHealthResponse };
   plugin_getManifest: { request: undefined; response: PluginManifest };
   plugin_init: { request: PluginInitRequest; response: PluginInitResponse };
+  plugin_start: { request: PluginLifecycleRequest; response: PluginLifecycleResponse };
+  plugin_stop: { request: PluginLifecycleRequest; response: PluginLifecycleResponse };
+  plugin_deliverEvents: { request: PluginEventsRequest; response: PluginEventsResponse };
   http_routes_v1_invoke: { request: HttpRoutesInvokeRequest; response: HttpRoutesInvokeResponse };
 }

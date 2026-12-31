@@ -14,13 +14,13 @@
 export const SDK_ERROR_CODES = [
   /** The request body or parameters are invalid. */
   'bad_request',
-  /** The bearer token is missing, malformed, has a bad signature, or is expired. */
+  /** Credentials are missing or wrong (secret, or scope token). Always the message `unauthorized`. */
   'unauthorized',
-  /** The caller is authenticated but may not perform the call (e.g. module not in `needs`). */
+  /** The caller is authenticated but may not perform the call (module not in `needs`, missing permission). */
   'forbidden',
   /** The operation, route id or resource does not exist. */
   'not_found',
-  /** The capability exists but its owner is disabled, unlicensed or not configured. */
+  /** The capability exists but not here: its owner is disabled, or it needs a request scope. */
   'not_available',
   /** The scope the call refers to was closed (the callback returned or was aborted). */
   'scope_closed',
@@ -28,7 +28,7 @@ export const SDK_ERROR_CODES = [
   'aborted',
   /** The call did not complete in time. */
   'timeout',
-  /** The plugin and the host do not share a protocol version or module majors. */
+  /** The plugin and the host do not share a protocol version or module versions, or config changed. */
   'incompatible',
   /** The plugin is registered but its process is not ready (starting, restarting, failed). */
   'unavailable',

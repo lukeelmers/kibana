@@ -10,6 +10,7 @@
 import {
   HOST_OPERATIONS,
   PlatformSdkError,
+  SDK_HEADERS,
   fromErrorEnvelope,
   isErrorEnvelope,
   type HostOperationId,
@@ -17,15 +18,17 @@ import {
 } from '@kbn/platform-sdk';
 
 export interface HostCallOptions {
-  /** Scope token or plugin token, sent as `Authorization: Bearer <token>`. */
-  token: string;
+  /** Base URL of the host API, from the envelope of the callback being served. */
+  hostUrl: string;
+  /** Scope token from the same envelope, sent as `kbn-sdk-scope`. */
+  scopeToken: string;
   signal?: AbortSignal;
 }
 
 /**
  * How the plugin runtime reaches the host. The HTTP implementation below is used out of process;
- * the host's in-process backend provides one that calls the host adapters directly (after a JSON
- * round trip).
+ * the host's in-process backend provides one that calls the host dispatcher directly (after a JSON
+ * round trip). Every call is made in a scope: there is no unscoped host call.
  */
 export interface HostTransport {
   call<K extends HostOperationId>(
@@ -35,34 +38,23 @@ export interface HostTransport {
   ): Promise<HostOperationTypes[K]['response']>;
 }
 
-/** HTTP + JSON client of the host API (`spec/host.openapi.yaml`). */
+/** HTTP + JSON client of the host API (`spec/host.openapi.yaml`). Holds no host address. */
 export class HttpHostTransport implements HostTransport {
-  private baseUrl?: string;
-
-  constructor(baseUrl?: string) {
-    this.baseUrl = baseUrl?.replace(/\/$/, '');
-  }
-
-  /** The host URL can arrive late, in `plugin_init`. */
-  setBaseUrl(baseUrl: string) {
-    this.baseUrl = baseUrl.replace(/\/$/, '');
-  }
+  constructor(private readonly secret: string) {}
 
   async call<K extends HostOperationId>(
     operationId: K,
     body: HostOperationTypes[K]['request'],
-    { token, signal }: HostCallOptions
+    { hostUrl, scopeToken, signal }: HostCallOptions
   ): Promise<HostOperationTypes[K]['response']> {
-    if (!this.baseUrl) {
-      throw new PlatformSdkError('unavailable', 'host URL is not known yet (plugin not initialized)');
-    }
     const operation = HOST_OPERATIONS[operationId];
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}${operation.path}`, {
+      response = await fetch(`${hostUrl.replace(/\/$/, '')}${operation.path}`, {
         method: operation.method,
         headers: {
-          authorization: `Bearer ${token}`,
+          [SDK_HEADERS.authorization]: `Bearer ${this.secret}`,
+          [SDK_HEADERS.scope]: scopeToken,
           ...(operation.method === 'POST' ? { 'content-type': 'application/json' } : {}),
         },
         body: operation.method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
@@ -72,9 +64,11 @@ export class HttpHostTransport implements HostTransport {
       if (signal?.aborted) {
         throw new PlatformSdkError('aborted', `host call ${operationId} was aborted`);
       }
-      throw new PlatformSdkError('unavailable', `host call ${operationId} failed: ${error.message}`);
+      throw new PlatformSdkError(
+        'unavailable',
+        `host call ${operationId} failed: ${error.message}`
+      );
     }
-
     const text = await response.text();
     let parsed: unknown;
     try {
