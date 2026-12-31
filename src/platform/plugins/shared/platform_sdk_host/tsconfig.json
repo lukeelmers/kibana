@@ -9,6 +9,7 @@
   "kbn_references": [
     "@kbn/core",
     "@kbn/config-schema",
+    "@kbn/i18n",
     "@kbn/platform-sdk",
     "@kbn/platform-sdk-node",
     "@kbn/licensing-plugin",

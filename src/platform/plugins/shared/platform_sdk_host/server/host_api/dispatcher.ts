@@ -7,251 +7,149 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
-import { errors } from '@elastic/elasticsearch';
-import type { CoreStart } from '@kbn/core/server';
-import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
 import {
   HOST_OPERATIONS,
-  LOG_LEVELS,
   PlatformSdkError,
-  type CurrentUser,
-  type ElasticsearchRequest,
-  type ElasticsearchResponse,
-  type HostDescriptor,
+  getCatalogEntry,
   type HostOperationId,
   type HostOperationTypes,
-  type LogRecord,
-  type PluginManifest,
-  type SdkTokenClaims,
 } from '@kbn/platform-sdk';
-import { decodeTokenUnverified, verifyToken } from '@kbn/platform-sdk-node';
-import { toLicenseSnapshot } from '../license';
+import { credentialsMatch } from '@kbn/platform-sdk-node';
 import type { HostScope, ScopeStore } from '../scopes';
-
-/** Response headers from Elasticsearch passed back to the plugin. */
-const FORWARDED_ES_HEADERS = ['content-type', 'warning', 'x-elastic-product'];
-
-export interface DispatchTarget {
-  manifest: PluginManifest;
-  secret: string;
-  relog(record: LogRecord): void;
-}
+import type { DispatchTarget, HostModule, HostServices } from './modules';
+import type { HostOperation } from './modules/types';
 
 export interface DispatcherDeps {
+  modules: readonly HostModule[];
   getTarget(pluginId: string): DispatchTarget | undefined;
   scopes: ScopeStore;
-  getCoreStart(): CoreStart | undefined;
-  getLicensing(): LicensingPluginStart | undefined;
-  descriptor: HostDescriptor;
+  services: HostServices;
 }
 
-interface CallContext {
-  claims: SdkTokenClaims;
+/** Credentials presented on a host call, read from the headers only. */
+export interface PresentedCredentials {
+  /** Value of `authorization: Bearer <secret>`. */
+  secret?: string;
+  /** Value of `kbn-sdk-scope`. */
+  scopeToken?: string;
+}
+
+/** A call whose credentials checked out. The body has not been read yet. */
+export interface AuthenticatedCall {
+  operation: HostOperation;
   target: DispatchTarget;
-  scope?: HostScope;
-  signal?: AbortSignal;
+  scope: HostScope;
 }
 
 /**
- * Serves host operations (`spec/host.openapi.yaml`). Used by the HTTP listener and, directly, by
- * the in-process backend. It authenticates the token, enforces `needs`, resolves the scope id to the
- * stored Kibana request, and runs the module adapter with Kibana's real services.
+ * Serves host operations (`spec/host.openapi.yaml`) from the module registry. Used by the HTTP
+ * listener and, directly, by the in-process backend. Authority comes from the scope table only:
+ * - `authenticate` (headers only, before any body is read): the scope token must name a scope the
+ *   host opened, and the secret must be that scope's plugin's secret. The module must be in `needs`.
+ * - `execute`: checks the scope kind and permission the operation needs for this body, then runs
+ *   the handler with Kibana's real services.
  */
 export class HostApiDispatcher {
-  constructor(private readonly deps: DispatcherDeps) {}
+  private readonly operations = new Map<
+    HostOperationId,
+    { module: HostModule; operation: HostOperation }
+  >();
 
-  async dispatch<K extends HostOperationId>(
-    operationId: K,
-    body: HostOperationTypes[K]['request'],
-    token: string | undefined,
-    signal?: AbortSignal
-  ): Promise<HostOperationTypes[K]['response']> {
-    const context = this.authenticate(operationId, token, signal);
-    switch (operationId) {
-      case 'host_getDescriptor':
-        return this.deps.descriptor as HostOperationTypes[K]['response'];
-      case 'logging_v1_write':
-        return this.loggingWrite(context, body as HostOperationTypes['logging_v1_write']['request']) as HostOperationTypes[K]['response'];
-      case 'elasticsearch_v1_request':
-        return (await this.elasticsearchRequest(
-          context,
-          body as ElasticsearchRequest
-        )) as HostOperationTypes[K]['response'];
-      case 'licensing_v1_getLicense':
-        return (await this.getLicense()) as HostOperationTypes[K]['response'];
-      case 'identity_v1_getCurrentUser':
-        return this.getCurrentUser(context) as HostOperationTypes[K]['response'];
-      default:
-        throw new PlatformSdkError('not_found', `unknown operation ${operationId}`);
+  constructor(private readonly deps: DispatcherDeps) {
+    for (const module of deps.modules) {
+      for (const operation of module.operations) {
+        if (this.operations.has(operation.operationId)) {
+          throw new Error(`host operation ${operation.operationId} is registered twice`);
+        }
+        this.operations.set(operation.operationId, { module, operation });
+      }
     }
   }
 
-  private authenticate(
-    operationId: HostOperationId,
-    token: string | undefined,
-    signal: AbortSignal | undefined
-  ): CallContext {
-    const operation = HOST_OPERATIONS[operationId];
-    if (!operation) {
+  /** The operation served at `method path`, if any. */
+  operationAt(method: string | undefined, path: string): HostOperationId | undefined {
+    return Object.values(HOST_OPERATIONS).find(
+      (op) => op.method === method && op.path === path && this.operations.has(op.operationId)
+    )?.operationId;
+  }
+
+  authenticate(operationId: HostOperationId, credentials: PresentedCredentials): AuthenticatedCall {
+    const registered = this.operations.get(operationId);
+    if (!registered) {
       throw new PlatformSdkError('not_found', `unknown operation ${operationId}`);
     }
-    if (!token) {
-      throw new PlatformSdkError('unauthorized', 'missing bearer token');
+    // 1 message for every authentication failure, so callers cannot probe plugin ids or tokens.
+    const unauthorized = new PlatformSdkError('unauthorized', 'unauthorized');
+    const lookup = this.deps.scopes.lookup(credentials.scopeToken);
+    const pluginId =
+      lookup.state === 'open'
+        ? lookup.scope.pluginId
+        : lookup.state === 'closed'
+          ? lookup.pluginId
+          : undefined;
+    const target = pluginId !== undefined ? this.deps.getTarget(pluginId) : undefined;
+    if (!target || !credentialsMatch(credentials.secret, target.secret)) {
+      throw unauthorized;
     }
-    const pluginId = decodeTokenUnverified(token)?.pluginId;
-    const target = typeof pluginId === 'string' ? this.deps.getTarget(pluginId) : undefined;
-    if (!target || !pluginId) {
-      throw new PlatformSdkError('unauthorized', 'token does not name a registered plugin');
+    if (lookup.state !== 'open') {
+      throw new PlatformSdkError('scope_closed', 'the scope is closed');
     }
-    const claims = verifyToken(token, target.secret, {
-      pluginId,
-      scope: operation.auth === 'scope' ? 'required' : 'any',
-    });
 
-    if ('module' in operation) {
-      const needed = target.manifest.needs[operation.module.name];
-      if (needed !== operation.module.major) {
+    const descriptor = HOST_OPERATIONS[operationId];
+    if ('module' in descriptor) {
+      const { name } = descriptor.module;
+      if (!getCatalogEntry(name)?.implicit && !Object.hasOwn(target.manifest.needs, name)) {
         throw new PlatformSdkError(
           'forbidden',
-          needed === undefined
-            ? `plugin "${pluginId}" does not list module "${operation.module.name}" in needs`
-            : `plugin "${pluginId}" needs ${operation.module.name}@${needed}, not @${operation.module.major}`
+          `plugin "${target.id}" does not list module "${name}" in needs`
         );
       }
     }
-
-    const scope = claims.scopeId ? this.deps.scopes.getScope(claims.scopeId, pluginId) : undefined;
-    const signals = [signal, scope?.controller.signal].filter(
-      (s): s is AbortSignal => s !== undefined
-    );
-    return {
-      claims,
-      target,
-      scope,
-      signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
-    };
+    return { operation: registered.operation, target, scope: lookup.scope };
   }
 
-  private coreStart() {
-    const coreStart = this.deps.getCoreStart();
-    if (!coreStart) {
-      throw new PlatformSdkError('unavailable', 'Kibana has not started yet');
-    }
-    return coreStart;
-  }
-
-  private loggingWrite(
-    { target }: CallContext,
-    { records }: HostOperationTypes['logging_v1_write']['request']
-  ) {
-    if (!Array.isArray(records)) {
-      throw new PlatformSdkError('bad_request', '"records" must be an array');
-    }
-    let accepted = 0;
-    for (const record of records.slice(0, 1000)) {
-      if (record && typeof record.message === 'string' && LOG_LEVELS.includes(record.level)) {
-        target.relog(record);
-        accepted++;
-      }
-    }
-    return { accepted };
-  }
-
-  private async elasticsearchRequest(
-    { scope, signal }: CallContext,
-    request: ElasticsearchRequest
-  ): Promise<ElasticsearchResponse> {
-    if (typeof request?.path !== 'string' || !request.path.startsWith('/')) {
-      throw new PlatformSdkError('bad_request', '"path" must start with "/"');
-    }
-    if (request.as !== 'currentUser' && request.as !== 'internalUser') {
-      throw new PlatformSdkError('bad_request', '"as" must be "currentUser" or "internalUser"');
-    }
-    if (request.as === 'currentUser' && !scope) {
-      throw new PlatformSdkError('unauthorized', 'as: currentUser requires a scope token');
-    }
-    const clusterClient = this.coreStart().elasticsearch.client;
-    const client =
-      request.as === 'currentUser'
-        ? clusterClient.asScoped(scope!.request).asCurrentUser
-        : clusterClient.asInternalUser;
-
-    try {
-      const result = await client.transport.request(
-        {
-          method: request.method,
-          path: request.path,
-          querystring: request.querystring,
-          ...(request.bulkBody ? { bulkBody: request.bulkBody as any[] } : {}),
-          ...(request.body !== undefined ? { body: request.body as any } : {}),
-        },
-        { meta: true, signal }
+  async execute<K extends HostOperationId>(
+    call: AuthenticatedCall,
+    body: HostOperationTypes[K]['request'],
+    signal?: AbortSignal
+  ): Promise<HostOperationTypes[K]['response']> {
+    const { operation, target, scope } = call;
+    const needs = typeof operation.scope === 'function' ? operation.scope(body) : operation.scope;
+    if (needs === 'request' && scope.kind !== 'request') {
+      throw new PlatformSdkError(
+        'not_available',
+        `${operation.operationId} needs a request scope; this is a ${scope.kind} scope`
       );
-      return {
-        statusCode: result.statusCode ?? 200,
-        headers: pickHeaders(result.headers),
-        ...(request.method === 'HEAD' ? {} : { body: result.body }),
-      };
-    } catch (error) {
-      if (error instanceof errors.ResponseError) {
-        return {
-          statusCode: error.meta.statusCode ?? 500,
-          headers: pickHeaders(error.meta.headers),
-          ...(request.method === 'HEAD' ? {} : { body: error.meta.body }),
-        };
-      }
-      if (error instanceof errors.RequestAbortedError || signal?.aborted) {
-        throw new PlatformSdkError('aborted', 'Elasticsearch request was aborted');
-      }
-      if (error instanceof errors.TimeoutError) {
-        throw new PlatformSdkError('timeout', `Elasticsearch request timed out: ${error.message}`);
-      }
-      throw new PlatformSdkError('upstream_error', `Elasticsearch request failed: ${error.message}`);
     }
-  }
-
-  private async getLicense() {
-    const licensing = this.deps.getLicensing();
-    if (!licensing) {
-      throw new PlatformSdkError('not_available', 'the licensing plugin is not enabled');
+    const permission =
+      typeof operation.permission === 'function'
+        ? operation.permission(body)
+        : operation.permission;
+    if (permission !== undefined && !target.hasPermission(permission)) {
+      throw new PlatformSdkError(
+        'forbidden',
+        `plugin "${target.id}" does not have the "${permission}" permission`
+      );
     }
-    return { license: toLicenseSnapshot(await licensing.getLicense()) };
-  }
-
-  private getCurrentUser({ scope }: CallContext): { user: CurrentUser | null } {
-    const user = this.coreStart().security.authc.getCurrentUser(scope!.request);
-    if (!user) {
-      return { user: null };
-    }
-    return {
-      user: {
-        username: user.username,
-        roles: [...user.roles],
-        full_name: user.full_name ?? null,
-        email: user.email ?? null,
-        enabled: user.enabled,
-        ...(user.profile_uid ? { profile_uid: user.profile_uid } : {}),
-        authentication_realm: { ...user.authentication_realm },
-        lookup_realm: { ...user.lookup_realm },
-        authentication_provider: {
-          name: user.authentication_provider.name,
-          type: user.authentication_provider.type,
-        },
-        authentication_type: user.authentication_type,
-        ...(user.api_key ? { api_key: { id: user.api_key.id, name: user.api_key.name } } : {}),
-        elastic_cloud_user: user.elastic_cloud_user,
+    const signals = [scope.controller.signal, ...(signal ? [signal] : [])];
+    return (await operation.handler(
+      {
+        plugin: target,
+        scope,
+        signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+        services: this.deps.services,
       },
-    };
+      body as never
+    )) as HostOperationTypes[K]['response'];
   }
-}
 
-function pickHeaders(headers: Record<string, unknown> | undefined | null) {
-  const picked: Record<string, string> = {};
-  for (const name of FORWARDED_ES_HEADERS) {
-    const value = headers?.[name];
-    if (value !== undefined && value !== null) {
-      picked[name] = Array.isArray(value) ? value.join(', ') : String(value);
-    }
+  /** Both steps, for callers that already hold the body (the in-process transport). */
+  async dispatch<K extends HostOperationId>(
+    operationId: K,
+    body: HostOperationTypes[K]['request'],
+    credentials: PresentedCredentials,
+    signal?: AbortSignal
+  ): Promise<HostOperationTypes[K]['response']> {
+    return this.execute<K>(this.authenticate(operationId, credentials), body, signal);
   }
-  return picked;
 }

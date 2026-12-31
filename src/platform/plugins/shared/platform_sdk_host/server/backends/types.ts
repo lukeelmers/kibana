@@ -10,27 +10,43 @@
 import type { Logger } from '@kbn/logging';
 import {
   PlatformSdkError,
-  type HttpRoutesInvokeRequest,
-  type HttpRoutesInvokeResponse,
-  type LogRecord,
   type PluginInitRequest,
   type PluginManifest,
+  type PluginOperationId,
+  type PluginOperationTypes,
 } from '@kbn/platform-sdk';
+import type { OpenCallback } from '../callbacks';
 
 /** What every backend gets from the host. */
 export interface BackendContext {
   pluginId: string;
   manifest: PluginManifest;
-  /** Shared secret for this plugin (tokens in both directions). */
+  /** Shared secret for this plugin (bearer credential in both directions). */
   secret: string;
   logger: Logger;
-  /** Built when the backend starts, so the host API URL is known. */
+  /** Built when the backend connects, so it carries the current log level. */
   buildInitRequest(): PluginInitRequest;
-  /** Short-lived token without a scope, for init. */
-  pluginToken(): string;
-  /** Re-logs a record produced by the plugin. */
-  relog(record: LogRecord): void;
+  /** Opens a background scope for a lifecycle or event callback. */
+  openBackground(): Promise<OpenCallback>;
+  /** Re-logs a record produced by the plugin. Returns false when the record is malformed. */
+  relog(record: unknown): boolean;
+  /** Time allowed for init plus start. */
+  startupTimeoutMs: number;
 }
+
+export interface CallOptions {
+  /** The end user request was aborted: abort the callback. */
+  signal?: AbortSignal;
+  /** Deadline of the callback. Exceeding it rejects with `timeout`. */
+  timeoutMs: number;
+}
+
+/** Calls 1 plugin operation. */
+export type PluginCall = <K extends PluginOperationId>(
+  operationId: K,
+  body: PluginOperationTypes[K]['request'],
+  options: CallOptions
+) => Promise<PluginOperationTypes[K]['response']>;
 
 /** A placement of a plugin: where its code runs and how the host reaches it. */
 export interface PluginBackend {
@@ -39,21 +55,49 @@ export interface PluginBackend {
   start(): void;
   /** Resolves when the plugin is initialized. Rejects with `unavailable` on timeout or failure. */
   whenReady(timeoutMs: number): Promise<void>;
-  invokeRoute(
-    request: HttpRoutesInvokeRequest,
-    token: string,
-    signal: AbortSignal
-  ): Promise<HttpRoutesInvokeResponse>;
+  /** `true` once initialized and started, until it stops or fails. */
+  readonly isReady: boolean;
+  /** Marks the backend failed before it could start (e.g. the host API listener did not start). */
+  fail(reason: string): void;
+  /** Calls a plugin operation on the ready plugin. */
+  call: PluginCall;
+  /** Runs the plugin's `stop` callback (best effort), then stops the plugin. */
   stop(): Promise<void>;
+}
+
+/**
+ * Init, then the `start` lifecycle callback in a background scope. Shared by every backend, so a
+ * plugin is driven the same way in every placement. Init is repeatable on the plugin side; start
+ * runs each time a host (re)connects.
+ */
+export async function initializeAndStart(call: PluginCall, context: BackendContext) {
+  await call('plugin_init', context.buildInitRequest(), { timeoutMs: context.startupTimeoutMs });
+  await runBackgroundCallback(call, context, 'plugin_start');
+}
+
+/** Runs a lifecycle callback in a fresh background scope and closes the scope afterwards. */
+export async function runBackgroundCallback(
+  call: PluginCall,
+  context: BackendContext,
+  operationId: 'plugin_start' | 'plugin_stop',
+  timeoutMs?: number
+) {
+  const callback = await context.openBackground();
+  try {
+    await call(operationId, callback.envelope, {
+      timeoutMs: Math.min(timeoutMs ?? callback.timeoutMs, callback.timeoutMs),
+    });
+  } finally {
+    callback.close();
+  }
 }
 
 export type ReadinessState = 'stopped' | 'starting' | 'ready' | 'failed';
 
 /** Small state holder with waiters, shared by the backends. */
 export class Readiness {
-  // A backend is created when Kibana starts and is "starting" until its first start completes.
-  private state: ReadinessState = 'starting';
-  private reason = '';
+  private state: ReadinessState = 'stopped';
+  private reason = 'not started';
   private waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 
   public get current() {
@@ -89,7 +133,10 @@ export class Readiness {
       const timer = setTimeout(() => {
         this.waiters = this.waiters.filter((w) => w !== waiter);
         reject(
-          new PlatformSdkError('unavailable', `plugin is not ready after ${timeoutMs} ms (${this.state})`)
+          new PlatformSdkError(
+            'unavailable',
+            `plugin is not ready after ${timeoutMs} ms (${this.state})`
+          )
         );
       }, timeoutMs);
       this.waiters.push(waiter);

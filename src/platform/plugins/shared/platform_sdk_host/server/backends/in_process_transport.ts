@@ -32,23 +32,26 @@ export async function asOverTheWire<T>(fn: () => Promise<T>, what: string): Prom
 }
 
 /**
- * Host transport for the in-process runtime: calls the dispatcher directly, with every message
- * checked and copied through JSON.
+ * Host transport for the in-process runtime: calls the dispatcher directly, with the same
+ * credentials an HTTP call carries and every message checked and copied through JSON.
  */
 export class InProcessHostTransport implements HostTransport {
-  constructor(private readonly dispatcher: HostApiDispatcher) {}
+  constructor(
+    private readonly dispatcher: HostApiDispatcher,
+    private readonly secret: string
+  ) {}
 
   call<K extends HostOperationId>(
     operationId: K,
     body: HostOperationTypes[K]['request'],
-    { token, signal }: HostCallOptions
+    { scopeToken, signal }: HostCallOptions
   ): Promise<HostOperationTypes[K]['response']> {
     return asOverTheWire(
       () =>
         this.dispatcher.dispatch(
           operationId,
           jsonRoundTrip(body, `${operationId} request`),
-          token,
+          { secret: this.secret, scopeToken },
           signal
         ),
       operationId

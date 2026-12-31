@@ -9,72 +9,100 @@
 
 import { randomBytes } from 'crypto';
 import type { KibanaRequest } from '@kbn/core/server';
-import { PlatformSdkError } from '@kbn/platform-sdk';
+import type { ScopeKind } from '@kbn/platform-sdk';
+import { generateSecret } from '@kbn/platform-sdk-node';
 
-/** How many closed scope ids to remember, to tell "closed" apart from "never existed". */
+/** How many closed scope tokens to remember, to answer `scope_closed` instead of `unauthorized`. */
 const CLOSED_SCOPE_MEMORY = 5000;
 
 /**
- * A scope on the host side: the real `KibanaRequest` stays here, under a random id. This is the
- * wire form of remotable's `lease.asScoped({ request, signal })` and `RemoteScope.getRequest()`.
+ * A scope on the host side. It is the only source of authority for host calls: a plugin can call
+ * the host only with the token of a scope the host opened for it, while that scope is open.
+ * The real `KibanaRequest` stays here. This is the wire form of remotable's
+ * `lease.asScoped({ request, signal })` and `RemoteScope.getRequest()`.
  */
 export interface HostScope {
+  /** Correlation id, safe to log. */
   readonly id: string;
+  /** Opaque bearer authority (32 random bytes). Never logged. */
+  readonly token: string;
   readonly pluginId: string;
-  readonly request: KibanaRequest;
-  /** Aborted when the scope closes or the Kibana request is aborted. */
+  readonly kind: ScopeKind;
+  /** The end user request. Request scopes only. */
+  readonly request?: KibanaRequest;
+  /** Epoch milliseconds at which the scope closes on its own. */
+  readonly deadline: number;
+  /** Largest host API body accepted for calls in this scope. */
+  readonly maxBodyBytes: number;
+  /** Aborted when the scope closes. */
   readonly controller: AbortController;
 }
 
-export class ScopeStore {
-  private readonly open = new Map<string, HostScope>();
-  private readonly closed = new Set<string>();
+export interface OpenScopeOptions {
+  pluginId: string;
+  kind: ScopeKind;
+  request?: KibanaRequest;
+  /** Scope lifetime in milliseconds. The scope closes when it elapses, even if never closed. */
+  lifetimeMs: number;
+  maxBodyBytes: number;
+}
 
-  openScope(pluginId: string, request: KibanaRequest): HostScope {
+export type ScopeLookup =
+  | { state: 'open'; scope: HostScope }
+  | { state: 'closed'; pluginId: string }
+  | { state: 'unknown' };
+
+export class ScopeStore {
+  private readonly open = new Map<string, { scope: HostScope; timer: NodeJS.Timeout }>();
+  /** Closed token to plugin id, so a late call can be authenticated and told `scope_closed`. */
+  private readonly closed = new Map<string, string>();
+
+  openScope({ pluginId, kind, request, lifetimeMs, maxBodyBytes }: OpenScopeOptions): HostScope {
+    if (kind === 'request' && !request) {
+      throw new Error('a request scope needs a KibanaRequest');
+    }
     const scope: HostScope = {
-      id: randomBytes(16).toString('base64url'),
+      id: randomBytes(8).toString('hex'),
+      token: generateSecret(),
       pluginId,
-      request,
+      kind,
+      ...(request ? { request } : {}),
+      deadline: Date.now() + lifetimeMs,
+      maxBodyBytes,
       controller: new AbortController(),
     };
-    this.open.set(scope.id, scope);
+    const timer = setTimeout(() => this.closeScope(scope), lifetimeMs);
+    timer.unref();
+    this.open.set(scope.token, { scope, timer });
     return scope;
   }
 
-  /** Resolves a scope id for a host call. Throws `scope_closed` or `unauthorized`. */
-  getScope(scopeId: string, pluginId: string): HostScope {
-    const scope = this.open.get(scopeId);
-    if (!scope) {
-      throw new PlatformSdkError(
-        'scope_closed',
-        this.closed.has(scopeId)
-          ? `scope ${scopeId} is closed`
-          : `scope ${scopeId} is unknown or closed`,
-        { details: { scopeId } }
-      );
-    }
-    if (scope.pluginId !== pluginId) {
-      throw new PlatformSdkError('unauthorized', 'scope belongs to another plugin');
-    }
-    return scope;
+  /** Resolves a token presented on a host call. Does not authenticate the caller. */
+  lookup(token: string | undefined): ScopeLookup {
+    if (!token) return { state: 'unknown' };
+    const entry = this.open.get(token);
+    if (entry) return { state: 'open', scope: entry.scope };
+    const pluginId = this.closed.get(token);
+    return pluginId !== undefined ? { state: 'closed', pluginId } : { state: 'unknown' };
   }
 
   /** Closes the scope and aborts every in-flight host call made for it. Idempotent. */
-  closeScope(scopeId: string) {
-    const scope = this.open.get(scopeId);
-    if (!scope) return;
-    this.open.delete(scopeId);
+  closeScope(scope: HostScope) {
+    const entry = this.open.get(scope.token);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.open.delete(scope.token);
     scope.controller.abort();
-    this.closed.add(scopeId);
+    this.closed.set(scope.token, scope.pluginId);
     if (this.closed.size > CLOSED_SCOPE_MEMORY) {
-      const oldest = this.closed.values().next().value;
+      const oldest = this.closed.keys().next().value;
       if (oldest !== undefined) this.closed.delete(oldest);
     }
   }
 
   closeAll() {
-    for (const id of [...this.open.keys()]) {
-      this.closeScope(id);
+    for (const { scope } of [...this.open.values()]) {
+      this.closeScope(scope);
     }
   }
 

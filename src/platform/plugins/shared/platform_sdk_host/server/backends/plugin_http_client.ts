@@ -10,6 +10,7 @@
 import {
   PLUGIN_OPERATIONS,
   PlatformSdkError,
+  SDK_HEADERS,
   fromErrorEnvelope,
   isErrorEnvelope,
   type PluginOperationId,
@@ -17,25 +18,29 @@ import {
 } from '@kbn/platform-sdk';
 import { timeoutSignal } from '@kbn/std';
 
-/** HTTP + JSON client of the plugin API (`spec/plugin.openapi.yaml`). */
+/**
+ * HTTP + JSON client of the plugin API (`spec/plugin.openapi.yaml`). Sends the shared secret as
+ * `authorization: Bearer <secret>` on every operation except health.
+ */
 export class PluginHttpClient {
   private readonly baseUrl: string;
 
-  constructor(baseUrl: string) {
+  constructor(
+    baseUrl: string,
+    private readonly secret: string
+  ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
   }
 
+  /** Calls 1 operation. A missed deadline rejects with `timeout`, a caller abort with `aborted`. */
   async call<K extends PluginOperationId>(
     operationId: K,
     body: PluginOperationTypes[K]['request'],
-    { token, signal, timeoutMs }: { token?: string; signal?: AbortSignal; timeoutMs?: number } = {}
+    { signal, timeoutMs }: { signal?: AbortSignal; timeoutMs: number }
   ): Promise<PluginOperationTypes[K]['response']> {
-    if (!timeoutMs) {
-      return this.send(operationId, body, token, signal);
-    }
     const deadline = timeoutSignal(timeoutMs);
     try {
-      return await this.send(operationId, body, token, signal, deadline, timeoutMs);
+      return await this.send(operationId, body, signal, deadline, timeoutMs);
     } finally {
       deadline.dispose();
     }
@@ -44,37 +49,42 @@ export class PluginHttpClient {
   private async send<K extends PluginOperationId>(
     operationId: K,
     body: PluginOperationTypes[K]['request'],
-    token?: string,
-    signal?: AbortSignal,
-    deadline?: AbortSignal,
-    timeoutMs?: number
+    signal: AbortSignal | undefined,
+    deadline: AbortSignal,
+    timeoutMs: number
   ): Promise<PluginOperationTypes[K]['response']> {
     const operation = PLUGIN_OPERATIONS[operationId];
-    const signals = [signal, deadline].filter((s): s is AbortSignal => s !== undefined);
+    const signals = [deadline, ...(signal ? [signal] : [])];
     let response: Response;
+    let text: string;
     try {
       response = await fetch(`${this.baseUrl}${operation.path}`, {
         method: operation.method,
         headers: {
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(operation.auth !== 'none'
+            ? { [SDK_HEADERS.authorization]: `Bearer ${this.secret}` }
+            : {}),
           ...(operation.method === 'POST' ? { 'content-type': 'application/json' } : {}),
         },
         body: operation.method === 'POST' ? JSON.stringify(body) : undefined,
         signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
       });
+      text = await response.text();
     } catch (error) {
       if (signal?.aborted) {
         throw new PlatformSdkError('aborted', `${operationId} was aborted`);
       }
-      if (deadline?.aborted) {
-        throw new PlatformSdkError('timeout', `plugin did not answer ${operationId} in ${timeoutMs}ms`);
+      if (deadline.aborted) {
+        throw new PlatformSdkError(
+          'timeout',
+          `plugin did not answer ${operationId} in ${timeoutMs} ms`
+        );
       }
       throw new PlatformSdkError(
         'unavailable',
         `plugin did not answer ${operationId}: ${error.cause?.code ?? error.message}`
       );
     }
-    const text = await response.text();
     let parsed: unknown;
     try {
       parsed = text ? JSON.parse(text) : undefined;

@@ -9,17 +9,23 @@
 
 import type { LogMeta, Logger } from '@kbn/logging';
 import {
+  LOG_LEVELS,
   PROTOCOL_VERSION,
+  type HostDescriptor,
+  type LogLevel,
   type LogRecord,
   type NegotiationResult,
   type PluginInitRequest,
   type PluginManifest,
   type SdkErrorBody,
-  type HostDescriptor,
 } from '@kbn/platform-sdk';
-import { signToken } from '@kbn/platform-sdk-node';
-import type { BackendContext, PluginBackend } from './backends/types';
+import type { PluginBackend } from './backends/types';
 import type { Placement } from './types';
+
+/** Longest log message kept from a plugin; the rest is cut. */
+const MAX_LOG_MESSAGE_LENGTH = 8 * 1024;
+
+const LOGGER_SEGMENT = /^[a-zA-Z0-9_-]+$/;
 
 /** Everything the host knows about 1 SDK plugin. */
 export class RegisteredPlugin {
@@ -31,11 +37,17 @@ export class RegisteredPlugin {
     public readonly secret: string,
     public readonly config: unknown,
     public readonly logger: Logger,
-    public readonly negotiation: NegotiationResult
+    public readonly negotiation: NegotiationResult,
+    /** Manifest permissions that are in effect (for remotes, only those the operator allowed). */
+    public readonly permissions: readonly string[]
   ) {}
 
   public get id() {
     return this.manifest.id;
+  }
+
+  hasPermission(permission: string) {
+    return this.permissions.includes(permission);
   }
 
   /** Why the plugin cannot run, or undefined when it can. */
@@ -47,7 +59,7 @@ export class RegisteredPlugin {
       statusCode: 503,
       details: {
         missingModules: this.negotiation.missingModules,
-        unsupportedMajors: this.negotiation.unsupportedMajors,
+        unsupportedVersions: this.negotiation.unsupportedVersions,
         ...(this.negotiation.protocolMismatch
           ? { protocolMismatch: this.negotiation.protocolMismatch }
           : {}),
@@ -55,45 +67,59 @@ export class RegisteredPlugin {
     };
   }
 
-  /** Re-logs a record produced by the plugin under its own logger context. */
-  relog(record: LogRecord) {
-    const logger = record.logger ? this.logger.get(...record.logger.split('.')) : this.logger;
+  /**
+   * Re-logs a record produced by the plugin under its own logger. The record comes from another
+   * process, so it is checked: unknown levels are dropped, control characters are removed (no
+   * forged log lines), long messages are cut, and the context only takes well-formed segments.
+   */
+  relog(record: unknown) {
+    if (!isLogRecord(record)) return false;
+    const segments = (record.logger ?? '').split('.').filter((part) => LOGGER_SEGMENT.test(part));
+    const logger = segments.length > 0 ? this.logger.get(...segments) : this.logger;
     const meta =
       record.meta || record.scopeId
         ? ({ platform_sdk: { scope_id: record.scopeId, meta: record.meta } } as unknown as LogMeta)
         : undefined;
-    switch (record.level) {
-      case 'trace':
-        return logger.trace(record.message, meta);
-      case 'debug':
-        return logger.debug(record.message, meta);
-      case 'info':
-        return logger.info(record.message, meta);
-      case 'warn':
-        return logger.warn(record.message, meta);
-      case 'error':
-        return logger.error(record.message, meta);
-      case 'fatal':
-        return logger.fatal(record.message, meta);
-    }
+    logger[record.level](sanitizeLogText(record.message), meta);
+    return true;
   }
 
-  backendContext(descriptor: HostDescriptor, hostUrl: () => string): BackendContext {
-    const negotiated = this.negotiation.ok ? this.negotiation.modules : {};
+  /** The level Kibana logs this plugin at, sent in init so the plugin does not build what is dropped. */
+  logLevel(): LogLevel {
+    const enabled = LOG_LEVELS.find((level) => this.logger.isLevelEnabled(level));
+    return enabled ?? 'fatal';
+  }
+
+  buildInitRequest(descriptor: HostDescriptor): PluginInitRequest {
     return {
       pluginId: this.id,
-      manifest: this.manifest,
-      secret: this.secret,
-      logger: this.logger,
-      relog: (record) => this.relog(record),
-      pluginToken: () => signToken({ pluginId: this.id }, this.secret, { ttlSeconds: 60 }),
-      buildInitRequest: (): PluginInitRequest => ({
-        pluginId: this.id,
-        protocol: PROTOCOL_VERSION,
-        modules: negotiated,
-        config: this.config ?? {},
-        host: { ...descriptor, url: hostUrl() },
-      }),
+      protocol: PROTOCOL_VERSION,
+      modules: this.negotiation.ok ? this.negotiation.modules : {},
+      config: this.config ?? {},
+      host: descriptor,
+      logLevel: this.logLevel(),
     };
   }
+}
+
+/** Removes control characters (including newlines) and cuts the text to a sane length. */
+export function sanitizeLogText(text: string) {
+  // eslint-disable-next-line no-control-regex
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+  return clean.length > MAX_LOG_MESSAGE_LENGTH
+    ? `${clean.slice(0, MAX_LOG_MESSAGE_LENGTH)}... [truncated]`
+    : clean;
+}
+
+function isLogRecord(value: unknown): value is LogRecord {
+  const record = value as LogRecord;
+  return (
+    typeof record === 'object' &&
+    record !== null &&
+    typeof record.message === 'string' &&
+    LOG_LEVELS.includes(record.level) &&
+    (record.logger === undefined || typeof record.logger === 'string') &&
+    (record.scopeId === undefined || typeof record.scopeId === 'string') &&
+    (record.meta === undefined || (typeof record.meta === 'object' && record.meta !== null))
+  );
 }

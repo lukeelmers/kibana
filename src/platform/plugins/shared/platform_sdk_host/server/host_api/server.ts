@@ -10,27 +10,27 @@
 import Http from 'http';
 import type { AddressInfo } from 'net';
 import type { Logger } from '@kbn/logging';
-import {
-  HOST_OPERATIONS,
-  PlatformSdkError,
-  toErrorEnvelope,
-  type HostOperationId,
-} from '@kbn/platform-sdk';
-import { bearerToken } from '@kbn/platform-sdk-node';
+import { PlatformSdkError, SDK_HEADERS, toErrorEnvelope } from '@kbn/platform-sdk';
+import { bearerValue, headerValue } from '@kbn/platform-sdk-node';
 import type { HostApiDispatcher } from './dispatcher';
 
-const MAX_BODY_BYTES = 32 * 1024 * 1024;
+/** Connection limits of the listener. Plugin processes keep a few keep-alive connections each. */
+const MAX_CONNECTIONS = 512;
+const HEADERS_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const KEEP_ALIVE_TIMEOUT_MS = 5000;
 
-const ROUTES = new Map<string, HostOperationId>(
-  Object.values(HOST_OPERATIONS).map((op) => [
-    `${op.method} ${op.path}`,
-    op.operationId as HostOperationId,
-  ])
-);
+export interface HostApiServerOptions {
+  host: string;
+  port: number;
+  publicUrl?: string;
+  dev: boolean;
+}
 
 /**
  * The plugin to host API listener (HTTP + JSON). It is a plain Node server, separate from Kibana's
- * public HTTP server, bound to 127.0.0.1 on an ephemeral port by default.
+ * public HTTP server, bound to a loopback address on an ephemeral port by default. It authenticates
+ * each call from its headers before it reads the body, and reads at most the scope's body limit.
  */
 export class HostApiServer {
   private server?: Http.Server;
@@ -39,7 +39,7 @@ export class HostApiServer {
   constructor(
     private readonly dispatcher: HostApiDispatcher,
     private readonly logger: Logger,
-    private readonly options: { host: string; port: number; publicUrl?: string; dev: boolean }
+    private readonly options: HostApiServerOptions
   ) {}
 
   public get url() {
@@ -52,8 +52,10 @@ export class HostApiServer {
   async start() {
     if (this.server) return;
     const server = Http.createServer((req, res) => this.handle(req, res));
-    // Keep-alive connections from plugin processes should not hold Kibana's shutdown.
-    server.keepAliveTimeout = 5000;
+    server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+    server.headersTimeout = HEADERS_TIMEOUT_MS;
+    server.requestTimeout = REQUEST_TIMEOUT_MS;
+    server.maxConnections = MAX_CONNECTIONS;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(this.options.port, this.options.host, () => resolve());
@@ -81,38 +83,52 @@ export class HostApiServer {
       if (!res.writableFinished) controller.abort();
     });
     const path = (req.url ?? '/').split('?')[0];
-    const operationId = ROUTES.get(`${req.method} ${path}`);
+    const operationId = this.dispatcher.operationAt(req.method, path);
+    let authenticated = false;
     try {
       if (!operationId) {
         throw new PlatformSdkError('not_found', `no operation for ${req.method} ${path}`);
       }
-      const body = req.method === 'POST' ? await readJson(req) : undefined;
-      const result = await this.dispatcher.dispatch(
-        operationId,
-        body as any,
-        bearerToken(req.headers.authorization),
-        controller.signal
-      );
-      send(res, 200, result);
+      const call = this.dispatcher.authenticate(operationId, {
+        secret: bearerValue(req.headers[SDK_HEADERS.authorization]),
+        scopeToken: headerValue(req.headers[SDK_HEADERS.scope]),
+      });
+      authenticated = true;
+      const body = req.method === 'POST' ? await readJson(req, call.scope.maxBodyBytes) : undefined;
+      send(res, 200, await this.dispatcher.execute(call, body as never, controller.signal));
     } catch (error) {
-      const envelope = toErrorEnvelope(error, { includeStack: this.options.dev });
+      // No stacks before authentication, and only in development mode after it.
+      const envelope = toErrorEnvelope(error, { includeStack: authenticated && this.options.dev });
       if (envelope.error.code === 'internal_error') {
         this.logger.error(`host API ${operationId ?? path} failed: ${envelope.error.message}`);
       }
       send(res, envelope.error.statusCode ?? 500, envelope);
+      if (!req.complete) {
+        // The body was not read (refused before or during reading): do not keep the connection.
+        res.once('finish', () => req.destroy());
+      }
     }
   }
 }
 
-function readJson(req: Http.IncomingMessage): Promise<unknown> {
+/** Reads a JSON body of at most `maxBytes`. Fails with 413 as soon as the limit is passed. */
+function readJson(req: Http.IncomingMessage, maxBytes: number): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    const tooLarge = () =>
+      new PlatformSdkError('bad_request', `request body is larger than ${maxBytes} bytes`, {
+        statusCode: 413,
+      });
+    if (Number(req.headers['content-length'] ?? 0) > maxBytes) {
+      reject(tooLarge());
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        reject(new PlatformSdkError('bad_request', 'request body too large'));
-        req.destroy();
+      if (size > maxBytes) {
+        reject(tooLarge());
+        req.pause();
         return;
       }
       chunks.push(chunk);

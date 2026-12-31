@@ -1,0 +1,141 @@
+/*
+ * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+ * or more contributor license agreements. Licensed under the "Elastic License
+ * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+ * Public License v 1"; you may not use this file except in compliance with, at
+ * your election, the "Elastic License 2.0", the "GNU Affero General Public
+ * License v3.0 only", or the "Server Side Public License, v 1".
+ */
+
+import type { CoreStart, KibanaRequest } from '@kbn/core/server';
+import type { LicensingPluginStart } from '@kbn/licensing-plugin/server';
+import {
+  PROTOCOL_VERSION,
+  type CallbackEnvelope,
+  type LicenseSnapshot,
+  type Principal,
+  type RouteDeclaration,
+} from '@kbn/platform-sdk';
+import { toLicenseSnapshot } from './license';
+import type { RegisteredPlugin } from './registered_plugin';
+import type { HostScope, ScopeStore } from './scopes';
+
+export interface CallbackFactoryDeps {
+  scopes: ScopeStore;
+  /** Base URL of the host API sent in every envelope. */
+  hostUrl(): string;
+  getLicensing(): LicensingPluginStart | undefined;
+  locale(): string;
+  callbackTimeoutMs: number;
+  maxScopeLifetimeMs: number;
+  maxBodyBytes: number;
+}
+
+/** A scope opened for 1 callback, and the envelope that describes it to the plugin. */
+export interface OpenCallback {
+  envelope: CallbackEnvelope;
+  scope: HostScope;
+  /** How long the host waits for the callback; equals the scope's lifetime. */
+  timeoutMs: number;
+  close(): void;
+}
+
+/**
+ * Opens scopes and builds callback envelopes. A scope lives as long as its callback: the caller
+ * closes it when the callback settles, and it closes on its own at its deadline.
+ */
+export class CallbackFactory {
+  constructor(private readonly deps: CallbackFactoryDeps) {}
+
+  /** A background scope, for lifecycle and event callbacks. No user, no `asCurrentUser`. */
+  async openBackground(plugin: RegisteredPlugin): Promise<OpenCallback> {
+    const timeoutMs = Math.min(this.deps.callbackTimeoutMs, this.deps.maxScopeLifetimeMs);
+    const license = await this.license(plugin);
+    const scope = this.deps.scopes.openScope({
+      pluginId: plugin.id,
+      kind: 'background',
+      lifetimeMs: timeoutMs,
+      maxBodyBytes: this.deps.maxBodyBytes,
+    });
+    return this.finish(scope, timeoutMs, { principal: null, license });
+  }
+
+  /** A request scope for 1 Kibana HTTP request to a manifest route. */
+  async openRequest(
+    plugin: RegisteredPlugin,
+    route: RouteDeclaration,
+    request: KibanaRequest,
+    coreStart: CoreStart
+  ): Promise<OpenCallback> {
+    const routeTimeout = route.options?.timeout?.idleSocket ?? this.deps.callbackTimeoutMs;
+    const timeoutMs = Math.min(routeTimeout, this.deps.maxScopeLifetimeMs);
+    const license = await this.license(plugin);
+    const user = coreStart.security.authc.getCurrentUser(request);
+    const principal: Principal | null = user
+      ? {
+          username: user.username,
+          roles: [...user.roles],
+          ...(user.profile_uid ? { profile_uid: user.profile_uid } : {}),
+        }
+      : null;
+    const scope = this.deps.scopes.openScope({
+      pluginId: plugin.id,
+      kind: 'request',
+      request,
+      lifetimeMs: timeoutMs,
+      maxBodyBytes: Math.max(this.deps.maxBodyBytes, route.options?.body?.maxBytes ?? 0),
+    });
+    return this.finish(scope, timeoutMs, {
+      principal,
+      license,
+      space: spaceFromBasePath(coreStart.http.basePath.get(request)),
+      requestId: request.id,
+    });
+  }
+
+  private finish(
+    scope: HostScope,
+    timeoutMs: number,
+    data: {
+      principal: Principal | null;
+      license?: LicenseSnapshot;
+      space?: string;
+      requestId?: string;
+    }
+  ): OpenCallback {
+    const envelope: CallbackEnvelope = {
+      host: { url: this.deps.hostUrl(), protocol: PROTOCOL_VERSION },
+      scope: {
+        id: scope.id,
+        token: scope.token,
+        kind: scope.kind,
+        deadline: scope.deadline,
+        principal: data.principal,
+        ...(data.space !== undefined ? { space: data.space } : {}),
+        ...(data.requestId !== undefined ? { requestId: data.requestId } : {}),
+        locale: this.deps.locale(),
+        ...(data.license ? { license: data.license } : {}),
+        elasticsearch: { mode: 'proxy' },
+      },
+    };
+    return {
+      envelope,
+      scope,
+      timeoutMs,
+      close: () => this.deps.scopes.closeScope(scope),
+    };
+  }
+
+  private async license(plugin: RegisteredPlugin) {
+    const licensing = this.deps.getLicensing();
+    if (!Object.hasOwn(plugin.manifest.needs, 'licensing') || !licensing) {
+      return undefined;
+    }
+    return toLicenseSnapshot(await licensing.getLicense());
+  }
+}
+
+function spaceFromBasePath(basePath: string) {
+  const match = /\/s\/([a-z0-9_-]+)$/.exec(basePath);
+  return match ? match[1] : 'default';
+}

@@ -7,20 +7,27 @@
  * License v3.0 only", or the "Server Side Public License, v 1".
  */
 
+import type { IRouter } from '@kbn/core/server';
 import type { Logger } from '@kbn/logging';
-import type { PluginDefinition, PluginManifest } from '@kbn/platform-sdk';
+import type { PluginManifest } from '@kbn/platform-sdk';
+import type { PluginDefinition } from '@kbn/platform-sdk-node';
 
 export interface RegisterPluginOptions {
   /** The plugin manifest, as data. Registration happens from it, synchronously. */
   manifest: PluginManifest;
+  /**
+   * The calling plugin's own router (`core.http.createRouter()`), so the routes declared in the
+   * manifest are owned by that plugin (OAS, telemetry, deprecations) as before the port.
+   */
+  router: IRouter;
+  /** The calling plugin's logger (`initContext.logger.get()`). Plugin records are logged under it. */
+  logger: Logger;
   /** Loads the plugin definition for `in_process` placement. Not called otherwise. */
   load: () => Promise<PluginDefinition<any>>;
   /** Absolute path of the process entry for `child_process` placement (calls `runPlugin`). */
   entry: string;
   /** The plugin's validated configuration, delivered at init. */
   config?: unknown;
-  /** Logger for the plugin's own records. Defaults to a child of the host logger. */
-  logger?: Logger;
 }
 
 export interface PlatformSdkHostSetup {

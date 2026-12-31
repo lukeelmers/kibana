@@ -10,19 +10,27 @@
 import {
   PlatformSdkError,
   jsonRoundTrip,
-  type HttpRoutesInvokeRequest,
-  type HttpRoutesInvokeResponse,
-  type PluginDefinition,
+  type PluginOperationId,
+  type PluginOperationTypes,
 } from '@kbn/platform-sdk';
-import { PluginRuntime } from '@kbn/platform-sdk-node';
+import { PluginRuntime, type PluginDefinition } from '@kbn/platform-sdk-node';
 import type { HostApiDispatcher } from '../host_api/dispatcher';
-import { Readiness, type BackendContext, type PluginBackend } from './types';
+import {
+  Readiness,
+  initializeAndStart,
+  runBackgroundCallback,
+  type BackendContext,
+  type CallOptions,
+  type PluginBackend,
+} from './types';
 import { InProcessHostTransport, asOverTheWire } from './in_process_transport';
+import { STOP_CALLBACK_TIMEOUT_MS } from './url';
 
 /**
  * `in_process` placement. The plugin's handlers run in Kibana's process, but every message in both
  * directions goes through `jsonRoundTrip`, which throws on values that would not survive the wire
- * (functions, class instances, Dates, cycles...). This mirrors remotable's in-process backend.
+ * (functions, class instances, Dates, cycles...), and goes through the same authentication, scope
+ * and deadline checks as out of process. This mirrors remotable's in-process backend.
  */
 export class InProcessBackend implements PluginBackend {
   public readonly placement = 'in_process' as const;
@@ -35,15 +43,24 @@ export class InProcessBackend implements PluginBackend {
     private readonly load: () => Promise<PluginDefinition<any>>
   ) {}
 
+  public get isReady() {
+    return this.readiness.current === 'ready';
+  }
+
   start() {
     this.readiness.set('starting');
     this.startAsync().then(
       () => this.readiness.set('ready'),
       (error) => {
+        this.runtime = undefined;
         this.context.logger.error(`in-process plugin failed to start: ${error.message}`);
         this.readiness.set('failed', error.message);
       }
     );
+  }
+
+  fail(reason: string) {
+    this.readiness.set('failed', reason);
   }
 
   private async startAsync() {
@@ -55,38 +72,88 @@ export class InProcessBackend implements PluginBackend {
         `loaded ${id}@${version}, registered ${this.context.manifest.id}@${this.context.manifest.version}`
       );
     }
-    const runtime = new PluginRuntime({
+    this.runtime = new PluginRuntime({
       definition,
       secret: this.context.secret,
-      transport: new InProcessHostTransport(this.dispatcher),
-      logSink: (record) => this.context.relog(record),
+      transport: new InProcessHostTransport(this.dispatcher, this.context.secret),
+      // Records cross the boundary as JSON too, so `meta` behaves as it does out of process.
+      logSink: (record) => this.context.relog(jsonRoundTrip(record, 'log record')),
     });
-    const initRequest = jsonRoundTrip(this.context.buildInitRequest(), 'plugin_init request');
-    await asOverTheWire(() => runtime.init(initRequest, this.context.pluginToken()), 'plugin_init');
-    this.runtime = runtime;
+    await initializeAndStart(
+      (op, body, options) => this.callRuntime(op, body, options),
+      this.context
+    );
   }
 
   whenReady(timeoutMs: number) {
     return this.readiness.wait(timeoutMs);
   }
 
-  invokeRoute(
-    request: HttpRoutesInvokeRequest,
-    token: string,
-    signal: AbortSignal
-  ): Promise<HttpRoutesInvokeResponse> {
-    const runtime = this.runtime;
-    if (!runtime) {
+  call<K extends PluginOperationId>(
+    operationId: K,
+    body: PluginOperationTypes[K]['request'],
+    options: CallOptions
+  ): Promise<PluginOperationTypes[K]['response']> {
+    if (!this.isReady) {
       return Promise.reject(new PlatformSdkError('unavailable', 'plugin is not started'));
     }
-    return asOverTheWire(
-      () =>
-        runtime.invokeRoute(jsonRoundTrip(request, 'http_routes_v1_invoke request'), token, signal),
-      'http_routes_v1_invoke'
-    );
+    return this.callRuntime(operationId, body, options);
+  }
+
+  /** Same contract as an HTTP call: authenticated, JSON only, aborted on the caller's signal or deadline. */
+  private async callRuntime<K extends PluginOperationId>(
+    operationId: K,
+    body: PluginOperationTypes[K]['request'],
+    { signal, timeoutMs }: CallOptions
+  ): Promise<PluginOperationTypes[K]['response']> {
+    const runtime = this.runtime;
+    if (!runtime) {
+      throw new PlatformSdkError('unavailable', 'plugin is not started');
+    }
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    const interrupted = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(
+          new PlatformSdkError('timeout', `plugin did not answer ${operationId} in ${timeoutMs} ms`)
+        );
+      }, timeoutMs);
+      onAbort = () => {
+        controller.abort();
+        reject(new PlatformSdkError('aborted', `${operationId} was aborted`));
+      };
+      if (signal?.aborted) onAbort();
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([
+        asOverTheWire(() => {
+          runtime.authenticate(this.context.secret);
+          return runtime.handle(
+            operationId,
+            jsonRoundTrip(body, `${operationId} request`),
+            controller.signal
+          );
+        }, operationId),
+        interrupted,
+      ]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   async stop() {
+    if (this.isReady) {
+      await runBackgroundCallback(
+        (op, body, options) => this.callRuntime(op, body, options),
+        this.context,
+        'plugin_stop',
+        STOP_CALLBACK_TIMEOUT_MS
+      ).catch((error) => this.context.logger.warn(`plugin stop callback failed: ${error.message}`));
+    }
     this.runtime = undefined;
     this.readiness.set('stopped', 'Kibana is stopping');
   }

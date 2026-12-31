@@ -9,39 +9,50 @@
 
 import {
   PlatformSdkError,
-  type HttpRoutesInvokeRequest,
-  type HttpRoutesInvokeResponse,
+  type PluginOperationId,
+  type PluginOperationTypes,
 } from '@kbn/platform-sdk';
 import { PluginHttpClient } from './plugin_http_client';
-import { Readiness, type BackendContext, type PluginBackend } from './types';
+import {
+  Readiness,
+  initializeAndStart,
+  runBackgroundCallback,
+  type BackendContext,
+  type CallOptions,
+  type PluginBackend,
+} from './types';
 
 const MIN_RETRY_MS = 1000;
 const MAX_RETRY_MS = 30_000;
+/** Timeout of 1 health or manifest request. */
+export const PROBE_TIMEOUT_MS = 5000;
+/** Time the plugin's `stop` callback may take when Kibana stops. */
+export const STOP_CALLBACK_TIMEOUT_MS = 5000;
 
 /**
- * Health, manifest check and init against a plugin process at `client`. Shared by the url and
- * child_process backends.
+ * Health, manifest check, init and start against a plugin process at `client`. Shared by the url
+ * and child_process backends.
  */
 export async function connectAndInit(client: PluginHttpClient, context: BackendContext) {
-  await client.call('plugin_getHealth', undefined, { timeoutMs: 5000 });
-  const manifest = await client.call('plugin_getManifest', undefined, { timeoutMs: 5000 });
-  if (manifest.id !== context.manifest.id || manifest.version !== context.manifest.version) {
+  await client.call('plugin_getHealth', undefined, { timeoutMs: PROBE_TIMEOUT_MS });
+  const manifest = await client.call('plugin_getManifest', undefined, {
+    timeoutMs: PROBE_TIMEOUT_MS,
+  });
+  if (manifest?.id !== context.manifest.id || manifest.version !== context.manifest.version) {
     throw new PlatformSdkError(
       'incompatible',
-      `process serves ${manifest.id}@${manifest.version}, Kibana registered ` +
+      `process serves ${manifest?.id}@${manifest?.version}, Kibana registered ` +
         `${context.manifest.id}@${context.manifest.version}`
     );
   }
-  await client.call('plugin_init', context.buildInitRequest(), {
-    token: context.pluginToken(),
-    timeoutMs: 60_000,
-  });
+  await initializeAndStart((op, body, options) => client.call(op, body, options), context);
 }
 
 /**
  * `url` placement: a service started independently (any language). Kibana does not manage its
  * lifecycle. It connects at start, retries with backoff until the service answers, and reconnects
- * (re-running the idempotent init) when a call finds the service unavailable.
+ * (repeating init and start) when a call finds the service unavailable. The service learns the host
+ * address from each callback, so it keeps working when Kibana restarts on a new port.
  */
 export class UrlBackend implements PluginBackend {
   public readonly placement = 'url' as const;
@@ -52,13 +63,26 @@ export class UrlBackend implements PluginBackend {
   private stopped = false;
   private connecting = false;
 
-  constructor(private readonly context: BackendContext, url: string) {
-    this.client = new PluginHttpClient(url);
+  constructor(
+    private readonly context: BackendContext,
+    url: string
+  ) {
+    this.client = new PluginHttpClient(url, context.secret);
+  }
+
+  public get isReady() {
+    return this.readiness.current === 'ready';
   }
 
   start() {
     this.stopped = false;
+    this.readiness.set('starting');
     this.connect();
+  }
+
+  fail(reason: string) {
+    this.stopped = true;
+    this.readiness.set('failed', reason);
   }
 
   private connect() {
@@ -95,13 +119,13 @@ export class UrlBackend implements PluginBackend {
     return this.readiness.wait(timeoutMs);
   }
 
-  async invokeRoute(
-    request: HttpRoutesInvokeRequest,
-    token: string,
-    signal: AbortSignal
-  ): Promise<HttpRoutesInvokeResponse> {
+  async call<K extends PluginOperationId>(
+    operationId: K,
+    body: PluginOperationTypes[K]['request'],
+    options: CallOptions
+  ): Promise<PluginOperationTypes[K]['response']> {
     try {
-      return await this.client.call('http_routes_v1_invoke', request, { token, signal });
+      return await this.client.call(operationId, body, options);
     } catch (error) {
       if (error instanceof PlatformSdkError && error.code === 'unavailable') {
         // The service went away or restarted and lost its init state.
@@ -112,8 +136,17 @@ export class UrlBackend implements PluginBackend {
   }
 
   async stop() {
+    const wasReady = this.isReady;
     this.stopped = true;
     clearTimeout(this.retryTimer);
     this.readiness.set('stopped', 'Kibana is stopping');
+    if (wasReady) {
+      await runBackgroundCallback(
+        (op, body, options) => this.client.call(op, body, options),
+        this.context,
+        'plugin_stop',
+        STOP_CALLBACK_TIMEOUT_MS
+      ).catch((error) => this.context.logger.warn(`plugin stop callback failed: ${error.message}`));
+    }
   }
 }
