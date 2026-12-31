@@ -90,6 +90,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1): node roles of the Kibana that opened the scope.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "initContext.node.roles",
@@ -114,6 +115,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1): publicBaseUrl and serverBasePath; local helpers prepend and remove.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.setup.http.basePath*",
@@ -126,6 +128,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1), same as setup.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.http.basePath*",
@@ -138,6 +141,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1): protocol, hostname, port, name.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.setup.http.getServerInfo",
@@ -150,6 +154,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1).",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.http.getServerInfo",
@@ -162,6 +167,7 @@
           "role": "coveredWithoutOperation",
           "summary": "Local helper over host info serverBasePath.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.setup.http.staticAssets*",
@@ -186,6 +192,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1): a cloud object with the deployment and serverless project facts the cloud plugin exposes as getters.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.cloud.*",
@@ -198,6 +205,7 @@
           "role": "coveredWithoutOperation",
           "summary": "host info (1.1): cps.enabled.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.cps.setup.getCpsEnabled",
@@ -302,7 +310,7 @@
         {
           "name": "core.setup.http.registerRouteHandlerContext",
           "role": "coveredWithoutOperation",
-          "summary": "Redesigned as a local library: the plugin builds its own per-request context from the scope inside its process. Cross-plugin consumers call the owner through its routes or a module.",
+          "summary": "Redesigned as a local library: the plugin builds its own per-request context from the scope inside its process. Cross-plugin readers of `context.<name>` exist for actions (alerting, monitoring), alerting (ml, monitoring, workflows_management), lists (security_solution), licensing (6 plugins, served by the licensing module), and search and savedQuery (data). Those owners need a module or a contract before their readers can move.",
           "since": "1.0",
           "redesign": "registerRouteHandlerContext",
           "replaces": [
@@ -334,13 +342,13 @@
     {
       "name": "elasticsearch",
       "side": "server",
-      "version": "1.0",
+      "version": "1.1",
       "status": "implemented",
       "kinds": [
         "host_calls"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Elasticsearch requests as the current user or, with a permission, the internal user.",
+      "description": "Elasticsearch requests as the current user, the task user (1.1) or, with a permission, the internal user.",
       "pluginsUsing": 139,
       "permissions": [
         "elasticsearch.internalUser"
@@ -352,6 +360,7 @@
           "summary": "Run 1 Elasticsearch request.",
           "since": "1.0",
           "scope": "any",
+          "permission": "elasticsearch.internalUser",
           "replaces": [
             {
               "api": "type.IScopedClusterClient.asCurrentUser*",
@@ -404,7 +413,7 @@
         {
           "api": "type.IScopedClusterClient.asSecondaryAuthUser",
           "plugins": 13,
-          "reason": "1.1 candidate: `as: secondaryAuthUser` needs the end user credential forwarded as es-secondary-authorization by the host. After the catalog it is the top server blocker that is a single op (13 plugins, the only blocker for 4)."
+          "reason": "1.2 candidate (1.1 is taken by `as: taskUser`): `as: secondaryAuthUser` needs the host to forward the end user credential as `es-secondary-authorization`. After the catalog it is the top server blocker that is a single op (13 plugins, the only blocker for 4)."
         }
       ]
     },
@@ -428,6 +437,7 @@
           "role": "contribution",
           "summary": "Licensed features for the feature usage API (1.1).",
           "since": "1.1",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.licensing.setup.featureUsage.register",
@@ -466,6 +476,7 @@
           "summary": "Record use of a licensed feature.",
           "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.licensing.start.featureUsage.notifyUsage",
@@ -578,6 +589,7 @@
           "summary": "User profiles by uid.",
           "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.userProfile.bulkGet",
@@ -595,6 +607,7 @@
           "summary": "User profile suggestions.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.userProfile.suggest",
@@ -612,6 +625,7 @@
           "summary": "Write 1 audit event.",
           "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.security.setup.audit.asScoped",
@@ -634,6 +648,7 @@
           "since": "1.1",
           "scope": "request",
           "permission": "identity.apiKeys",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.security.authc.apiKeys",
@@ -652,6 +667,7 @@
           "since": "1.1",
           "scope": "any",
           "permission": "identity.apiKeys",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.security.authc.apiKeys",
@@ -688,6 +704,7 @@
           "role": "coveredWithoutOperation",
           "summary": "bulkGetUserProfiles with scope.principal.profile_uid.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.userProfile.getCurrent",
@@ -725,13 +742,13 @@
       "name": "savedObjects.types",
       "side": "server",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "manifest",
         "host_calls"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Saved object types as data (mappings, model versions) and the type registry.",
+      "description": "Saved object types as data (mappings, declarative model versions), registered by the host at setup.",
       "pluginsUsing": 81,
       "permissions": [],
       "operations": [
@@ -751,8 +768,9 @@
           "name": "getTypes",
           "role": "hostCall",
           "summary": "Registered types as data.",
-          "since": "1.0",
+          "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.savedObjects.getTypeRegistry",
@@ -771,8 +789,9 @@
         {
           "name": "core.start.savedObjects.getIndexForType",
           "role": "coveredWithoutOperation",
-          "summary": "getTypes returns the index.",
+          "summary": "getTypes (1.1) returns the index.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.savedObjects.getIndexForType",
@@ -783,8 +802,9 @@
         {
           "name": "core.setup.savedObjects.getDefaultIndex",
           "role": "coveredWithoutOperation",
-          "summary": "getTypes returns the index.",
+          "summary": "getTypes (1.1) returns the index.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.setup.savedObjects.getDefaultIndex",
@@ -799,15 +819,15 @@
       "name": "savedObjects.client",
       "side": "server",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "host_calls"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Saved objects CRUD as the current user or, with a permission, internally.",
+      "description": "Saved objects CRUD, find, bulk and point in time as the current user, or as an internal repository limited to the plugin's own types.",
       "pluginsUsing": 109,
       "permissions": [
-        "savedObjects.internal"
+        "savedObjects.internalUser"
       ],
       "operations": [
         {
@@ -816,6 +836,7 @@
           "summary": "Get 1 object.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.get",
@@ -833,57 +854,11 @@
           "summary": "Get several objects.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.bulkGet",
               "plugins": 28
-            }
-          ]
-        },
-        {
-          "name": "resolve",
-          "role": "hostCall",
-          "summary": "Resolve 1 object with alias handling.",
-          "since": "1.0",
-          "scope": "any",
-          "replaces": [
-            {
-              "api": "type.SavedObjectsClientContract.resolve",
-              "plugins": 17
-            }
-          ]
-        },
-        {
-          "name": "find",
-          "role": "hostCall",
-          "summary": "Find objects.",
-          "since": "1.0",
-          "scope": "any",
-          "replaces": [
-            {
-              "api": "type.SavedObjectsClientContract.find",
-              "plugins": 53
-            },
-            {
-              "api": "type.ISavedObjectsRepository.find",
-              "plugins": 15
-            }
-          ]
-        },
-        {
-          "name": "findPage",
-          "role": "hostCall",
-          "summary": "Point-in-time iteration by page.",
-          "since": "1.0",
-          "scope": "any",
-          "replaces": [
-            {
-              "api": "type.SavedObjectsClientContract.createPointInTimeFinder",
-              "plugins": 24
-            },
-            {
-              "api": "type.ISavedObjectsRepository.createPointInTimeFinder",
-              "plugins": 8
             }
           ]
         },
@@ -893,6 +868,7 @@
           "summary": "Create 1 object.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.create",
@@ -910,6 +886,7 @@
           "summary": "Create several objects.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.bulkCreate",
@@ -923,6 +900,7 @@
           "summary": "Update 1 object.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.update",
@@ -940,6 +918,7 @@
           "summary": "Update several objects.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.bulkUpdate",
@@ -953,6 +932,7 @@
           "summary": "Delete 1 object.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.delete",
@@ -970,6 +950,7 @@
           "summary": "Delete several objects.",
           "since": "1.0",
           "scope": "any",
+          "permission": "savedObjects.internalUser",
           "replaces": [
             {
               "api": "type.SavedObjectsClientContract.bulkDelete",
@@ -978,9 +959,73 @@
           ]
         },
         {
+          "name": "find",
+          "role": "hostCall",
+          "summary": "Find objects, with point in time paging.",
+          "since": "1.0",
+          "scope": "any",
+          "permission": "savedObjects.internalUser",
+          "replaces": [
+            {
+              "api": "type.SavedObjectsClientContract.find",
+              "plugins": 53
+            },
+            {
+              "api": "type.ISavedObjectsRepository.find",
+              "plugins": 15
+            },
+            {
+              "api": "type.SavedObjectsClientContract.createPointInTimeFinder",
+              "plugins": 24
+            },
+            {
+              "api": "type.ISavedObjectsRepository.createPointInTimeFinder",
+              "plugins": 8
+            }
+          ]
+        },
+        {
+          "name": "openPointInTime",
+          "role": "hostCall",
+          "summary": "Open a point in time.",
+          "since": "1.0",
+          "scope": "any",
+          "permission": "savedObjects.internalUser",
+          "replaces": [
+            {
+              "api": "type.SavedObjectsClientContract.openPointInTimeForType",
+              "plugins": 5
+            }
+          ]
+        },
+        {
+          "name": "closePointInTime",
+          "role": "hostCall",
+          "summary": "Close a point in time.",
+          "since": "1.0",
+          "scope": "any",
+          "permission": "savedObjects.internalUser",
+          "replaces": []
+        },
+        {
+          "name": "resolve",
+          "role": "hostCall",
+          "summary": "Resolve 1 object with alias handling.",
+          "since": "1.1",
+          "scope": "any",
+          "permission": "savedObjects.internalUser",
+          "status": "specified",
+          "replaces": [
+            {
+              "api": "type.SavedObjectsClientContract.resolve",
+              "plugins": 17
+            }
+          ]
+        },
+        {
           "name": "core.start.savedObjects.getScopedClient",
           "role": "coveredWithoutOperation",
-          "summary": "The request scope is the client.",
+          "summary": "`as: currentUser` in a request scope.",
           "since": "1.0",
           "replaces": [
             {
@@ -992,7 +1037,7 @@
         {
           "name": "core.start.savedObjects.createInternalRepository",
           "role": "coveredWithoutOperation",
-          "summary": "`as: internal` with the savedObjects.internal permission.",
+          "summary": "`as: internalUser` with the savedObjects.internalUser permission, own types only.",
           "since": "1.0",
           "replaces": [
             {
@@ -1004,7 +1049,7 @@
         {
           "name": "core.requestContext.savedObjects.client",
           "role": "coveredWithoutOperation",
-          "summary": "The request scope is the client.",
+          "summary": "`as: currentUser` in a request scope.",
           "since": "1.0",
           "replaces": [
             {
@@ -1016,7 +1061,7 @@
         {
           "name": "core.requestContext.savedObjects.getClient",
           "role": "coveredWithoutOperation",
-          "summary": "The request scope is the client; hidden types are listed in the manifest.",
+          "summary": "`as: currentUser`; hidden types are included when they are the plugin's own.",
           "since": "1.0",
           "replaces": [
             {
@@ -1028,7 +1073,7 @@
         {
           "name": "core.start.savedObjects.getUnsafeInternalClient",
           "role": "coveredWithoutOperation",
-          "summary": "`as: internal`.",
+          "summary": "`as: internalUser`, own types only.",
           "since": "1.0",
           "replaces": [
             {
@@ -1074,11 +1119,6 @@
           "reason": "1.1 candidate."
         },
         {
-          "api": "type.SavedObjectsClientContract.openPointInTimeForType",
-          "plugins": 5,
-          "reason": "findPage covers point-in-time iteration."
-        },
-        {
           "api": "type.ISavedObjectsRepository.incrementCounter",
           "plugins": 4,
           "reason": "1.1 candidate; usage counters cover the common use."
@@ -1089,14 +1129,14 @@
       "name": "tasks",
       "side": "server",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "manifest",
         "callbacks",
         "host_calls"
       ],
       "owner": "@elastic/response-ops",
-      "description": "Task types as data with a run callback; schedule, run and remove tasks.",
+      "description": "Task types as data with a run callback; schedule, run soon and remove tasks.",
       "pluginsUsing": 36,
       "permissions": [],
       "operations": [
@@ -1127,32 +1167,6 @@
           ]
         },
         {
-          "name": "schedule",
-          "role": "hostCall",
-          "summary": "Schedule a task.",
-          "since": "1.0",
-          "scope": "any",
-          "replaces": [
-            {
-              "api": "plugin.taskManager.start.schedule",
-              "plugins": 10
-            }
-          ]
-        },
-        {
-          "name": "get",
-          "role": "hostCall",
-          "summary": "Read a task.",
-          "since": "1.0",
-          "scope": "any",
-          "replaces": [
-            {
-              "api": "plugin.taskManager.start.get",
-              "plugins": 19
-            }
-          ]
-        },
-        {
           "name": "removeIfExists",
           "role": "hostCall",
           "summary": "Remove a task.",
@@ -1179,11 +1193,40 @@
           ]
         },
         {
+          "name": "schedule",
+          "role": "hostCall",
+          "summary": "Schedule a task.",
+          "since": "1.1",
+          "scope": "any",
+          "status": "specified",
+          "replaces": [
+            {
+              "api": "plugin.taskManager.start.schedule",
+              "plugins": 10
+            }
+          ]
+        },
+        {
+          "name": "get",
+          "role": "hostCall",
+          "summary": "Read a task.",
+          "since": "1.1",
+          "scope": "any",
+          "status": "specified",
+          "replaces": [
+            {
+              "api": "plugin.taskManager.start.get",
+              "plugins": 19
+            }
+          ]
+        },
+        {
           "name": "fetch",
           "role": "hostCall",
-          "summary": "Search tasks.",
-          "since": "1.0",
+          "summary": "List tasks by a typed filter.",
+          "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.taskManager.start.fetch",
@@ -1195,8 +1238,9 @@
           "name": "bulkRemove",
           "role": "hostCall",
           "summary": "Remove several tasks.",
-          "since": "1.0",
+          "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.taskManager.start.bulkRemove",
@@ -1255,14 +1299,14 @@
       "name": "telemetry",
       "side": "server",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "manifest",
         "callbacks",
         "host_calls"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Usage collectors (fetch callback), usage counters and EBT events.",
+      "description": "EBT event types as data and reportEvent; usage collectors (fetch callback) and counters specified.",
       "pluginsUsing": 70,
       "permissions": [],
       "operations": [
@@ -1270,8 +1314,9 @@
           "name": "usageCollectors",
           "role": "contribution",
           "summary": "Usage collector declarations.",
-          "since": "1.0",
+          "since": "1.1",
           "extensionPoint": "usageCollection.Collector",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.usageCollection.setup.makeUsageCollector",
@@ -1284,7 +1329,7 @@
           ]
         },
         {
-          "name": "ebtEventTypes",
+          "name": "telemetryEvents",
           "role": "contribution",
           "summary": "EBT event type declarations.",
           "since": "1.0",
@@ -1299,7 +1344,8 @@
           "name": "usageCounters",
           "role": "contribution",
           "summary": "Usage counter domains.",
-          "since": "1.0",
+          "since": "1.1",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.usageCollection.setup.createUsageCounter",
@@ -1328,8 +1374,9 @@
           "name": "incrementCounter",
           "role": "hostCall",
           "summary": "Increment a usage counter.",
-          "since": "1.0",
+          "since": "1.1",
           "scope": "any",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.usageCollection.setup.createUsageCounter",
@@ -1341,8 +1388,9 @@
           "name": "fetchUsage",
           "role": "callback",
           "summary": "Return the usage of 1 collector.",
-          "since": "1.0",
+          "since": "1.1",
           "scope": "background",
+          "status": "specified",
           "replaces": [
             {
               "api": "plugin.usageCollection.setup.makeUsageCollector",
@@ -1372,14 +1420,14 @@
       "name": "featureFlags",
       "side": "server",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "manifest",
         "host_calls",
         "events"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Declared feature flags: snapshot in every scope, a host call and a change event.",
+      "description": "Declared feature flags evaluated by Kibana: a host call and a change event.",
       "pluginsUsing": 23,
       "permissions": [],
       "operations": [
@@ -1391,9 +1439,9 @@
           "replaces": []
         },
         {
-          "name": "getValues",
+          "name": "getValue",
           "role": "hostCall",
-          "summary": "Current values of declared flags.",
+          "summary": "Current value of 1 declared flag.",
           "since": "1.0",
           "scope": "any",
           "replaces": [
@@ -1410,6 +1458,54 @@
               "plugins": 2
             }
           ]
+        }
+      ],
+      "omitted": []
+    },
+    {
+      "name": "contract",
+      "side": "server",
+      "version": "1.0",
+      "status": "implemented",
+      "kinds": [
+        "manifest",
+        "callbacks",
+        "host_calls"
+      ],
+      "owner": "@elastic/kibana-core",
+      "description": "Serves the plugin's existing in-process setup and start contract from its Kibana shell: method callbacks and events.",
+      "pluginsUsing": 0,
+      "permissions": [],
+      "operations": [
+        {
+          "name": "contractMethods",
+          "role": "contribution",
+          "summary": "Contract methods the shell forwards.",
+          "since": "1.0",
+          "replaces": []
+        },
+        {
+          "name": "contractEvents",
+          "role": "contribution",
+          "summary": "Contract events the plugin emits.",
+          "since": "1.0",
+          "replaces": []
+        },
+        {
+          "name": "emit",
+          "role": "hostCall",
+          "summary": "Emit 1 contract event.",
+          "since": "1.0",
+          "scope": "any",
+          "replaces": []
+        },
+        {
+          "name": "invoke",
+          "role": "callback",
+          "summary": "Run 1 contract method.",
+          "since": "1.0",
+          "scope": "any",
+          "replaces": []
         }
       ],
       "omitted": []
@@ -1921,7 +2017,15 @@
             {
               "api": "plugin.encryptedSavedObjects.setup.createMigration",
               "plugins": 3
-            },
+            }
+          ]
+        },
+        {
+          "name": "encryptedModelVersions",
+          "role": "contribution",
+          "summary": "Encryption changes at a model version, as data.",
+          "since": "1.0",
+          "replaces": [
             {
               "api": "plugin.encryptedSavedObjects.setup.createModelVersion",
               "plugins": 1
@@ -1976,7 +2080,7 @@
         {
           "name": "plugin.encryptedSavedObjects.start.isEncryptionError",
           "role": "coveredWithoutOperation",
-          "summary": "Error envelope with details.encryptionError.",
+          "summary": "Error envelope with encryptionError: true (proposed field on SavedObjectsError).",
           "since": "1.0",
           "replaces": [
             {
@@ -2071,6 +2175,7 @@
           "summary": "Run a connector and wait for the result.",
           "since": "1.0",
           "scope": "any",
+          "permission": "actions.unsecuredExecute",
           "replaces": [
             {
               "api": "type.ActionsClient.execute",
@@ -2210,7 +2315,7 @@
       ],
       "owner": "@elastic/response-ops",
       "description": "Declare rule types as data with an executeRule callback; stage alerts-as-data for the run.",
-      "pluginsUsing": 16,
+      "pluginsUsing": 14,
       "permissions": [],
       "operations": [
         {
@@ -2253,12 +2358,7 @@
           "summary": "Search this rule's alerts.",
           "since": "1.0",
           "scope": "request",
-          "replaces": [
-            {
-              "api": "type.RuleExecutorAlertsClient.find",
-              "plugins": 4
-            }
-          ]
+          "replaces": []
         },
         {
           "name": "executeRule",
@@ -2276,7 +2376,7 @@
         {
           "name": "type.RuleExecutorAlertsClient.getRecoveredAlerts",
           "role": "coveredWithoutOperation",
-          "summary": "Local: tracked active alerts from the input that the run did not report.",
+          "summary": "Local: tracked active alerts from the input that the run did not report. Valid after the executor finishes reporting, as today.",
           "since": "1.0",
           "replaces": [
             {
@@ -2298,18 +2398,6 @@
           ]
         },
         {
-          "name": "type.RuleExecutorAlertsClient.getAuthorizedAlertsIndices",
-          "role": "coveredWithoutOperation",
-          "summary": "Input field authorizedAlertsIndices.",
-          "since": "1.0",
-          "replaces": [
-            {
-              "api": "type.RuleExecutorAlertsClient.getAuthorizedAlertsIndices",
-              "plugins": 4
-            }
-          ]
-        },
-        {
           "name": "type.RuleExecutorAlertsClient.isTrackedAlert",
           "role": "coveredWithoutOperation",
           "summary": "Local: lookup in the trackedAlerts snapshot.",
@@ -2317,18 +2405,6 @@
           "replaces": [
             {
               "api": "type.RuleExecutorAlertsClient.isTrackedAlert",
-              "plugins": 2
-            }
-          ]
-        },
-        {
-          "name": "type.RuleExecutorAlertsClient.get",
-          "role": "coveredWithoutOperation",
-          "summary": "Local: lookup in the trackedAlerts snapshot (alertDoc when declared).",
-          "since": "1.0",
-          "replaces": [
-            {
-              "api": "type.RuleExecutorAlertsClient.get",
               "plugins": 2
             }
           ]
@@ -2626,6 +2702,14 @@
           ]
         },
         {
+          "name": "sendToolUiEvent",
+          "role": "hostCall",
+          "summary": "UI event for a running tool call.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": []
+        },
+        {
           "name": "emitTriggerEvent",
           "role": "hostCall",
           "summary": "Emit a declared workflow trigger event.",
@@ -2676,6 +2760,14 @@
               "plugins": 17
             }
           ]
+        },
+        {
+          "name": "checkToolAvailability",
+          "role": "callback",
+          "summary": "Availability check for a tool.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": []
         }
       ],
       "omitted": [
@@ -3019,7 +3111,9 @@
       "owner": "@elastic/kibana-discover",
       "description": "Data views as specs through host calls, with a local read-only view.",
       "pluginsUsing": 22,
-      "permissions": [],
+      "permissions": [
+        "dataViews.internalUser"
+      ],
       "operations": [
         {
           "name": "get",
@@ -3027,6 +3121,7 @@
           "summary": "One data view by id.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3041,6 +3136,7 @@
           "summary": "Find data views.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3055,6 +3151,7 @@
           "summary": "Default data view.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3069,6 +3166,7 @@
           "summary": "Create a data view.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3083,6 +3181,7 @@
           "summary": "Patch a data view.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3097,6 +3196,7 @@
           "summary": "Delete a data view.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3111,6 +3211,7 @@
           "summary": "Fields for a pattern.",
           "since": "1.0",
           "scope": "any",
+          "permission": "dataViews.internalUser",
           "redesign": "dataViewsServiceFactory",
           "replaces": [
             {
@@ -3189,6 +3290,22 @@
               "plugins": 16
             }
           ]
+        },
+        {
+          "name": "comparePanels",
+          "role": "callback",
+          "summary": "Batched state equality for 1 type.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": []
+        },
+        {
+          "name": "replacementPanels",
+          "role": "callback",
+          "summary": "Batched replacement panels for 1 type.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": []
         }
       ],
       "omitted": [
@@ -3269,15 +3386,16 @@
         "local_lib"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Exposed config, environment, doc links and cloud facts as mount context data.",
+      "description": "Environment, doc links and cloud facts as synchronous data.",
       "pluginsUsing": 162,
       "permissions": [],
       "operations": [
         {
           "name": "core.setup.getStartServices",
           "role": "coveredWithoutOperation",
-          "summary": "No lifecycle split: the SDK object is complete at mount.",
+          "summary": "No lifecycle split: the SDK object is complete at mount (implemented).",
           "since": "1.0",
+          "status": "implemented",
           "replaces": [
             {
               "api": "core.setup.getStartServices",
@@ -3288,7 +3406,7 @@
         {
           "name": "initContext.env.*",
           "role": "coveredWithoutOperation",
-          "summary": "mountContext.kibanaVersion and buildFlavor.",
+          "summary": "config.get() kibanaVersion and buildFlavor.",
           "since": "1.0",
           "replaces": [
             {
@@ -3300,7 +3418,7 @@
         {
           "name": "core.start.docLinks*",
           "role": "coveredWithoutOperation",
-          "summary": "Bundled @kbn/doc-links keyed by mountContext.kibanaVersion.",
+          "summary": "Bundled @kbn/doc-links keyed by kibanaVersion.",
           "since": "1.0",
           "replaces": [
             {
@@ -3310,25 +3428,257 @@
           ]
         },
         {
-          "name": "plugin.cloud.*",
+          "name": "plugin.cloud.setup.*",
           "role": "coveredWithoutOperation",
-          "summary": "Mount context cloud object (1.1), the same facts as server host info.",
+          "summary": "config.get().cloud.",
           "since": "1.0",
           "replaces": [
             {
-              "api": "plugin.cloud.*",
-              "plugins": 48
+              "api": "plugin.cloud.setup.*",
+              "plugins": 20
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.serverless*",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.serverless.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.serverless*",
+              "plugins": 16
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.isCloudEnabled",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.isCloudEnabled",
+              "plugins": 18
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.isServerlessEnabled",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.isServerlessEnabled",
+              "plugins": 11
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.deploymentUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.deploymentUrl",
+              "plugins": 5
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.isInTrial",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.isInTrial",
+              "plugins": 3
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.managedOtlp.url",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.managedOtlp.url",
+              "plugins": 3
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.getUrls",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.getUrls",
+              "plugins": 2
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.kibanaUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.kibanaUrl",
+              "plugins": 2
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.cloudId",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.cloudId",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.createDeploymentUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.createDeploymentUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.createProjectUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.createProjectUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.deploymentEditUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.deploymentEditUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.deploymentId",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.deploymentId",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.deploymentsUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.deploymentsUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.organizationUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.organizationUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.profileUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.profileUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.projectsUrl",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.projectsUrl",
+              "plugins": 1
+            }
+          ]
+        },
+        {
+          "name": "plugin.cloud.start.trialDaysLeft",
+          "role": "coveredWithoutOperation",
+          "summary": "config.get().cloud.",
+          "since": "1.0",
+          "replaces": [
+            {
+              "api": "plugin.cloud.start.trialDaysLeft",
+              "plugins": 1
             }
           ]
         }
       ],
-      "omitted": []
+      "omitted": [
+        {
+          "api": "plugin.cloud.start.getPrivilegedUrls",
+          "plugins": 9,
+          "reason": "An async call per user; 1.1 candidate as a host call."
+        },
+        {
+          "api": "plugin.cloud.start.CloudContextProvider",
+          "plugins": 5,
+          "reason": "A React component; remotes bundle their own context."
+        },
+        {
+          "api": "plugin.cloud.start.fetchElasticsearchConfig",
+          "plugins": 3,
+          "reason": "An async fetch; 1.1 candidate as a host call."
+        }
+      ]
     },
     {
       "name": "browser.http",
       "side": "browser",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "host_calls",
         "local_lib"
@@ -3341,7 +3691,7 @@
         {
           "name": "fetch",
           "role": "hostCall",
-          "summary": "Call a Kibana route.",
+          "summary": "Call a Kibana route with any method.",
           "since": "1.0",
           "scope": "request",
           "replaces": [
@@ -3349,23 +3699,6 @@
               "api": "core.start.http.fetch",
               "plugins": 23
             },
-            {
-              "api": "core.start.http.get",
-              "plugins": 87
-            },
-            {
-              "api": "core.start.http.post",
-              "plugins": 86
-            }
-          ]
-        },
-        {
-          "name": "send",
-          "role": "hostCall",
-          "summary": "PUT, DELETE or PATCH a Kibana route.",
-          "since": "1.1",
-          "scope": "request",
-          "replaces": [
             {
               "api": "core.start.http.put",
               "plugins": 45
@@ -3381,21 +3714,52 @@
           ]
         },
         {
-          "name": "core.start.http.basePath.prepend",
-          "role": "coveredWithoutOperation",
-          "summary": "Local helper over mount context basePath (prependBasePath).",
+          "name": "get",
+          "role": "hostCall",
+          "summary": "GET a Kibana route.",
           "since": "1.0",
+          "scope": "request",
+          "replaces": [
+            {
+              "api": "core.start.http.get",
+              "plugins": 87
+            }
+          ]
+        },
+        {
+          "name": "post",
+          "role": "hostCall",
+          "summary": "POST to a Kibana route.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": [
+            {
+              "api": "core.start.http.post",
+              "plugins": 86
+            }
+          ]
+        },
+        {
+          "name": "prependBasePath",
+          "role": "hostCall",
+          "summary": "Prefix a path with the base path.",
+          "since": "1.0",
+          "scope": "request",
           "replaces": [
             {
               "api": "core.start.http.basePath.prepend",
               "plugins": 60
+            },
+            {
+              "api": "core.setup.http.basePath.prepend",
+              "plugins": 7
             }
           ]
         },
         {
           "name": "core.start.http.basePath.get",
           "role": "coveredWithoutOperation",
-          "summary": "Mount context basePath.",
+          "summary": "prependBasePath('') returns the base path.",
           "since": "1.0",
           "replaces": [
             {
@@ -3405,21 +3769,9 @@
           ]
         },
         {
-          "name": "core.start.http.basePath.serverBasePath",
-          "role": "coveredWithoutOperation",
-          "summary": "Mount context serverBasePath.",
-          "since": "1.0",
-          "replaces": [
-            {
-              "api": "core.start.http.basePath.serverBasePath",
-              "plugins": 12
-            }
-          ]
-        },
-        {
           "name": "core.setup.http.basePath.get",
           "role": "coveredWithoutOperation",
-          "summary": "Mount context basePath.",
+          "summary": "prependBasePath('').",
           "since": "1.0",
           "replaces": [
             {
@@ -3429,10 +3781,24 @@
           ]
         },
         {
+          "name": "core.start.http.basePath.serverBasePath",
+          "role": "coveredWithoutOperation",
+          "summary": "Proposed 1.1 data member serverBasePath.",
+          "since": "1.0",
+          "status": "specified",
+          "replaces": [
+            {
+              "api": "core.start.http.basePath.serverBasePath",
+              "plugins": 12
+            }
+          ]
+        },
+        {
           "name": "core.start.http.anonymousPaths.isAnonymous",
           "role": "coveredWithoutOperation",
-          "summary": "Mount context anonymous flag.",
+          "summary": "Proposed 1.1 data member isAnonymous.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.http.anonymousPaths.isAnonymous",
@@ -3443,23 +3809,12 @@
         {
           "name": "core.start.http.basePath.publicBaseUrl",
           "role": "coveredWithoutOperation",
-          "summary": "Mount context publicBaseUrl.",
+          "summary": "Proposed 1.1 data member publicBaseUrl.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.http.basePath.publicBaseUrl",
-              "plugins": 7
-            }
-          ]
-        },
-        {
-          "name": "core.setup.http.basePath.prepend",
-          "role": "coveredWithoutOperation",
-          "summary": "Local helper.",
-          "since": "1.0",
-          "replaces": [
-            {
-              "api": "core.setup.http.basePath.prepend",
               "plugins": 7
             }
           ]
@@ -3482,7 +3837,7 @@
       "name": "browser.notifications",
       "side": "browser",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "host_calls"
       ],
@@ -3540,6 +3895,7 @@
           "summary": "Info toast.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.notifications.toasts.addInfo",
@@ -3553,6 +3909,7 @@
           "summary": "Error toast.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.notifications.toasts.addError",
@@ -3566,6 +3923,7 @@
           "summary": "Remove a toast.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.notifications.toasts.remove",
@@ -3588,8 +3946,9 @@
         {
           "name": "core.start.notifications.tours.isEnabled",
           "role": "coveredWithoutOperation",
-          "summary": "Mount context flag (1.1).",
+          "summary": "Proposed 1.1 data member toursEnabled.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.notifications.tours.isEnabled",
@@ -3615,7 +3974,7 @@
       "name": "browser.chrome",
       "side": "browser",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "host_calls"
       ],
@@ -3656,6 +4015,7 @@
           "summary": "Reset the document title.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.chrome.docTitle.reset",
@@ -3669,6 +4029,7 @@
           "summary": "Set the header badge.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.chrome.setBadge",
@@ -3682,6 +4043,7 @@
           "summary": "Set help menu links.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.chrome.setHelpExtension",
@@ -3690,26 +4052,29 @@
           ]
         },
         {
-          "name": "core.start.chrome.getChromeStyle$",
-          "role": "coveredWithoutOperation",
-          "summary": "Mount context chromeStyle plus subscription (1.1).",
-          "since": "1.0",
-          "replaces": [
-            {
-              "api": "core.start.chrome.getChromeStyle$",
-              "plugins": 13
-            }
-          ]
-        },
-        {
-          "name": "core.start.chrome.getChromeStyle",
-          "role": "coveredWithoutOperation",
-          "summary": "Mount context chromeStyle.",
-          "since": "1.0",
+          "name": "getStyle",
+          "role": "hostCall",
+          "summary": "Read the chrome style.",
+          "since": "1.1",
+          "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.chrome.getChromeStyle",
               "plugins": 9
+            }
+          ]
+        },
+        {
+          "name": "core.start.chrome.getChromeStyle$",
+          "role": "coveredWithoutOperation",
+          "summary": "Proposed 1.1 getStyle plus a subscription.",
+          "since": "1.0",
+          "status": "specified",
+          "replaces": [
+            {
+              "api": "core.start.chrome.getChromeStyle$",
+              "plugins": 13
             }
           ]
         }
@@ -3731,22 +4096,21 @@
       "name": "browser.application",
       "side": "browser",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "manifest",
         "host_calls",
-        "callbacks",
-        "local_lib"
+        "callbacks"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Apps as manifest data, a mount entry with a data snapshot, navigation and capabilities.",
-      "pluginsUsing": 138,
+      "description": "The app a remote contributes, its mount entry and navigation.",
+      "pluginsUsing": 119,
       "permissions": [],
       "operations": [
         {
-          "name": "apps",
+          "name": "app",
           "role": "contribution",
-          "summary": "App declarations (title, icon, route, deep links).",
+          "summary": "App declaration (title, icon, category, visibility).",
           "since": "1.0",
           "replaces": [
             {
@@ -3754,6 +4118,14 @@
               "plugins": 59
             }
           ]
+        },
+        {
+          "name": "appBasePath",
+          "role": "hostCall",
+          "summary": "The app's base path.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": []
         },
         {
           "name": "navigateToApp",
@@ -3769,28 +4141,29 @@
           ]
         },
         {
+          "name": "getUrlForApp",
+          "role": "hostCall",
+          "summary": "URL of an app.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": [
+            {
+              "api": "core.start.application.getUrlForApp",
+              "plugins": 64
+            }
+          ]
+        },
+        {
           "name": "navigateToUrl",
           "role": "hostCall",
           "summary": "Navigate to a URL.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.application.navigateToUrl",
               "plugins": 53
-            }
-          ]
-        },
-        {
-          "name": "getCapabilities",
-          "role": "hostCall",
-          "summary": "Fresh capabilities.",
-          "since": "1.0",
-          "scope": "request",
-          "replaces": [
-            {
-              "api": "core.start.application.capabilities",
-              "plugins": 94
             }
           ]
         },
@@ -3816,21 +4189,9 @@
           ]
         },
         {
-          "name": "core.start.application.getUrlForApp",
-          "role": "coveredWithoutOperation",
-          "summary": "Local helper over mountContext.appRoutes and basePath; stays synchronous.",
-          "since": "1.0",
-          "replaces": [
-            {
-              "api": "core.start.application.getUrlForApp",
-              "plugins": 64
-            }
-          ]
-        },
-        {
           "name": "core.start.application.currentAppId$",
           "role": "coveredWithoutOperation",
-          "summary": "mountContext.appId; the app is mounted only while current.",
+          "summary": "The app is mounted only while current; its id is in the manifest.",
           "since": "1.0",
           "replaces": [
             {
@@ -3878,7 +4239,7 @@
         {
           "name": "core.appMount.theme$",
           "role": "coveredWithoutOperation",
-          "summary": "mountContext.theme plus browser.theme subscription.",
+          "summary": "browser.theme get and subscribe.",
           "since": "1.0",
           "replaces": [
             {
@@ -3902,54 +4263,93 @@
         {
           "api": "core.start.application.applications$",
           "plugins": 8,
-          "reason": "Observable of every app; mountContext.appRoutes covers the common use."
+          "reason": "Observable of every app; getUrlForApp covers the common use."
         }
       ]
+    },
+    {
+      "name": "browser.capabilities",
+      "side": "browser",
+      "version": "1.0",
+      "status": "implemented",
+      "kinds": [
+        "host_calls"
+      ],
+      "owner": "@elastic/kibana-core",
+      "description": "Synchronous snapshot of the current user's capabilities.",
+      "pluginsUsing": 94,
+      "permissions": [],
+      "operations": [
+        {
+          "name": "get",
+          "role": "hostCall",
+          "summary": "Capabilities snapshot.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": [
+            {
+              "api": "core.start.application.capabilities",
+              "plugins": 94
+            }
+          ]
+        }
+      ],
+      "omitted": []
     },
     {
       "name": "browser.uiSettings",
       "side": "browser",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "manifest",
         "host_calls",
         "local_lib"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Declared settings preloaded for synchronous reads, async get for the rest, subscriptions.",
+      "description": "Async reads of declared settings; proposed sync peek and subscriptions.",
       "pluginsUsing": 91,
       "permissions": [],
       "operations": [
         {
-          "name": "reads",
+          "name": "uiSettings",
           "role": "contribution",
-          "summary": "Settings the UI reads synchronously.",
+          "summary": "Settings keys the UI reads.",
           "since": "1.0",
           "replaces": []
         },
         {
           "name": "get",
           "role": "hostCall",
-          "summary": "Current values of settings.",
+          "summary": "Value of a declared setting (async).",
           "since": "1.0",
           "scope": "request",
+          "replaces": [
+            {
+              "api": "type.IUiSettingsClient.get",
+              "plugins": 33
+            },
+            {
+              "api": "core.setup.uiSettings.get",
+              "plugins": 13
+            }
+          ]
+        },
+        {
+          "name": "peek",
+          "role": "hostCall",
+          "summary": "Value of a declared setting (sync).",
+          "since": "1.1",
+          "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.uiSettings.get",
               "plugins": 52
             },
             {
-              "api": "type.IUiSettingsClient.get",
-              "plugins": 33
-            },
-            {
               "api": "core.start.settings.client.get",
               "plugins": 15
-            },
-            {
-              "api": "core.setup.uiSettings.get",
-              "plugins": 13
             }
           ]
         },
@@ -3959,6 +4359,7 @@
           "summary": "Write user settings.",
           "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.settings.client.set",
@@ -3973,9 +4374,10 @@
         {
           "name": "subscribe",
           "role": "hostCall",
-          "summary": "Subscribe to declared settings.",
-          "since": "1.0",
+          "summary": "Subscribe to a declared setting.",
+          "since": "1.1",
           "scope": "request",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.settings.client.get$",
@@ -4006,8 +4408,9 @@
         {
           "name": "core.start.settings.globalClient.get",
           "role": "coveredWithoutOperation",
-          "summary": "get with scope: 'global'.",
+          "summary": "Proposed 1.1: global keys in the manifest list, read with peek.",
           "since": "1.0",
+          "status": "specified",
           "replaces": [
             {
               "api": "core.start.settings.globalClient.get",
@@ -4028,14 +4431,14 @@
       "name": "browser.rendering",
       "side": "browser",
       "version": "1.0",
-      "status": "being_implemented",
+      "status": "implemented",
       "kinds": [
         "host_calls",
         "local_lib"
       ],
       "owner": "@elastic/appex-sharedux",
-      "description": "Render into Kibana's providers (inverted addContext); theme and locale.",
-      "pluginsUsing": 63,
+      "description": "Render into Kibana's providers (inverted addContext).",
+      "pluginsUsing": 48,
       "permissions": [],
       "operations": [
         {
@@ -4051,9 +4454,38 @@
               "plugins": 48
             }
           ]
+        }
+      ],
+      "omitted": []
+    },
+    {
+      "name": "browser.theme",
+      "side": "browser",
+      "version": "1.0",
+      "status": "implemented",
+      "kinds": [
+        "host_calls"
+      ],
+      "owner": "@elastic/appex-sharedux",
+      "description": "The current theme and its changes.",
+      "pluginsUsing": 16,
+      "permissions": [],
+      "operations": [
+        {
+          "name": "get",
+          "role": "hostCall",
+          "summary": "Current theme.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": [
+            {
+              "api": "core.start.theme.getTheme",
+              "plugins": 8
+            }
+          ]
         },
         {
-          "name": "subscribeTheme",
+          "name": "subscribe",
           "role": "hostCall",
           "summary": "Theme now and on change.",
           "since": "1.0",
@@ -4068,23 +4500,35 @@
               "plugins": 4
             }
           ]
-        },
+        }
+      ],
+      "omitted": []
+    },
+    {
+      "name": "browser.i18n",
+      "side": "browser",
+      "version": "1.0",
+      "status": "implemented",
+      "kinds": [
+        "host_calls"
+      ],
+      "owner": "@elastic/kibana-core",
+      "description": "The locale Kibana is rendered in.",
+      "pluginsUsing": 8,
+      "permissions": [],
+      "operations": [
         {
-          "name": "core.start.theme.getTheme",
-          "role": "coveredWithoutOperation",
-          "summary": "mountContext.theme.",
+          "name": "locale",
+          "role": "hostCall",
+          "summary": "Current locale.",
           "since": "1.0",
-          "replaces": [
-            {
-              "api": "core.start.theme.getTheme",
-              "plugins": 8
-            }
-          ]
+          "scope": "request",
+          "replaces": []
         },
         {
           "name": "core.start.i18n.Context",
           "role": "coveredWithoutOperation",
-          "summary": "Provided by render(); the remote bundles @kbn/i18n-react and gets the locale from mountContext.",
+          "summary": "Provided by rendering.render; the remote bundles @kbn/i18n-react and reads i18n.locale.",
           "since": "1.0",
           "replaces": [
             {
@@ -4179,12 +4623,12 @@
         "host_calls"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "License snapshot in the mount context, a read and a subscription.",
+      "description": "License snapshot read synchronously, and a subscription.",
       "pluginsUsing": 48,
       "permissions": [],
       "operations": [
         {
-          "name": "getLicense",
+          "name": "get",
           "role": "hostCall",
           "summary": "Current license.",
           "since": "1.0",
@@ -4238,10 +4682,18 @@
         "local_lib"
       ],
       "owner": "@elastic/kibana-core",
-      "description": "Declared flags in the mount context and a subscription.",
+      "description": "Declared flags read synchronously, and a subscription.",
       "pluginsUsing": 30,
       "permissions": [],
       "operations": [
+        {
+          "name": "get",
+          "role": "hostCall",
+          "summary": "Value of a declared flag.",
+          "since": "1.0",
+          "scope": "request",
+          "replaces": []
+        },
         {
           "name": "subscribe",
           "role": "hostCall",
@@ -4271,7 +4723,7 @@
         "host_calls"
       ],
       "owner": "@elastic/kibana-security",
-      "description": "Active space; the id is in the mount context.",
+      "description": "The active space, read synchronously.",
       "pluginsUsing": 30,
       "permissions": [],
       "operations": [
@@ -4291,7 +4743,7 @@
         {
           "name": "plugin.spaces.start.getActiveSpace$",
           "role": "coveredWithoutOperation",
-          "summary": "A space change reloads the page, so the mount context value is current.",
+          "summary": "A space change reloads the page, so getActiveSpace is current.",
           "since": "1.0",
           "replaces": [
             {
@@ -4353,7 +4805,7 @@
         {
           "api": "core.start.userProfile.getCurrent",
           "plugins": 4,
-          "reason": "bulkGetUserProfiles with mountContext.user.profileUid."
+          "reason": "bulkGetUserProfiles with the profile_uid from getCurrentUser."
         }
       ]
     },
@@ -4559,18 +5011,173 @@
     }
   ],
   "coverage": {
-    "method": "Audit method: contract usages, handles excluded, ES endpoints as 1 unit, local_utility always covered. Upper bound; see SURFACE.md for blind spots.",
+    "method": "Audit method: contract usages, handles excluded, ES endpoints as 1 unit, local_utility always covered. An upper bound on \"uses only catalog APIs\". The ladder removes never-fit modules, then contract providers, and the census reports the source-verified verdicts (verified_fit.json) for what is left. See SURFACE.md.",
+    "ladder": {
+      "rungs": [
+        {
+          "rung": "audit method",
+          "server": {
+            "total": 240,
+            "auditApisMatched": 594,
+            "fully": {
+              "plugins": 93,
+              "locSharePct": 2.8
+            },
+            "within2": {
+              "plugins": 147,
+              "locSharePct": 9.8
+            },
+            "within5": {
+              "plugins": 178,
+              "locSharePct": 14.3
+            }
+          },
+          "public": {
+            "total": 235,
+            "auditApisMatched": 127,
+            "fully": {
+              "plugins": 38,
+              "locSharePct": 0.8
+            },
+            "within2": {
+              "plugins": 91,
+              "locSharePct": 5.1
+            },
+            "within5": {
+              "plugins": 141,
+              "locSharePct": 10.6
+            }
+          }
+        },
+        {
+          "rung": "without never-fit modules",
+          "server": {
+            "total": 240,
+            "auditApisMatched": 592,
+            "fully": {
+              "plugins": 76,
+              "locSharePct": 2.7
+            },
+            "within2": {
+              "plugins": 147,
+              "locSharePct": 9.8
+            },
+            "within5": {
+              "plugins": 177,
+              "locSharePct": 14.2
+            }
+          },
+          "public": {
+            "total": 235,
+            "auditApisMatched": 127,
+            "fully": {
+              "plugins": 38,
+              "locSharePct": 0.8
+            },
+            "within2": {
+              "plugins": 91,
+              "locSharePct": 5.1
+            },
+            "within5": {
+              "plugins": 141,
+              "locSharePct": 10.6
+            }
+          }
+        },
+        {
+          "rung": "without contract providers",
+          "server": {
+            "total": 146,
+            "auditApisMatched": 592,
+            "fully": {
+              "plugins": 53,
+              "locSharePct": 1.5
+            },
+            "within2": {
+              "plugins": 104,
+              "locSharePct": 4.5
+            },
+            "within5": {
+              "plugins": 118,
+              "locSharePct": 5.8
+            }
+          },
+          "public": {
+            "total": 125,
+            "auditApisMatched": 127,
+            "fully": {
+              "plugins": 13,
+              "locSharePct": 0.4
+            },
+            "within2": {
+              "plugins": 47,
+              "locSharePct": 3.1
+            },
+            "within5": {
+              "plugins": 79,
+              "locSharePct": 6.2
+            }
+          }
+        }
+      ],
+      "census": {
+        "server": {
+          "sideSize": 240,
+          "read": 53,
+          "fits": {
+            "plugins": 30,
+            "locSharePct": 0.6
+          },
+          "fitsWithCode": {
+            "plugins": 15,
+            "locSharePct": 0.6
+          },
+          "fitsOrSmallChange": {
+            "plugins": 44,
+            "locSharePct": 1.1
+          },
+          "doesNotFit": {
+            "plugins": 9,
+            "locSharePct": 0.4
+          }
+        },
+        "public": {
+          "sideSize": 235,
+          "read": 13,
+          "fits": {
+            "plugins": 3,
+            "locSharePct": 0
+          },
+          "fitsWithCode": {
+            "plugins": 0,
+            "locSharePct": 0
+          },
+          "fitsOrSmallChange": {
+            "plugins": 4,
+            "locSharePct": 0
+          },
+          "doesNotFit": {
+            "plugins": 9,
+            "locSharePct": 0.4
+          }
+        }
+      },
+      "contractProviders": {
+        "server": 95,
+        "public": 111
+      }
+    },
     "withRedesign": {
       "server": {
         "total": 240,
-        "auditApisMatched": 596,
+        "auditApisMatched": 594,
         "fully": {
           "plugins": 93,
           "locSharePct": 2.8
         },
         "within2": {
-          "plugins": 146,
-          "locSharePct": 9.5
+          "plugins": 147,
+          "locSharePct": 9.8
         },
         "within5": {
           "plugins": 178,
@@ -4579,13 +5186,13 @@
       },
       "public": {
         "total": 235,
-        "auditApisMatched": 130,
+        "auditApisMatched": 127,
         "fully": {
           "plugins": 38,
           "locSharePct": 0.8
         },
         "within2": {
-          "plugins": 92,
+          "plugins": 91,
           "locSharePct": 5.1
         },
         "within5": {
@@ -4597,14 +5204,14 @@
     "withoutRedesign": {
       "server": {
         "total": 240,
-        "auditApisMatched": 588,
+        "auditApisMatched": 586,
         "fully": {
           "plugins": 65,
           "locSharePct": 1.9
         },
         "within2": {
-          "plugins": 142,
-          "locSharePct": 8.2
+          "plugins": 143,
+          "locSharePct": 9.1
         },
         "within5": {
           "plugins": 175,
@@ -4613,107 +5220,141 @@
       },
       "public": {
         "total": 235,
-        "auditApisMatched": 124,
+        "auditApisMatched": 121,
         "fully": {
           "plugins": 34,
           "locSharePct": 0.6
         },
         "within2": {
-          "plugins": 80,
-          "locSharePct": 3
+          "plugins": 79,
+          "locSharePct": 2.9
         },
         "within5": {
-          "plugins": 131,
-          "locSharePct": 8.9
+          "plugins": 130,
+          "locSharePct": 8.7
+        }
+      }
+    },
+    "baseline": {
+      "server": {
+        "total": 240,
+        "auditApisMatched": 0,
+        "fully": {
+          "plugins": 16,
+          "locSharePct": 0.1
+        },
+        "within2": {
+          "plugins": 55,
+          "locSharePct": 0.4
+        },
+        "within5": {
+          "plugins": 79,
+          "locSharePct": 1.2
+        }
+      },
+      "public": {
+        "total": 235,
+        "auditApisMatched": 0,
+        "fully": {
+          "plugins": 19,
+          "locSharePct": 0.3
+        },
+        "within2": {
+          "plugins": 44,
+          "locSharePct": 0.9
+        },
+        "within5": {
+          "plugins": 77,
+          "locSharePct": 2.1
         }
       }
     },
     "byStatus": [
       {
         "through": "implemented",
-        "modules": 6,
+        "modules": 21,
         "server": {
           "total": 240,
-          "auditApisMatched": 444,
+          "auditApisMatched": 426,
           "fully": {
-            "plugins": 33,
-            "locSharePct": 0.6
+            "plugins": 37,
+            "locSharePct": 0.8
           },
           "within2": {
-            "plugins": 90,
-            "locSharePct": 2.2
+            "plugins": 102,
+            "locSharePct": 3.8
           },
           "within5": {
-            "plugins": 125,
-            "locSharePct": 4.3
+            "plugins": 143,
+            "locSharePct": 6.5
           }
         },
         "public": {
           "total": 235,
-          "auditApisMatched": 0,
+          "auditApisMatched": 37,
           "fully": {
-            "plugins": 19,
-            "locSharePct": 0.3
+            "plugins": 30,
+            "locSharePct": 0.5
           },
           "within2": {
-            "plugins": 44,
-            "locSharePct": 0.9
+            "plugins": 60,
+            "locSharePct": 1.4
           },
           "within5": {
-            "plugins": 77,
-            "locSharePct": 2.1
+            "plugins": 104,
+            "locSharePct": 3.5
           }
         }
       },
       {
         "through": "being_implemented",
-        "modules": 17,
+        "modules": 21,
         "server": {
           "total": 240,
-          "auditApisMatched": 491,
+          "auditApisMatched": 426,
           "fully": {
-            "plugins": 40,
-            "locSharePct": 0.9
+            "plugins": 37,
+            "locSharePct": 0.8
           },
           "within2": {
-            "plugins": 111,
-            "locSharePct": 4.4
+            "plugins": 102,
+            "locSharePct": 3.8
           },
           "within5": {
-            "plugins": 154,
-            "locSharePct": 8.9
+            "plugins": 143,
+            "locSharePct": 6.5
           }
         },
         "public": {
           "total": 235,
-          "auditApisMatched": 57,
+          "auditApisMatched": 37,
           "fully": {
-            "plugins": 32,
-            "locSharePct": 0.6
+            "plugins": 30,
+            "locSharePct": 0.5
           },
           "within2": {
-            "plugins": 64,
-            "locSharePct": 1.6
+            "plugins": 60,
+            "locSharePct": 1.4
           },
           "within5": {
-            "plugins": 108,
-            "locSharePct": 4.1
+            "plugins": 104,
+            "locSharePct": 3.5
           }
         }
       },
       {
         "through": "specified",
-        "modules": 37,
+        "modules": 41,
         "server": {
           "total": 240,
-          "auditApisMatched": 589,
+          "auditApisMatched": 587,
           "fully": {
             "plugins": 68,
             "locSharePct": 2.1
           },
           "within2": {
-            "plugins": 143,
-            "locSharePct": 9.1
+            "plugins": 144,
+            "locSharePct": 9.4
           },
           "within5": {
             "plugins": 175,
@@ -4722,34 +5363,34 @@
         },
         "public": {
           "total": 235,
-          "auditApisMatched": 125,
+          "auditApisMatched": 122,
           "fully": {
             "plugins": 35,
             "locSharePct": 0.6
           },
           "within2": {
-            "plugins": 85,
+            "plugins": 84,
             "locSharePct": 3.3
           },
           "within5": {
-            "plugins": 134,
-            "locSharePct": 9.8
+            "plugins": 133,
+            "locSharePct": 9.6
           }
         }
       },
       {
         "through": "redesign",
-        "modules": 43,
+        "modules": 47,
         "server": {
           "total": 240,
-          "auditApisMatched": 596,
+          "auditApisMatched": 594,
           "fully": {
             "plugins": 93,
             "locSharePct": 2.8
           },
           "within2": {
-            "plugins": 146,
-            "locSharePct": 9.5
+            "plugins": 147,
+            "locSharePct": 9.8
           },
           "within5": {
             "plugins": 178,
@@ -4758,13 +5399,13 @@
         },
         "public": {
           "total": 235,
-          "auditApisMatched": 130,
+          "auditApisMatched": 127,
           "fully": {
             "plugins": 38,
             "locSharePct": 0.8
           },
           "within2": {
-            "plugins": 92,
+            "plugins": 91,
             "locSharePct": 5.1
           },
           "within5": {

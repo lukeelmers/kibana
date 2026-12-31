@@ -18,30 +18,52 @@ import { defineModule } from '../types';
  * `transformOut` functions that convert between API state and stored state and move saved object
  * references. Dashboard calls them for every panel on every dashboard read and write.
  *
- * Redesign, in 2 tiers:
- * 1. Data only (most types). The schema becomes JSON Schema. Reference handling, which is what most
- *    transforms do, becomes declarative: JSON Pointers to the fields that hold saved object ids.
- *    Dashboard extracts and injects references itself. No callback, no round trip.
- * 2. Custom transforms. A type that renames or reshapes state declares `transforms: true` and
- *    implements `transformPanels`, a batched callback: dashboard sends all panels of 1 type in 1
- *    dashboard in 1 call.
+ * Ground truth: `EmbeddableServerDefinition` in
+ * `src/platform/plugins/shared/embeddable/server/embeddable_transforms/types.ts:48-108`. Beyond the
+ * schema and transforms it has `getPinnedSchema` (controls options_list and range_slider),
+ * `getComparators` (maps only, consumed by dashboard `areEqual`), `getReplacementPanel`
+ * (visualizations only) and `throwOnUnmappedPanel` (lens only). `getTransforms` and `getSchema`
+ * take drilldown registry inputs. The transforms are synchronous today.
  *
- * Before (dashboard_markdown):
+ * Callers: dashboard (`dashboard/server/api/transforms/`), canvas
+ * (`canvas/server/embeddable/transform_workpad_in.ts` and `transform_workpad_out.ts`), and lens
+ * content management (`lens/server/content_management/lens_storage.ts`).
+ *
+ * Redesign, in 2 tiers:
+ * 1. Data only. The schema becomes JSON Schema. Reference handling becomes declarative: JSON
+ *    Pointers to the fields that hold saved object ids, which the container removes from stored
+ *    state and turns into references. No callback, no round trip. Today 2 of 29 production types
+ *    have no transforms (custom_content and the APM service map). If the container applied the
+ *    legacy title, time range and drilldown conversions generically, as dashboard already does for
+ *    types without a transformOut (`transform_panels_out.ts:108-113`), about 3 would qualify.
+ * 2. Custom transforms, the main path (about 27 of 29 types). A type that renames or reshapes state
+ *    declares `transforms: true` and implements `transformPanels`, a batched callback: the
+ *    container sends all panels of 1 type in 1 dashboard or workpad in 1 call. Most of these run
+ *    legacy field normalizers on read.
+ *
+ * Before (dashboard_markdown, `dashboard_markdown/server/embeddable/transforms/`):
  *
  *     plugins.embeddable.registerEmbeddableServerDefinition(MARKDOWN_EMBEDDABLE_TYPE, {
  *       title: 'Markdown', getSchema: () => markdownEmbeddableSchema, getTransforms });
  *
- * After (manifest):
+ * `transformIn` strips `ref_id` from stored state and emits a `savedObjectRef` reference of type
+ * `markdown` (`get_transform_in.ts:23-34`). `transformOut` renames the legacy `hidePanelTitles` to
+ * `hide_title` and re-adds `ref_id` (`get_transform_out.ts:21-33`). So markdown is tier 2 today,
+ * and tier 1 only with generic title conversion in the container.
+ *
+ * After (manifest, assuming generic title conversion):
  *
  *     "embeddableTypes": [{ "type": "DASHBOARD_MARKDOWN", "title": "Markdown",
  *       "schema": { ...JSON Schema generated from markdownEmbeddableSchema... },
- *       "references": [{ "pointer": "/savedObjectId", "type": "markdown", "name": "savedObjectRef" }] }]
+ *       "references": [{ "pointer": "/ref_id", "type": "markdown", "name": "savedObjectRef" }] }]
  *
  * Cost: to plugin authors, generating JSON Schema from zod (a build step; zod 4 emits JSON Schema
- * natively) and replacing reference transforms with pointers. To dashboard, making the transform
- * path async and batched for tier 2 types, which is a change in the dashboard REST handlers, and a
- * latency cost per dashboard read that contains tier 2 panels. Drilldown transforms (passed into
- * `getTransforms` today) need the same treatment by the drilldowns owner.
+ * natively) and moving transforms behind the callback. To dashboard and canvas, making the
+ * transform path async and batched, which is a change in their REST handlers, and a latency cost
+ * per read that contains tier 2 panels. Drilldown transforms need the same treatment by the
+ * drilldowns owner. Comparators and replacement panels are callbacks below. `throwOnUnmappedPanel`
+ * is dead today: the registry passes it through only when it is a boolean
+ * (`embeddable_transforms/registry.ts:65`) and lens supplies a function. It is not carried over.
  */
 
 export interface EmbeddableReference {
@@ -59,6 +81,10 @@ export interface EmbeddableTypeDeclaration {
   references?: EmbeddableReference[];
   /** Call `transformPanels` for state conversion beyond references. */
   transforms?: boolean;
+  /** Call `comparePanels` for state equality (`getComparators` today, maps only). */
+  comparators?: boolean;
+  /** Call `replacementPanels` on read (`getReplacementPanel` today, visualizations only). */
+  replacementPanels?: boolean;
 }
 
 export interface EmbeddableContributions {
@@ -83,6 +109,11 @@ export interface TransformPanelsInput {
     state: JsonObject;
     references?: Array<{ type: string; id: string; name: string }>;
   }>;
+  /**
+   * References of the container (dashboard or workpad). `transformOut` needs them for by-value
+   * panels stored before 7.12, whose references live on the container.
+   */
+  containerReferences?: Array<{ type: string; id: string; name: string }>;
 }
 
 export interface TransformPanelsResult {
@@ -101,6 +132,16 @@ export interface EmbeddableCallbacks {
    * `plugin.embeddable.setup.registerEmbeddableServerDefinition` (16 plugins).
    */
   transformPanels(input: TransformPanelsInput): Promise<TransformPanelsResult>;
+  /** Proposed. Whether 2 panel states of 1 type are equal, for unsaved changes detection. */
+  comparePanels(input: {
+    type: string;
+    pairs: Array<{ a: JsonObject; b: JsonObject }>;
+  }): Promise<{ equal: boolean[] }>;
+  /** Proposed. Panels to show in place of stored panels the type can no longer render. */
+  replacementPanels(input: {
+    type: string;
+    panels: Array<{ panelId: string; state: JsonObject }>;
+  }): Promise<{ panels: Array<{ panelId: string; type: string; state: JsonObject } | null> }>;
 }
 
 export const EMBEDDABLE_DEFINITIONS_MODULE = defineModule<
@@ -142,6 +183,18 @@ export const EMBEDDABLE_DEFINITIONS_MODULE = defineModule<
       since: '1.0',
       scope: 'request',
       redesign: 'embeddableServerDefinitions',
+    },
+    comparePanels: {
+      summary: 'Batched state equality for 1 type.',
+      replaces: [],
+      since: '1.0',
+      scope: 'request',
+    },
+    replacementPanels: {
+      summary: 'Batched replacement panels for 1 type.',
+      replaces: [],
+      since: '1.0',
+      scope: 'request',
     },
   },
   permissions: [],

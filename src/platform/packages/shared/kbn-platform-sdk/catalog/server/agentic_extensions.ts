@@ -26,6 +26,22 @@ import { defineModule } from '../types';
  * catalogue. The `runStep` callback here is the same contract a remotable step would expose
  * (input, config, context in; output or error out), so 1 step implementation can sit behind either
  * transport. We converge on remotable's step shape where it is settled.
+ *
+ * What a tool handler gets today. `ToolHandlerContext`
+ * (`x-pack/platform/packages/shared/agent-builder/agent-builder-server/tools/handler.ts:92-210`) has
+ * about 27 members. Across about 257 tool files the ones that matter for this module are:
+ * - `events.sendUiEvent` (7 files) and `events.reportProgress` (3). Both are host calls here.
+ * - `prompts` confirmations (17 files) with `stateManager` to resume (5, all security), and handlers
+ *   that return `{ prompt }` as an interrupt (`handler.ts:44-72`). Specified here: `runTool` may
+ *   return `{ prompt }`, and the next call carries `confirmation` and the saved `state`.
+ * - Declarative `confirmation` policies (38 files). Specified as declaration data.
+ * - `modelProvider` (20 files outside agent_builder). Those tools call the inference module with
+ *   the `executionId` as scope. That needs inference@1 to accept it (1.1 candidate).
+ * - `attachments` CRUD (18 files). Not offered in 1.0.
+ * - Nested tool calls through `runner` and `toolProvider` (about 3 files, internal to Agent Builder).
+ *   Not offered. Those tools stay in process.
+ * Tools that need what is not offered stay in Kibana. Their plugins are classified "does not fit"
+ * or "small change" in the verified sample, case by case.
  */
 
 export interface ToolDeclaration {
@@ -37,8 +53,27 @@ export interface ToolDeclaration {
   tags?: string[];
   /** MCP annotations (`readOnlyHint`, `destructiveHint`, ...), required for MCP exposure. */
   annotations: JsonObject;
-  /** Availability as data: required license and UI settings flags instead of a function. */
-  availability?: { minimumLicense?: string; uiSettingsFlag?: string };
+  /**
+   * Availability as data. Today `availability` is a handler plus a `cacheMode` (94 files, 51 with
+   * `space`). The common checks are the space solution view, product features and license,
+   * experimental flags and user privileges. `callback: true` calls `checkToolAvailability` for the
+   * rest (privilege checks).
+   */
+  availability?: {
+    minimumLicense?: string;
+    uiSettingsFlag?: string;
+    solutionViews?: string[];
+    requiredFeatures?: string[];
+    callback?: boolean;
+    cacheMode?: 'global' | 'space' | 'space-user' | 'none';
+  };
+  /** Ask the user before running: `always`, or only when `destructiveHint` is set. */
+  confirmation?: 'always' | 'destructive';
+  /** Keep the tool off the MCP server (28 files). */
+  excludeFromMcp?: boolean;
+  /** Token cap for results sent to the model (8 files). */
+  maxResultTokens?: number;
+  experimental?: boolean;
 }
 
 export interface SkillDeclaration {
@@ -48,7 +83,11 @@ export interface SkillDeclaration {
   description: string;
   /** SKILL.md content. */
   content: string;
-  /** Tool ids the skill may use. */
+  /**
+   * Tool ids the skill may use. Today skills can also return tools from `getRegistryTools` and
+   * inline tools with handlers from `getInlineTools` (`skills/internal.ts:61-66`, about 29 files in
+   * 8 plugins). Inline tools are declared in `agentTools` and run through `runTool`.
+   */
   toolIds?: string[];
   referencedContent?: Array<{ name: string; relativePath: string; content: string }>;
 }
@@ -83,7 +122,7 @@ export interface WorkflowTriggerDeclaration {
 export interface AgenticContributions {
   /** Extension point `agentBuilder.Tool`. */
   agentTools: ToolDeclaration[];
-  /** Extension point `agentBuilder.Skill`. Pure data. */
+  /** Extension point `agentBuilder.Skill`. Data; inline tools are ordinary tools. */
   agentSkills: SkillDeclaration[];
   /** Extension point `agentBuilder.AttachmentType`. */
   agentAttachmentTypes: AttachmentTypeDeclaration[];
@@ -107,6 +146,18 @@ export interface RunToolInput {
   /** Conversation and round, for logging and progress events. */
   conversationId?: string;
   executionId: string;
+  /** The user's answer when this call resumes after a `{ prompt }` result. */
+  confirmation?: { status: 'accepted' | 'rejected' };
+  /** State the previous call of this execution returned with its prompt (`stateManager` today). */
+  state?: JsonObject;
+}
+
+/** An interrupt that asks the user before the tool continues. */
+export interface ToolPromptWire {
+  title: string;
+  message: string;
+  /** Saved and sent back in `RunToolInput.state` on resume. */
+  state?: JsonObject;
 }
 
 export interface RunStepInput {
@@ -125,7 +176,12 @@ export interface AgenticCallbacks {
    * Replaces the `handler` of tools registered with `plugin.agentBuilder.setup.tools.register`
    * (16 plugins).
    */
-  runTool(input: RunToolInput): Promise<{ results: ToolResultWire[] }>;
+  runTool(
+    input: RunToolInput
+  ): Promise<
+    | { results: ToolResultWire[]; prompt?: undefined }
+    | { results?: undefined; prompt: ToolPromptWire }
+  >;
   /**
    * Formats an attachment for the model. Called only for types with `customFormat`.
    *
@@ -143,6 +199,13 @@ export interface AgenticCallbacks {
    * `plugin.workflowsExtensions.setup.registerStepDefinition` (17 plugins).
    */
   runStep(input: RunStepInput): Promise<{ output: JsonValue }>;
+  /**
+   * Proposed. Availability check for tools that declare `availability.callback`, in the scope of
+   * the user and space. Kibana caches the answer per `cacheMode`.
+   */
+  checkToolAvailability(input: {
+    toolId: string;
+  }): Promise<{ status: 'available' | 'unavailable'; reason?: string }>;
 }
 
 export interface AgenticHostCalls {
@@ -153,6 +216,10 @@ export interface AgenticHostCalls {
    * `plugin.agentBuilder.setup.tools.register` (16 plugins).
    */
   reportToolProgress(params: { executionId: string; message: string }): Promise<void>;
+  /**
+   * Proposed. Sends a UI event for the running tool call (`events.sendUiEvent`, 7 files).
+   */
+  sendToolUiEvent(params: { executionId: string; event: string; data: JsonObject }): Promise<void>;
   /**
    * Emits a workflow trigger event the plugin declared.
    *
@@ -232,11 +299,23 @@ export const AGENTIC_EXTENSIONS_MODULE = defineModule<
       since: '1.0',
       scope: 'any',
     },
+    checkToolAvailability: {
+      summary: 'Availability check for a tool.',
+      replaces: [],
+      since: '1.0',
+      scope: 'request',
+    },
   },
   hostCalls: {
     reportToolProgress: {
       summary: 'Progress message for a running tool call.',
       replaces: [{ api: 'plugin.agentBuilder.setup.tools.register', plugins: 16 }],
+      since: '1.0',
+      scope: 'request',
+    },
+    sendToolUiEvent: {
+      summary: 'UI event for a running tool call.',
+      replaces: [],
       since: '1.0',
       scope: 'request',
     },

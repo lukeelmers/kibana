@@ -9,8 +9,9 @@
 
 /**
  * Browser modules for platform state that the UI reads: license, feature flags, active space and
- * user profiles. All 4 follow the mount context rule: the value is in `MountContext` for
- * synchronous reads, an Observable becomes `subscribe`, and on-demand reads are async host calls.
+ * user profiles. All 4 are specified (not implemented) and follow the pattern the implemented
+ * `theme@1` module set: a value the host holds at mount is a synchronous `get()`, an Observable
+ * becomes `subscribe(callback)` returning an unsubscribe function, and on-demand reads are async.
  */
 
 import type { LicenseSnapshot } from '../../src/modules/licensing';
@@ -23,8 +24,8 @@ import { defineModule } from '../types';
 // ---------------------------------------------------------------------------
 
 export interface BrowserLicensingHostCalls {
-  /** Replaces `plugin.licensing.start.getLicense` (8 plugins). */
-  getLicense(params: Record<string, never>): Promise<{ license: LicenseSnapshot }>;
+  /** The current license, synchronous. Replaces `plugin.licensing.start.getLicense` (8 plugins). */
+  get(): LicenseSnapshot;
 }
 
 export interface BrowserLicensingLive {
@@ -32,7 +33,7 @@ export interface BrowserLicensingLive {
    * Replaces `plugin.licensing.start.license$` (22 plugins) and `plugin.licensing.setup.license$`
    * (7 plugins).
    */
-  subscribe(params: { onChange: (license: LicenseSnapshot) => void }): Unsubscribe;
+  subscribe(callback: (license: LicenseSnapshot) => void): Unsubscribe;
 }
 
 export const BROWSER_LICENSING_MODULE = defineModule<
@@ -46,10 +47,10 @@ export const BROWSER_LICENSING_MODULE = defineModule<
   status: 'specified',
   kinds: ['host_calls'],
   owner: '@elastic/kibana-core',
-  description: 'License snapshot in the mount context, a read and a subscription.',
+  description: 'License snapshot read synchronously, and a subscription.',
   contributions: {},
   hostCalls: {
-    getLicense: {
+    get: {
       summary: 'Current license.',
       replaces: [{ api: 'plugin.licensing.start.getLicense', plugins: 8 }],
       since: '1.0',
@@ -77,27 +78,39 @@ export const BROWSER_LICENSING_MODULE = defineModule<
 // browser.featureFlags@1
 // ---------------------------------------------------------------------------
 
+export interface BrowserFeatureFlagsHostCalls {
+  /** Value of a declared flag, synchronous. Replaces `core.start.featureFlags.getBooleanValue`. */
+  get(key: string): JsonValue | undefined;
+}
+
 export interface BrowserFeatureFlagsLive {
   /**
    * Replaces `core.start.featureFlags.getBooleanValue$` (24 plugins) and the hook
    * `core.start.featureFlags.useBooleanValue` (14 plugins), which the runtime rebuilds on this.
    */
-  subscribe(params: {
-    keys: string[];
-    onChange: (values: Record<string, JsonValue>) => void;
-  }): Unsubscribe;
+  subscribe(key: string, callback: (value: JsonValue | undefined) => void): Unsubscribe;
 }
 
-export const BROWSER_FEATURE_FLAGS_MODULE = defineModule<BrowserFeatureFlagsLive, None, None>({
+export const BROWSER_FEATURE_FLAGS_MODULE = defineModule<
+  BrowserFeatureFlagsHostCalls & BrowserFeatureFlagsLive,
+  None,
+  None
+>({
   name: 'browser.featureFlags',
   side: 'browser',
   version: '1.0',
   status: 'specified',
   kinds: ['host_calls', 'local_lib'],
   owner: '@elastic/kibana-core',
-  description: 'Declared flags in the mount context and a subscription.',
+  description: 'Declared flags read synchronously, and a subscription.',
   contributions: {},
   hostCalls: {
+    get: {
+      summary: 'Value of a declared flag.',
+      replaces: [],
+      since: '1.0',
+      scope: 'request',
+    },
     subscribe: {
       summary: 'Flag changes.',
       replaces: [
@@ -112,7 +125,7 @@ export const BROWSER_FEATURE_FLAGS_MODULE = defineModule<BrowserFeatureFlagsLive
   permissions: [],
   omitted: [],
   notes: [
-    'Flags are declared in the server manifest (featureFlags@1); the same declaration feeds the mount context.',
+    'Flags are declared in the server manifest (featureFlags@1); the host loads those values before mount.',
   ],
 });
 
@@ -121,17 +134,19 @@ export const BROWSER_FEATURE_FLAGS_MODULE = defineModule<BrowserFeatureFlagsLive
 // ---------------------------------------------------------------------------
 
 export interface BrowserSpacesHostCalls {
-  /** Replaces `plugin.spaces.start.getActiveSpace` (27 plugins). */
-  getActiveSpace(params: Record<string, never>): Promise<{
-    space: {
-      id: string;
-      name: string;
-      color?: string;
-      initials?: string;
-      solution?: string;
-      disabledFeatures: string[];
-    };
-  }>;
+  /**
+   * The active space, synchronous. A space change reloads the page.
+   *
+   * Replaces `plugin.spaces.start.getActiveSpace` (27 plugins).
+   */
+  getActiveSpace(): {
+    id: string;
+    name: string;
+    color?: string;
+    initials?: string;
+    solution?: string;
+    disabledFeatures: string[];
+  };
 }
 
 export const BROWSER_SPACES_MODULE = defineModule<BrowserSpacesHostCalls, None, None>({
@@ -141,7 +156,7 @@ export const BROWSER_SPACES_MODULE = defineModule<BrowserSpacesHostCalls, None, 
   status: 'specified',
   kinds: ['host_calls'],
   owner: '@elastic/kibana-security',
-  description: 'Active space; the id is in the mount context.',
+  description: 'The active space, read synchronously.',
   contributions: {},
   hostCalls: {
     getActiveSpace: {
@@ -157,7 +172,7 @@ export const BROWSER_SPACES_MODULE = defineModule<BrowserSpacesHostCalls, None, 
     {
       api: 'plugin.spaces.start.getActiveSpace$',
       plugins: 8,
-      how: 'A space change reloads the page, so the mount context value is current.',
+      how: 'A space change reloads the page, so getActiveSpace is current.',
     },
   ],
   omitted: [
@@ -176,17 +191,18 @@ export const BROWSER_SPACES_MODULE = defineModule<BrowserSpacesHostCalls, None, 
 
 export interface BrowserIdentityHostCalls {
   /** Replaces `core.start.security.authc.getCurrentUser` (14 plugins). */
-  getCurrentUser(params: Record<string, never>): Promise<{
-    user: {
-      username: string;
-      roles: string[];
-      full_name?: string | null;
-      email?: string | null;
-      profile_uid?: string;
-    } | null;
-  }>;
+  getCurrentUser(): Promise<{
+    username: string;
+    roles: string[];
+    full_name?: string | null;
+    email?: string | null;
+    profile_uid?: string;
+  } | null>;
   /** Replaces `core.start.userProfile.bulkGet` (7 plugins). */
-  bulkGetUserProfiles(params: { uids: string[]; dataPath?: string }): Promise<{
+  bulkGetUserProfiles(
+    uids: string[],
+    options?: { dataPath?: string }
+  ): Promise<{
     profiles: Array<{
       uid: string;
       user: { username: string; full_name?: string; email?: string };
@@ -224,7 +240,7 @@ export const BROWSER_IDENTITY_MODULE = defineModule<BrowserIdentityHostCalls, No
     {
       api: 'core.start.userProfile.getCurrent',
       plugins: 4,
-      reason: 'bulkGetUserProfiles with mountContext.user.profileUid.',
+      reason: 'bulkGetUserProfiles with the profile_uid from getCurrentUser.',
     },
   ],
 });

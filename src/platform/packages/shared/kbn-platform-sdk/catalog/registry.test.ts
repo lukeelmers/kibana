@@ -29,15 +29,18 @@ const catalogJson: { modules: CatalogJsonModule[] } = JSON.parse(
 );
 
 describe('platform SDK catalog', () => {
-  it('has unique module names at version 1.0', () => {
+  // elasticsearch is at 1.1 (`as: taskUser`), as in the implementation branch.
+  it('has unique module names at a 1.x version', () => {
     const names = CATALOG_MODULES.map((m) => m.name);
     expect(new Set(names).size).toBe(names.length);
-    for (const m of CATALOG_MODULES) expect(m.version).toBe('1.0');
+    for (const m of CATALOG_MODULES) expect(m.version).toMatch(/^1\.\d+$/);
   });
 
   // A few operations are new and replace nothing (e.g. featureFlags declarations, overlays close).
+  // `contract` serves contracts plugins provide, which the audit does not count as API usage.
   it('replaces at least 1 Kibana API per module, each with a positive plugin count', () => {
     for (const m of catalogStructure()) {
+      if (m.name === 'contract') continue;
       const replaced = [
         ...[...m.contributions, ...m.hostCalls, ...m.callbacks].flatMap((op) => op.replaces),
         ...m.coveredWithoutOperation,
@@ -53,6 +56,15 @@ describe('platform SDK catalog', () => {
       for (const op of [...Object.values(m.hostCalls), ...Object.values(m.callbacks)]) {
         if (op.permission) expect(declared).toContain(op.permission);
       }
+    }
+  });
+
+  it('uses every permission a module declares', () => {
+    for (const m of CATALOG_MODULES) {
+      const used = new Set(
+        [...Object.values(m.hostCalls), ...Object.values(m.callbacks)].map((op) => op.permission)
+      );
+      for (const p of m.permissions) expect([m.name, used.has(p.name)]).toEqual([m.name, true]);
     }
   });
 

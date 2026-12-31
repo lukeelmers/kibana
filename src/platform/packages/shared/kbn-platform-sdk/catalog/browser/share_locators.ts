@@ -28,8 +28,13 @@ import { defineModule } from '../types';
  * - The hard case is `getUrl` during render for `href` attributes and `useUrl` (a hook that is
  *   already async inside: it sets state when the promise resolves). The runtime keeps a `useUrl`
  *   hook on top of `getUrl`, so hook users see no change. Synchronous `getRedirectUrl` is a pure
- *   function of the locator id and params (`/app/r?l=<id>&p=<rison>`), so it stays a local
- *   synchronous helper and serves as the `href` while `getUrl` resolves.
+ *   function of the locator id, version and params
+ *   (`/app/r?l=<id>&v=<version>&lz=<compressed JSON>`, or `p=<JSON>` uncompressed, with the space
+ *   prefix), so it stays a local synchronous helper and serves as the `href` while `getUrl`
+ *   resolves. About 167 browser files call it.
+ * - `navigateSync` (20 files, 15 in alerting_v2) is fire and forget over `navigate`.
+ * - When `state:storeInSessionStorage` is on, Kibana writes the declared `hashableState` params to
+ *   sessionStorage before it navigates, as `setStateToKbnUrl` does today.
  *
  * Before (ingest pipelines):
  *
@@ -56,12 +61,7 @@ export interface BrowserLocatorsHostCalls {
    *
    * Replaces `plugin.share.start.url.locators` (51 plugins) for `get(id).navigate`.
    */
-  navigate(params: {
-    locatorId: string;
-    params: JsonObject;
-    replace?: boolean;
-    newTab?: boolean;
-  }): Promise<void>;
+  navigate(params: { locatorId: string; params: JsonObject; replace?: boolean }): Promise<void>;
   /**
    * Resolves a locator to a URL.
    *

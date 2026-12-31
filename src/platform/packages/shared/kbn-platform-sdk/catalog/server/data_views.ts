@@ -38,9 +38,25 @@ import { defineModule } from '../types';
  * Cost to plugin authors: call sites that only read (find a data view, look up fields, get the
  * index pattern) change the factory call to `get` or `find` plus the local view. Call sites that
  * mutate a `DataView` instance and save it (add runtime field, set field format) rewrite to `update`
- * with a spec patch. 19 plugins call the factory. A grep of the 34 files that call it shows
- * `get`, `find`, `getFieldsForWildcard`, `create` or `createAndSave`, `updateSavedObject` and
- * `delete`, which is the operation list below; `get` appears in most of them.
+ * with a spec patch. The audit counts 19 plugins with a contract usage of the factory. A grep finds
+ * 38 non-test server files in about 25 plugins (5 files in the data plugin). The audit misses
+ * call sites that reach the factory through a helper.
+ *
+ * Beyond the 7 core operations, callers use `getDataViewLazy` and `findLazy` (mapped to `get`/`find`
+ * without fields), `createDataViewLazy`, `getIdsWithTitle` (mapped to `find`),
+ * `defaultDataViewExists` (mapped to `getDefault`) and `createSavedObject` (mapped to `create`).
+ *
+ * Principals. About 7 call sites build the service over internal clients (entity_store, osquery,
+ * serverless_search, serverless_vectordb, security_solution, timelines), and 5 pass
+ * `byPassCapabilities = true` (workflows, cases, cloud_security_posture, osquery, timelines). Every
+ * operation takes `as`, and `internalUser` needs the `dataViews.internalUser` permission, which
+ * also skips the capability check.
+ *
+ * Where it does not fit. Pass-through consumers hand a `DataViewsService` to other in-process code:
+ * alerting executor services (`getDataViews`), data search and aggs services (esaggs, eql), SLO
+ * scoped clients, the security request context, logs_shared `LogViewsClient`, and the infra and
+ * metrics_data_access adapters. They need a service object, so they stay in process or rewrite to
+ * these host calls.
  */
 
 /** `DataViewSpec` as data. Fields are keyed by name, as `toSpec()` produces. */
@@ -60,36 +76,52 @@ export interface DataViewSpecWire {
   version?: string;
 }
 
+interface Actor {
+  /** Defaults to `currentUser`. `internalUser` needs `dataViews.internalUser`. */
+  as?: 'currentUser' | 'internalUser';
+}
+
 export interface DataViewsHostCalls {
   /**
    * One data view by id, with fields.
    *
    * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for `get`.
    */
-  get(params: { id: string; refreshFields?: boolean }): Promise<{ dataView: DataViewSpecWire }>;
+  get(
+    params: Actor & { id: string; refreshFields?: boolean; withFields?: boolean }
+  ): Promise<{ dataView: DataViewSpecWire }>;
   /**
    * Data views whose title matches, without fields unless asked.
    *
    * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for `find` and
    * `getIdsWithTitle`.
    */
-  find(params: { search?: string; size?: number; withFields?: boolean }): Promise<{
+  find(params: Actor & { search?: string; size?: number; withFields?: boolean }): Promise<{
     dataViews: DataViewSpecWire[];
   }>;
   /**
    * Default data view of the scope's space.
    *
-   * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for `getDefault` and
-   * `getDefaultId`.
+   * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for `getDefault`,
+   * `getDefaultId` and `defaultDataViewExists`.
    */
-  getDefault(params: Record<string, never>): Promise<{ dataView: DataViewSpecWire | null }>;
+  getDefault(params: Actor): Promise<{ dataView: DataViewSpecWire | null }>;
   /**
-   * Creates a data view, saved when `persist` is true (`createAndSave`).
+   * Creates a data view, saved when `persist` is true (`createAndSave`). Today `createAndSave` also
+   * makes the new view the space default when there is none
+   * (`data_views/common/data_views/data_views.ts:1256-1265`). `makeDefault: false` turns that off.
    *
    * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for `create` and
    * `createAndSave`.
    */
-  create(params: { spec: DataViewSpecWire; persist: boolean; overwrite?: boolean }): Promise<{
+  create(
+    params: Actor & {
+      spec: DataViewSpecWire;
+      persist: boolean;
+      overwrite?: boolean;
+      makeDefault?: boolean;
+    }
+  ): Promise<{
     dataView: DataViewSpecWire;
   }>;
   /**
@@ -97,11 +129,13 @@ export interface DataViewsHostCalls {
    *
    * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for mutations.
    */
-  update(params: {
-    id: string;
-    patch: Partial<DataViewSpecWire>;
-    refreshFields?: boolean;
-  }): Promise<{
+  update(
+    params: Actor & {
+      id: string;
+      patch: Partial<DataViewSpecWire>;
+      refreshFields?: boolean;
+    }
+  ): Promise<{
     dataView: DataViewSpecWire;
   }>;
   /**
@@ -109,17 +143,19 @@ export interface DataViewsHostCalls {
    *
    * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for `delete`.
    */
-  delete(params: { id: string }): Promise<void>;
+  delete(params: Actor & { id: string }): Promise<void>;
   /**
    * Fields for an index pattern without a saved data view (`getFieldsForWildcard`).
    *
    * Replaces `plugin.dataViews.start.dataViewsServiceFactory` (19 plugins) for field lookups.
    */
-  getFieldsForWildcard(params: {
-    pattern: string;
-    metaFields?: string[];
-    allowNoIndex?: boolean;
-  }): Promise<{
+  getFieldsForWildcard(
+    params: Actor & {
+      pattern: string;
+      metaFields?: string[];
+      allowNoIndex?: boolean;
+    }
+  ): Promise<{
     fields: JsonObject[];
   }>;
 }
@@ -130,6 +166,7 @@ const dv = (summary: string) => ({
   since: '1.0' as const,
   scope: 'any' as const,
   redesign: 'dataViewsServiceFactory',
+  permission: 'dataViews.internalUser',
 });
 
 export const DATA_VIEWS_MODULE = defineModule<DataViewsHostCalls, None, None>({
@@ -151,7 +188,12 @@ export const DATA_VIEWS_MODULE = defineModule<DataViewsHostCalls, None, None>({
     getFieldsForWildcard: dv('Fields for a pattern.'),
   },
   callbacks: {},
-  permissions: [],
+  permissions: [
+    {
+      name: 'dataViews.internalUser',
+      summary: 'Use data views as the internal user, without the capability check.',
+    },
+  ],
   coveredWithoutOperation: [
     {
       api: 'plugin.data.start.indexPatterns.dataViewsServiceFactory',

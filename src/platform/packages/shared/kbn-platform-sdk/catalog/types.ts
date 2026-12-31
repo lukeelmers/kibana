@@ -58,28 +58,43 @@ export type CatalogModuleVersion = `${number}.${number}`;
 
 type Primitive = string | number | boolean | null;
 
+/** `true` when `T` is `any`. */
+export type IsAny<T> = 0 extends 1 & T ? true : false;
+
 /**
  * Maps a type to the same type when every value of it survives a JSON round trip unchanged in
- * meaning, and to `never` (somewhere inside it) otherwise. Functions, symbols, bigints, `unknown`,
- * and any object with a function-valued member (Date, Map, Set, Promise, Buffer, class instances
- * with methods, Observables) are rejected. Optional properties are allowed: `undefined` is how an
- * absent optional field is spelled in TypeScript.
+ * meaning, and to `never` (somewhere inside it) otherwise. Rejected:
+ * - `any` and `unknown` (not known to be JSON);
+ * - functions, symbols and bigints;
+ * - any object with a function-valued member (Date, Map, Set, Promise, Buffer, class instances
+ *   with methods, Observables);
+ * - `{}` and `object`, which accept functions and class instances;
+ * - objects with symbol keys (this also rejects the browser `Live` brands, so a live object cannot
+ *   hide inside a checked interface).
+ * Optional properties are allowed: `undefined` is how an absent optional field is spelled.
  */
-export type JsonSerializable<T> = unknown extends T
-  ? never
-  : T extends Primitive
-    ? T
-    : T extends undefined
-      ? T
-      : T extends (...args: never[]) => unknown
-        ? never
-        : T extends symbol | bigint
-          ? never
-          : T extends ReadonlyArray<infer U>
-            ? ReadonlyArray<JsonSerializable<U>>
-            : T extends object
-              ? { [K in keyof T]: JsonSerializable<T[K]> }
-              : never;
+export type JsonSerializable<T> =
+  IsAny<T> extends true
+    ? never
+    : unknown extends T
+      ? never
+      : T extends Primitive
+        ? T
+        : T extends undefined
+          ? T
+          : T extends (...args: never[]) => unknown
+            ? never
+            : T extends symbol | bigint
+              ? never
+              : T extends ReadonlyArray<infer U>
+                ? ReadonlyArray<JsonSerializable<U>>
+                : T extends object
+                  ? [keyof T] extends [never]
+                    ? never
+                    : [Extract<keyof T, symbol>] extends [never]
+                      ? { [K in keyof T]: JsonSerializable<T[K]> }
+                      : never
+                  : never;
 
 /**
  * Replaces `unknown` with `JsonValue`, recursively. The implemented modules on the PoC branch use
@@ -107,36 +122,88 @@ export type InterfaceUnknownAsJson<T> = {
 };
 
 /** `true` when `T` is JSON serializable. */
-export type IsJsonSerializable<T> = [T] extends [JsonSerializable<T>] ? true : false;
+export type IsJsonSerializable<T> =
+  IsAny<T> extends true ? false : [T] extends [JsonSerializable<T>] ? true : false;
+
+/** `true` when a result type is `void`/`undefined` (and not `any`), or JSON. */
+type IsJsonOrVoid<R> =
+  IsAny<R> extends true ? false : [R] extends [void] ? true : IsJsonSerializable<R>;
 
 /**
- * `true` when every member of `T` is a function of 1 JSON params object returning a promise of
- * JSON (or of `void`). Use on host call and callback interfaces.
+ * `true` when `F` has exactly 1 call signature. Overloads are rejected: TypeScript infers only the
+ * last signature, so the others would go unchecked. A single signature is assignable both ways to
+ * the signature rebuilt from its parameters and return type; an overloaded one is not.
  */
-export type IsSerializableInterface<T> = {
-  [K in keyof T]-?: T[K] extends (params: infer P) => Promise<infer R>
-    ? IsJsonSerializable<P> extends true
-      ? [R] extends [void]
-        ? true
-        : IsJsonSerializable<R>
-      : false
-    : false;
-}[keyof T] extends true
-  ? true
+type IsSingleSignature<F> = F extends (...args: infer A) => infer R
+  ? [(...args: A) => R] extends [F]
+    ? true
+    : false
+  : false;
+
+/** `true` when `F` takes exactly 1 JSON params object and returns a promise of JSON or `void`. */
+type IsWireMember<F> =
+  IsAny<F> extends true
+    ? false
+    : IsSingleSignature<F> extends true
+      ? F extends (...args: infer A) => Promise<infer R>
+        ? A['length'] extends 1
+          ? IsJsonSerializable<A[0]> extends true
+            ? IsJsonOrVoid<R>
+            : false
+          : false
+        : false
+      : false;
+
+/**
+ * `true` when every member of `T` is a function of exactly 1 JSON params object returning a
+ * promise of JSON (or of `void`). Use on host call and callback interfaces that cross a process
+ * boundary. Optional later parameters, overloads, `any` and symbol keys are rejected.
+ */
+export type IsSerializableInterface<T> = [Extract<keyof T, symbol>] extends [never]
+  ? { [K in keyof T]-?: IsWireMember<T[K]> }[keyof T] extends true
+    ? true
+    : false
   : false;
 
 /** Lists the members of `T` that break the serializability rule, for readable errors. */
 export type NonSerializableMembers<T> = {
-  [K in keyof T]-?: T[K] extends (params: infer P) => Promise<infer R>
-    ? IsJsonSerializable<P> extends true
-      ? [R] extends [void]
-        ? never
-        : IsJsonSerializable<R> extends true
-          ? never
-          : K
-      : K
-    : K;
+  [K in keyof T]-?: IsWireMember<T[K]> extends true ? never : K;
 }[keyof T];
+
+/** `true` when every parameter in the tuple `A` is JSON serializable (optional ones included). */
+type AllParamsJson<A extends readonly unknown[]> = {
+  [I in keyof A]-?: IsJsonSerializable<A[I]>;
+}[number] extends true
+  ? true
+  : false;
+
+/**
+ * Same-page browser rule. The browser SDK is a JavaScript object handed to a remote bundle that
+ * runs in Kibana's page, so its members may be synchronous and may take positional arguments.
+ * Every argument and every result must still be JSON (or `void`, or a promise of either), and data
+ * members must be JSON. Members that pass live objects (DOM elements, React nodes, history,
+ * subscription callbacks) are declared in separate `*Live` interfaces and are not checked here.
+ */
+type IsSameRealmMember<M> =
+  IsAny<M> extends true
+    ? false
+    : M extends (...args: never[]) => unknown
+      ? IsSingleSignature<M> extends true
+        ? M extends (...args: infer A) => infer R
+          ? AllParamsJson<A> extends true
+            ? R extends Promise<infer P>
+              ? IsJsonOrVoid<P>
+              : IsJsonOrVoid<R>
+            : false
+          : false
+        : false
+      : IsJsonSerializable<M>;
+
+export type IsSameRealmInterface<T> = [Extract<keyof T, symbol>] extends [never]
+  ? { [K in keyof T]-?: IsSameRealmMember<T[K]> }[keyof T] extends true
+    ? true
+    : false
+  : false;
 
 /** Compile-time assertion helper: `const ok: Assert<IsSerializableInterface<X>> = true`. */
 export type Assert<T extends true> = T;
@@ -186,13 +253,21 @@ export interface OperationSpec {
   since: CatalogModuleVersion;
   /** Host calls: required scope. Callbacks: scope kind of the envelope. */
   scope: ScopeRequirement;
-  /** Permission the manifest must declare to use this operation. */
+  /**
+   * Permission the manifest must declare to use this operation, or to use its privileged variant
+   * (`as: internalUser`) when the operation also runs as the current user without one.
+   */
   permission?: string;
   /**
    * The audit classifies at least 1 replaced API as `needs_redesign`, and this operation is the
    * redesign. The section of SURFACE.md with the before and after sketch.
    */
   redesign?: string;
+  /**
+   * Status of this operation when it differs from the module's: an operation proposed on top of an
+   * implemented module (for example a `1.1` addition) is `specified` until it is built.
+   */
+  status?: ModuleStatus;
 }
 
 export interface ContributionSpec {
@@ -207,6 +282,8 @@ export interface ContributionSpec {
    */
   extensionPoint?: string;
   redesign?: string;
+  /** Same as `OperationSpec.status`. */
+  status?: ModuleStatus;
 }
 
 export interface PermissionSpec {
@@ -248,7 +325,9 @@ export interface ModuleSpec<HostCalls = None, Callbacks = None, Contributions = 
    * APIs that the module replaces without a dedicated operation: local libraries, data carried in
    * the scope envelope, or values available in another module's result.
    */
-  coveredWithoutOperation?: Array<ReplacedApi & { how: string; redesign?: string }>;
+  coveredWithoutOperation?: Array<
+    ReplacedApi & { how: string; redesign?: string; status?: ModuleStatus }
+  >;
   omitted: OmittedApi[];
   notes?: string[];
 }

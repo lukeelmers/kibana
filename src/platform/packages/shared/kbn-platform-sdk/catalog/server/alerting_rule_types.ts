@@ -26,7 +26,8 @@ import { defineModule } from '../types';
  * log, rule monitoring and gap detection are unchanged. The plugin computes which alerts are
  * active and what their data is.
  *
- * Execution contract, in the order Kibana runs it:
+ * Execution contract, in the order Kibana runs it. Paths are under
+ * `x-pack/platform/plugins/shared/alerting/server/`.
  *
  * 1. Task Manager claims the rule task. Alerting loads the rule, checks the license and that the
  *    rule type is enabled, builds the fake request from the rule's API key, and loads the tracked
@@ -34,29 +35,50 @@ import { defineModule } from '../types';
  *    settings. Nothing changes up to here.
  * 2. Kibana opens a request scope whose principal is the API key owner, so host calls with
  *    `as: currentUser` run with the rule's API key exactly as `services.scopedClusterClient`
- *    does today. The scope deadline is `ruleTaskTimeout` (5m by default).
+ *    does today. The scope deadline is the task start plus the effective timeout, minus a reserve
+ *    for the commit. The effective timeout is resolved as today (`lib/get_rule_task_timeout.ts`):
+ *    `xpack.alerting.rules.run.ruleTypeOverrides`, then `rules.run.timeout`, then the type's
+ *    `ruleTaskTimeout`, then 5m.
  * 3. Kibana calls `alerting_ruleTypes_v1_executeRule` with `RuleExecuteInput`: params, the
  *    previous rule state, timing, and a snapshot of the tracked alerts.
  * 4. The plugin's executor runs. The runtime gives it a local alerts client with today's
  *    synchronous shape (`report`, `setAlertData`, `isTrackedAlert`, `getRecoveredAlerts`,
  *    `getAlertLimitValue`, `setAlertLimitReached`). It answers from the snapshot and buffers what
- *    the executor reports. New alerts get a v4 uuid from the runtime and `start` = `startedAt`;
- *    tracked alerts keep theirs. This is what lets `report()` stay synchronous: the uuid and start
- *    that rules put into context (alert details URLs) are known locally.
+ *    the executor reports. `report()` must stay synchronous because 18 executor files read `uuid`,
+ *    `start` or `alertDoc` from its return value (alert details URLs in context). Tracked active
+ *    alerts keep their uuid and start. A new alert gets a v4 uuid from the runtime and
+ *    `start` = `startedAt`.
+ *
+ *    Framework change (S, about 30 lines, ResponseOps). Today the framework assigns the uuid of a
+ *    new alert (`new Alert(id)`), and an alert that recovered and fires again gets a new uuid
+ *    (`alerts_client/legacy_alerts_client.ts:113-121`). The alerts client must accept an optional
+ *    caller-supplied uuid on create and report, and the host must reject a uuid that does not
+ *    match a tracked active alert. Without this change the runtime cannot return a correct uuid
+ *    synchronously.
  * 5. The runtime sends buffered alerts with `reportAlerts` host calls: when the buffer reaches
  *    1,000 alerts and once more before the executor returns. The host validates each alert
  *    against the declared action groups and the alerts-as-data mapping, applies the alert limit,
- *    and stages the batch for this execution. It writes nothing yet.
+ *    and stages the batch for this execution. It writes nothing yet. `report()` throws once the
+ *    limit is reached, as today. If the executor lets that error escape, the run is recorded as a
+ *    success but the rule state is not carried forward (`task_runner/rule_type_runner.ts:354-389`).
  * 6. The plugin returns `RuleExecuteResult`: the new rule state and the last run outcome. Kibana
  *    commits the staged alerts (alerts-as-data writes, flapping, recovery, action scheduling)
  *    exactly as the in-process alerts client does at the end of a run, persists the state in the
  *    task, and writes the event log.
  *
- * Timeouts and cancellation. At the deadline, or when Task Manager cancels the task, Kibana aborts
- * the callback. The runtime flips `shouldStopExecution()` to `true` and aborts the executor's
- * `AbortSignal`, and Kibana closes the scope so in-flight host calls end with `scope_closed`. When
- * `cancelAlertsOnRuleTimeout` is true (the default) the staged alerts of the run are discarded; the
- * previous state and tracked alerts stay, as today.
+ * Timeouts and cancellation. Today a timeout does not kill the executor. Cancel aborts in-flight
+ * searches and flips `shouldStopExecution()` (`task_runner/task_runner.ts:1136-1162`). When
+ * `cancelAlertsOnRuleTimeout` is true (the default) the framework skips persisting alerts of the
+ * cancelled run (`task_runner/rule_type_runner.ts:409-421`). Task Manager drops the returned state
+ * on timeout in both modes (`task_manager/server/task_running/task_runner.ts:972-993`). The SDK
+ * does the same at the deadline: the runtime flips `shouldStopExecution()`, aborts the executor's
+ * `AbortSignal`, and Kibana closes the scope so in-flight host calls end with `scope_closed`.
+ * Staged alerts of the run are discarded.
+ *
+ * `cancelAlertsOnRuleTimeout: false` is refused in 1.0. Only the 8 security detection rule types
+ * set it (`security_solution/server/lib/detection_engine/rule_types/create_security_rule_type_wrapper.ts:140`)
+ * and they are out of scope (below). Supporting it needs no framework change. The adapter would
+ * keep the scope open past the deadline and commit when the executor returns (S to M, ResponseOps).
  *
  * Errors. A thrown error (error envelope) records the run as failed with the envelope message.
  * `details.errorSource` (`user` or `framework`) is copied to the task error source. An unreachable
@@ -65,6 +87,15 @@ import { defineModule } from '../types';
  *
  * State. `state` is plain JSON in and out, as it is today (it is stored in the task document).
  * The host refuses a state larger than 1 MiB with `bad_request` and records the run as failed.
+ * That cap is new. Today there is no limit beyond the task document size.
+ *
+ * Backfill. Ad hoc runs (`ad_hoc_run` tasks for gap fills) call the same executor with an overridden
+ * `startedAt`. They use the same callback with `startedAtOverridden: true`.
+ *
+ * Rule types out of scope for 1.0: the 8 `siem.*` detection types, `siem.notifications` and
+ * attack discovery (10 types). They depend on the security solution's in-process services and
+ * the `false` timeout mode. `.es-query` and `custom_threshold` need plugin-side porting first
+ * because they build search sources. About 34 other rule types fit once the uuid change lands.
  */
 
 // ---------------------------------------------------------------------------
@@ -185,6 +216,8 @@ export interface TrackedAlert {
   /** Alert instance id chosen by the executor, e.g. a host name. */
   id: string;
   uuid: string;
+  /** `active` or `recovered`, from the task state (`trackedAlerts.active` / `.recovered`). */
+  status: 'active' | 'recovered';
   start?: IsoDateString;
   actionGroup?: string;
   /** Alert instance state the executor stored. */
@@ -213,8 +246,8 @@ export interface RuleExecuteInput {
   trackedAlerts: { active: TrackedAlert[]; recovered: TrackedAlert[] };
   /** Maximum alerts this run may report (`getAlertLimitValue`). */
   alertLimit: number;
-  /** Alerts-as-data indices the rule may read (`getAuthorizedAlertsIndices`). */
-  authorizedAlertsIndices: string[];
+  /** `queryDelay` in executor options today, from the rules settings. */
+  queryDelaySec?: number;
   isServerless: boolean;
   /** `server.publicBaseUrl`, for absolute links in alert context. */
   publicBaseUrl?: string;
@@ -225,6 +258,8 @@ export interface RuleLastRun {
   warnings?: string[];
   /** `setLastRunOutcomeMessage` today. */
   outcomeMessage?: string;
+  /** `addLastRunError` today. */
+  errors?: string[];
 }
 
 export interface RuleExecuteResult {
@@ -313,9 +348,11 @@ export interface AlertingHostCalls {
    */
   reportAlerts(params: ReportAlertsParams): Promise<ReportAlertsResult>;
   /**
-   * Searches this rule's alerts-as-data documents.
-   *
-   * Replaces `type.RuleExecutorAlertsClient.find` (4 plugins).
+   * Proposed. Searches this rule's alerts-as-data documents. New: the executor alerts client has no
+   * search today. The audit rows `type.RuleExecutorAlertsClient.find`, `.get` and
+   * `.getAuthorizedAlertsIndices` are the rule registry's user-scoped alerts client in route
+   * handlers (e.g. `rule_registry/server/routes/find.ts:66`), an extractor name collision. They are
+   * not executor usages, so this module does not claim them.
    */
   findAlerts(params: FindAlertsParams): Promise<FindAlertsResult>;
 }
@@ -362,7 +399,7 @@ export const ALERTING_RULE_TYPES_MODULE = defineModule<
     },
     findAlerts: {
       summary: "Search this rule's alerts.",
-      replaces: [{ api: 'type.RuleExecutorAlertsClient.find', plugins: 4 }],
+      replaces: [],
       since: '1.0',
       scope: 'request',
     },
@@ -372,7 +409,7 @@ export const ALERTING_RULE_TYPES_MODULE = defineModule<
     {
       api: 'type.RuleExecutorAlertsClient.getRecoveredAlerts',
       plugins: 10,
-      how: 'Local: tracked active alerts from the input that the run did not report.',
+      how: 'Local: tracked active alerts from the input that the run did not report. Valid after the executor finishes reporting, as today.',
     },
     {
       api: 'type.RuleExecutorAlertsClient.getAlertLimitValue',
@@ -380,19 +417,9 @@ export const ALERTING_RULE_TYPES_MODULE = defineModule<
       how: 'Input field alertLimit.',
     },
     {
-      api: 'type.RuleExecutorAlertsClient.getAuthorizedAlertsIndices',
-      plugins: 4,
-      how: 'Input field authorizedAlertsIndices.',
-    },
-    {
       api: 'type.RuleExecutorAlertsClient.isTrackedAlert',
       plugins: 2,
       how: 'Local: lookup in the trackedAlerts snapshot.',
-    },
-    {
-      api: 'type.RuleExecutorAlertsClient.get',
-      plugins: 2,
-      how: 'Local: lookup in the trackedAlerts snapshot (alertDoc when declared).',
     },
     {
       api: 'type.RuleResultService.addLastRunWarning',

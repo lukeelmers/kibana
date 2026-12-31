@@ -8,11 +8,10 @@
  */
 
 /**
- * telemetry@1. Being implemented on the PoC branch by another stream; brief proposal.
- *
- * Usage collectors are declared as data (type, schema) and fetched by callback in a background
- * scope when the telemetry snapshot is built. EBT event types are declared as data; events and
- * usage counters are host calls.
+ * telemetry@1. Implemented on the PoC branch (`kibana-split-poc` 632c41f97152,
+ * `src/modules/telemetry.ts`): EBT event types declared as data (`telemetryEvents`) and
+ * `reportEvent`. Usage collectors (declared as data, fetched by callback when the snapshot is
+ * built) and usage counters are planned there and specified here (`status: 'specified'`).
  */
 
 import type { JsonObject } from '../types';
@@ -24,16 +23,18 @@ export interface UsageCollectorDeclaration {
   schema: JsonObject;
 }
 
-export interface EbtEventTypeDeclaration {
+/** Entry of `manifest.contributes.telemetryEvents` (implemented). */
+export interface TelemetryEventTypeDeclaration {
   eventType: string;
+  /** EBT schema of the event payload, as plain data. */
   schema: JsonObject;
 }
 
 export interface TelemetryContributions {
   /** Owned by `telemetry`. Extension point `usageCollection.Collector`. */
   usageCollectors: UsageCollectorDeclaration[];
-  /** Owned by `telemetry`. Core registry. */
-  ebtEventTypes: EbtEventTypeDeclaration[];
+  /** Owned by `telemetry`. Core registry. Implemented. */
+  telemetryEvents: TelemetryEventTypeDeclaration[];
   /** Owned by `telemetry`. Usage counter domains the plugin increments. */
   usageCounters: Array<{ domainId: string }>;
 }
@@ -57,7 +58,7 @@ export interface TelemetryHostCalls {
    * Replaces `core.setup.analytics.reportEvent` (20 plugins) and
    * `core.start.analytics.reportEvent` (13 plugins).
    */
-  reportEvent(params: { eventType: string; data: JsonObject }): Promise<void>;
+  reportEvent(params: { eventType: string; data: JsonObject }): Promise<{ ok: true }>;
   /**
    * Increments a usage counter of a declared domain.
    *
@@ -79,10 +80,11 @@ export const TELEMETRY_MODULE = defineModule<
   name: 'telemetry',
   side: 'server',
   version: '1.0',
-  status: 'being_implemented',
+  status: 'implemented',
   kinds: ['manifest', 'callbacks', 'host_calls'],
   owner: '@elastic/kibana-core',
-  description: 'Usage collectors (fetch callback), usage counters and EBT events.',
+  description:
+    'EBT event types as data and reportEvent; usage collectors (fetch callback) and counters specified.',
   contributions: {
     usageCollectors: {
       summary: 'Usage collector declarations.',
@@ -90,10 +92,11 @@ export const TELEMETRY_MODULE = defineModule<
         { api: 'plugin.usageCollection.setup.makeUsageCollector', plugins: 43 },
         { api: 'plugin.usageCollection.setup.registerCollector', plugins: 43 },
       ],
-      since: '1.0',
+      since: '1.1',
       extensionPoint: 'usageCollection.Collector',
+      status: 'specified',
     },
-    ebtEventTypes: {
+    telemetryEvents: {
       summary: 'EBT event type declarations.',
       replaces: [{ api: 'core.setup.analytics.registerEventType', plugins: 31 }],
       since: '1.0',
@@ -101,7 +104,8 @@ export const TELEMETRY_MODULE = defineModule<
     usageCounters: {
       summary: 'Usage counter domains.',
       replaces: [{ api: 'plugin.usageCollection.setup.createUsageCounter', plugins: 23 }],
-      since: '1.0',
+      since: '1.1',
+      status: 'specified',
     },
   },
   callbacks: {
@@ -111,8 +115,9 @@ export const TELEMETRY_MODULE = defineModule<
         { api: 'plugin.usageCollection.setup.makeUsageCollector', plugins: 43 },
         { api: 'plugin.usageCollection.setup.registerCollector', plugins: 43 },
       ],
-      since: '1.0',
+      since: '1.1',
       scope: 'background',
+      status: 'specified',
     },
   },
   hostCalls: {
@@ -128,8 +133,9 @@ export const TELEMETRY_MODULE = defineModule<
     incrementCounter: {
       summary: 'Increment a usage counter.',
       replaces: [{ api: 'plugin.usageCollection.setup.createUsageCounter', plugins: 23 }],
-      since: '1.0',
+      since: '1.1',
       scope: 'any',
+      status: 'specified',
     },
   },
   permissions: [],

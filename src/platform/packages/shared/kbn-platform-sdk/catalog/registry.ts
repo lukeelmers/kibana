@@ -21,6 +21,7 @@ import { SAVED_OBJECTS_CLIENT_MODULE, SAVED_OBJECTS_TYPES_MODULE } from './serve
 import { TASKS_MODULE } from './server/tasks';
 import { TELEMETRY_MODULE } from './server/telemetry';
 import { FEATURE_FLAGS_MODULE } from './server/feature_flags';
+import { CONTRACT_MODULE } from './server/contract';
 import { UI_SETTINGS_MODULE } from './server/ui_settings';
 import { FEATURES_PRIVILEGES_MODULE } from './server/features_privileges';
 import { CAPABILITIES_MODULE } from './server/capabilities';
@@ -43,9 +44,13 @@ import { BROWSER_CONFIG_MODULE } from './browser/config';
 import { BROWSER_HTTP_MODULE } from './browser/http';
 import { BROWSER_NOTIFICATIONS_MODULE } from './browser/notifications';
 import { BROWSER_CHROME_MODULE } from './browser/chrome';
-import { BROWSER_APPLICATION_MODULE } from './browser/application';
+import { BROWSER_APPLICATION_MODULE, BROWSER_CAPABILITIES_MODULE } from './browser/application';
 import { BROWSER_UI_SETTINGS_MODULE } from './browser/ui_settings';
-import { BROWSER_RENDERING_MODULE } from './browser/rendering';
+import {
+  BROWSER_I18N_MODULE,
+  BROWSER_RENDERING_MODULE,
+  BROWSER_THEME_MODULE,
+} from './browser/rendering';
 import { BROWSER_ANALYTICS_MODULE } from './browser/analytics';
 import {
   BROWSER_FEATURE_FLAGS_MODULE,
@@ -59,19 +64,19 @@ import { BROWSER_REGISTRIES_MODULE } from './browser/registries';
 
 /** Every module in the catalog, server first, in the order SURFACE.md lists them. */
 export const CATALOG_MODULES: readonly AnyModuleSpec[] = [
-  // Implemented on the PoC branch.
+  // Implemented on the PoC branch (kibana-split-poc 632c41f97152).
   LOGGING_MODULE,
   CONFIG_MODULE,
   HTTP_ROUTES_MODULE,
   ELASTICSEARCH_MODULE,
   LICENSING_MODULE,
   IDENTITY_MODULE,
-  // Being implemented by another stream.
   SAVED_OBJECTS_TYPES_MODULE,
   SAVED_OBJECTS_CLIENT_MODULE,
   TASKS_MODULE,
   TELEMETRY_MODULE,
   FEATURE_FLAGS_MODULE,
+  CONTRACT_MODULE,
   // Specified here.
   UI_SETTINGS_MODULE,
   FEATURES_PRIVILEGES_MODULE,
@@ -97,8 +102,11 @@ export const CATALOG_MODULES: readonly AnyModuleSpec[] = [
   BROWSER_NOTIFICATIONS_MODULE,
   BROWSER_CHROME_MODULE,
   BROWSER_APPLICATION_MODULE,
+  BROWSER_CAPABILITIES_MODULE,
   BROWSER_UI_SETTINGS_MODULE,
   BROWSER_RENDERING_MODULE,
+  BROWSER_THEME_MODULE,
+  BROWSER_I18N_MODULE,
   BROWSER_ANALYTICS_MODULE,
   BROWSER_LICENSING_MODULE,
   BROWSER_FEATURE_FLAGS_MODULE,

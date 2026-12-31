@@ -16,7 +16,14 @@
 
 export * from './types';
 export { CATALOG_MODULES, catalogStructure } from './registry';
-export type { CatalogIsSerializable, CheckedInterfaces } from './serializability';
+export type {
+  BrowserIsSameRealm,
+  CheckedBrowserInterfaces,
+  CheckedContributions,
+  CheckedServerInterfaces,
+  ContributionsAreSerializable,
+  ServerIsSerializable,
+} from './serializability';
 
 export * as implemented from './server/implemented';
 export * as savedObjects from './server/saved_objects';

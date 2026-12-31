@@ -148,8 +148,11 @@ function entriesOf(module) {
       summary: e.how,
       replaces: [e],
       redesign: e.redesign,
+      status: e.status,
     });
-  return out;
+  // An entry inherits the module status unless it says otherwise (e.g. a 1.1 op proposed on top
+  // of an implemented module is `specified`).
+  return out.map((e) => ({ ...e, status: e.status ?? module.status }));
 }
 
 function validateCounts(modules, audit) {
@@ -212,13 +215,24 @@ function coverer(apis) {
   };
 }
 
-function replacedApis(modules, { includeRedesign }) {
+/**
+ * Every replaced API of the given modules, per audit side.
+ * - `includeRedesign: false` drops redesign modules and redesign-tagged entries.
+ * - `throughStatus` keeps only entries whose own status is at or before it in STATUS_ORDER.
+ * - `exclude(module, entry, api)` drops entries, used for the never-fit rung of the ladder.
+ */
+function replacedApis(modules, { includeRedesign, throughStatus, exclude } = {}) {
   const out = { server: new Set(), public: new Set() };
+  const limit = throughStatus ? STATUS_ORDER.indexOf(throughStatus) : STATUS_ORDER.length;
   for (const m of modules) {
     if (!includeRedesign && m.status === 'redesign') continue;
     for (const e of entriesOf(m)) {
       if (!includeRedesign && e.redesign) continue;
-      for (const r of e.replaces) out[auditSide(m.side)].add(r.api);
+      if (STATUS_ORDER.indexOf(e.status) > limit) continue;
+      for (const r of e.replaces) {
+        if (exclude && exclude(m, e, r.api)) continue;
+        out[auditSide(m.side)].add(r.api);
+      }
     }
   }
   return out;
@@ -235,12 +249,13 @@ function uncoveredUnits(audit, side, plugin, covers) {
   return units;
 }
 
-function coverage(audit, apiSets) {
+function coverage(audit, apiSets, { skip } = {}) {
   const result = {};
   for (const side of ['server', 'public']) {
     const covers = coverer(apiSets[side]);
-    const plugins = audit.sides[side];
-    const totalLoc = plugins.reduce((s, p) => s + p.loc, 0) || 1;
+    const plugins = audit.sides[side].filter((p) => !(skip && skip(side, p.id)));
+    // LOC shares are always of the whole side, so rungs of the ladder compare.
+    const totalLoc = audit.sides[side].reduce((s, p) => s + p.loc, 0) || 1;
     const buckets = { fully: [], within2: [], within5: [] };
     for (const p of plugins) {
       const n = uncoveredUnits(audit, side, p.id, covers).size;
@@ -258,9 +273,101 @@ function coverage(audit, apiSets) {
       fully: summarize(buckets.fully),
       within2: summarize(buckets.within2),
       within5: summarize(buckets.within5),
+      fullyPlugins: buckets.fully.map((p) => p.id).sort(),
     };
   }
   return result;
+}
+
+/**
+ * Plugins whose setup, start or request context contract another plugin calls in process, from
+ * the audit's `plugin.<id>.*` usages. Such a plugin is itself a platform service: extracting it
+ * means its own contract must become an SDK module for its consumers.
+ */
+function contractProviders(audit) {
+  const out = { server: new Map(), public: new Map() };
+  for (const side of ['server', 'public']) {
+    for (const [api, users] of audit.usersByApi[side]) {
+      if (!api.startsWith('plugin.')) continue;
+      const provider = api.split('.')[1];
+      for (const u of users) {
+        if (u === provider) continue;
+        if (!out[side].has(provider)) out[side].set(provider, new Set());
+        out[side].get(provider).add(u);
+      }
+    }
+  }
+  return out;
+}
+
+/** Entries the doc says can never fit: the expressions pipeline and read-only vis types. */
+const NEVER_FIT = (module, entry, api) =>
+  module.name === 'expressions.functions' || api.includes('registerReadOnlyVisType');
+
+/**
+ * The coverage ladder, most optimistic first:
+ * 1. audit method;
+ * 2. without the modules and entries the doc says can never fit;
+ * 3. also without plugins that provide an in-process contract to other plugins;
+ * 4. the source-verified census of rung 3 (verified_fit.json).
+ */
+function ladder(modules, audit, verified) {
+  const providers = contractProviders(audit);
+  const all = replacedApis(modules, { includeRedesign: true });
+  const neverFit = replacedApis(modules, { includeRedesign: true, exclude: NEVER_FIT });
+  const strip = (c) =>
+    Object.fromEntries(
+      Object.entries(c).map(([side, v]) => {
+        const rest = { ...v };
+        delete rest.fullyPlugins;
+        return [side, rest];
+      })
+    );
+  const rung1 = coverage(audit, all);
+  const rung2 = coverage(audit, neverFit);
+  const rung3 = coverage(audit, neverFit, { skip: (side, id) => providers[side].has(id) });
+  const census = {};
+  const problems = [];
+  for (const side of ['server', 'public']) {
+    const sideName = side === 'public' ? 'browser' : 'server';
+    const bySide = new Map(verified.filter((v) => v.side === sideName).map((v) => [v.plugin, v]));
+    const loc = new Map(audit.sides[side].map((p) => [p.id, p.loc]));
+    const totalLoc = audit.sides[side].reduce((s, p) => s + p.loc, 0) || 1;
+    const pct = (ids) =>
+      Math.round((1000 * ids.reduce((s, id) => s + (loc.get(id) ?? 0), 0)) / totalLoc) / 10;
+    const groups = { fits: [], fits_small_change: [], does_not_fit: [] };
+    for (const id of rung3[side].fullyPlugins) {
+      const v = bySide.get(id);
+      if (!v) {
+        problems.push(`${sideName} ${id} is in rung 3 but has no verdict in verified_fit.json`);
+        continue;
+      }
+      groups[v.verdict].push(id);
+    }
+    const withCode = groups.fits.filter((id) => bySide.get(id).runtime === 'code');
+    census[side] = {
+      sideSize: audit.sides[side].length,
+      read: rung3[side].fully.plugins,
+      fits: { plugins: groups.fits.length, locSharePct: pct(groups.fits) },
+      fitsWithCode: { plugins: withCode.length, locSharePct: pct(withCode) },
+      fitsOrSmallChange: {
+        plugins: groups.fits.length + groups.fits_small_change.length,
+        locSharePct: pct([...groups.fits, ...groups.fits_small_change]),
+      },
+      doesNotFit: { plugins: groups.does_not_fit.length, locSharePct: pct(groups.does_not_fit) },
+    };
+  }
+  const countProviders = (side) => providers[side].size;
+  return {
+    rungs: [
+      { rung: 'audit method', ...strip(rung1) },
+      { rung: 'without never-fit modules', ...strip(rung2) },
+      { rung: 'without contract providers', ...strip(rung3) },
+    ],
+    census,
+    contractProviders: { server: countProviders('server'), public: countProviders('public') },
+    problems,
+  };
 }
 
 function blockers(audit, apiSets, limit = 25) {
@@ -291,11 +398,25 @@ function blockers(audit, apiSets, limit = 25) {
 function curve(modules, audit) {
   const points = [];
   for (let i = 0; i < STATUS_ORDER.length; i++) {
-    const subset = modules.filter((m) => STATUS_ORDER.indexOf(m.status) <= i);
-    const cov = coverage(audit, replacedApis(subset, { includeRedesign: true }));
-    points.push({ through: STATUS_ORDER[i], modules: subset.length, ...cov });
+    const cov = coverage(
+      audit,
+      replacedApis(modules, { includeRedesign: true, throughStatus: STATUS_ORDER[i] })
+    );
+    for (const side of Object.keys(cov)) delete cov[side].fullyPlugins;
+    points.push({
+      through: STATUS_ORDER[i],
+      modules: modules.filter((m) => STATUS_ORDER.indexOf(m.status) <= i).length,
+      ...cov,
+    });
   }
   return points;
+}
+
+/** Coverage with an empty catalog: plugins that use only linked libraries or no counted API. */
+function baseline(audit) {
+  const cov = coverage(audit, { server: new Set(), public: new Set() });
+  for (const side of Object.keys(cov)) delete cov[side].fullyPlugins;
+  return cov;
 }
 
 /** Greedy order per side: at each step add the module that fully covers the most new plugins. */
@@ -350,6 +471,12 @@ function main() {
 
   const withRedesign = replacedApis(modules, { includeRedesign: true });
   const withoutRedesign = replacedApis(modules, { includeRedesign: false });
+  const verified = JSON.parse(Fs.readFileSync(Path.join(CATALOG_DIR, 'verified_fit.json'), 'utf8'));
+  const coverageLadder = ladder(modules, audit, verified);
+  const plain = (c) => {
+    for (const side of Object.keys(c)) delete c[side].fullyPlugins;
+    return c;
+  };
 
   const catalog = {
     catalogVersion: '1.0',
@@ -381,6 +508,7 @@ function main() {
           ...(e.permission ? { permission: e.permission } : {}),
           ...(e.extensionPoint ? { extensionPoint: e.extensionPoint } : {}),
           ...(e.redesign ? { redesign: e.redesign } : {}),
+          ...(e.status !== m.status ? { status: e.status } : {}),
           replaces: e.replaces.map((r) => ({ api: r.api, plugins: r.plugins })),
         })),
         omitted: m.omitted,
@@ -389,9 +517,17 @@ function main() {
     coverage: {
       method:
         'Audit method: contract usages, handles excluded, ES endpoints as 1 unit, local_utility always covered. ' +
-        'Upper bound; see SURFACE.md for blind spots.',
-      withRedesign: coverage(audit, withRedesign),
-      withoutRedesign: coverage(audit, withoutRedesign),
+        'An upper bound on "uses only catalog APIs". The ladder removes never-fit modules, then contract ' +
+        'providers, and the census reports the source-verified verdicts (verified_fit.json) for what is left. ' +
+        'See SURFACE.md.',
+      ladder: {
+        rungs: coverageLadder.rungs,
+        census: coverageLadder.census,
+        contractProviders: coverageLadder.contractProviders,
+      },
+      withRedesign: plain(coverage(audit, withRedesign)),
+      withoutRedesign: plain(coverage(audit, withoutRedesign)),
+      baseline: baseline(audit),
       byStatus: curve(modules, audit),
     },
   };
@@ -401,6 +537,7 @@ function main() {
   const report = {
     countMismatches,
     jsdoc,
+    ladderProblems: coverageLadder.problems,
     distinctOff: distinctOff.length,
     coverage: catalog.coverage,
     greedy: greedyCurve(modules, audit),
@@ -421,14 +558,24 @@ function main() {
         jsdocChecked: jsdoc.checked,
         jsdocMismatches: jsdoc.mismatches.length,
         distinctOff: distinctOff.length,
-        withRedesign: catalog.coverage.withRedesign,
+        ladderProblems: coverageLadder.problems,
+        ladder: catalog.coverage.ladder,
         withoutRedesign: catalog.coverage.withoutRedesign,
+        byStatus: catalog.coverage.byStatus.map((p) => ({
+          through: p.through,
+          server: p.server.fully.plugins,
+          browser: p.public.fully.plugins,
+        })),
       },
       null,
       2
     ) + '\n'
   );
-  if (args.check && (countMismatches.length || jsdoc.mismatches.length)) process.exitCode = 1;
+  if (
+    args.check &&
+    (countMismatches.length || jsdoc.mismatches.length || coverageLadder.problems.length)
+  )
+    process.exitCode = 1;
 }
 
 main();

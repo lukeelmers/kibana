@@ -8,14 +8,15 @@
  */
 
 /**
- * featureFlags@1. Being implemented on the PoC branch by another stream; brief proposal.
+ * featureFlags@1. Implemented on the PoC branch (`kibana-split-poc` 632c41f97152,
+ * `src/modules/feature_flags.ts`); restated here.
  *
- * Observables become a snapshot plus an event: the plugin declares the flags it reads, the host
- * puts their values in every scope envelope (like the license), and plugins that list
- * `featureFlags.changed` get new values when they change. A host call reads on demand.
+ * The plugin declares the flags it reads with their type and fallback. Kibana evaluates them:
+ * `getValue` evaluates 1 declared flag now, in any scope, and plugins that list
+ * `featureFlags.changed` in `manifest.events` receive new values (best effort, like every event).
+ * Undeclared flags are refused with `forbidden`. Values are not in the scope envelope.
  */
 
-import type { JsonValue } from '../types';
 import { defineModule } from '../types';
 
 export interface FeatureFlagDeclaration {
@@ -25,19 +26,21 @@ export interface FeatureFlagDeclaration {
 }
 
 export interface FeatureFlagsContributions {
-  /** Owned by `featureFlags`. The flags whose values ride in every scope envelope. */
+  /** Owned by `featureFlags`. The flags the plugin may read. */
   featureFlags: FeatureFlagDeclaration[];
 }
 
+export type FeatureFlagValue = boolean | string | number;
+
 export interface FeatureFlagsHostCalls {
   /**
-   * Current values of declared flags.
+   * Current value of 1 declared flag.
    *
    * Replaces `core.start.featureFlags.getBooleanValue$` (18 plugins),
    * `core.requestContext.featureFlags.getBooleanValue` (8 plugins) and
    * `core.start.featureFlags.getStringValue$` (2 plugins).
    */
-  getValues(params: { keys: string[] }): Promise<{ values: Record<string, JsonValue> }>;
+  getValue(params: { key: string }): Promise<{ key: string; value: FeatureFlagValue }>;
 }
 
 export const FEATURE_FLAGS_MODULE = defineModule<
@@ -48,10 +51,10 @@ export const FEATURE_FLAGS_MODULE = defineModule<
   name: 'featureFlags',
   side: 'server',
   version: '1.0',
-  status: 'being_implemented',
+  status: 'implemented',
   kinds: ['manifest', 'host_calls', 'events'],
   owner: '@elastic/kibana-core',
-  description: 'Declared feature flags: snapshot in every scope, a host call and a change event.',
+  description: 'Declared feature flags evaluated by Kibana: a host call and a change event.',
   contributions: {
     featureFlags: {
       summary: 'Flags the plugin reads.',
@@ -60,8 +63,8 @@ export const FEATURE_FLAGS_MODULE = defineModule<
     },
   },
   hostCalls: {
-    getValues: {
-      summary: 'Current values of declared flags.',
+    getValue: {
+      summary: 'Current value of 1 declared flag.',
       replaces: [
         { api: 'core.start.featureFlags.getBooleanValue$', plugins: 18 },
         { api: 'core.requestContext.featureFlags.getBooleanValue', plugins: 8 },

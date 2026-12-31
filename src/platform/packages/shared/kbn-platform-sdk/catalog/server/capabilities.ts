@@ -19,13 +19,19 @@ import { defineModule } from '../types';
  * resolves capabilities on every page load and every `resolveCapabilities` call, so the switcher
  * callback is on a hot path. The declaration lists the capability paths a switcher may change, and
  * the host calls only the switchers whose paths the caller asked for (`capabilityPath` today).
- * Each switcher result can be cached for the request.
+ *
+ * A remote switcher adds a round trip to every page load and to route authorization. So each
+ * declaration names a cache key: the inputs its result depends on (license, space, user). The host
+ * caches results across requests by that key and invalidates on license or space changes. A
+ * switcher that depends on the user is called once per user session and space. Sizing: M, because
+ * the cache and its invalidation are new host code on a hot path.
  */
 
 export interface CapabilitySwitcherDeclaration {
   id: string;
   /** Paths the switcher may change, e.g. `['catalogue.*', 'management.insightsAndAlerting.*']`. */
-  capabilityPaths: string[];
+  capabilityPaths: string[] /** Inputs the result depends on. The host caches results by these. */;
+  cacheKey: Array<'license' | 'space' | 'user' | 'buildFlavor'>;
 }
 
 export interface CapabilitiesContributions {

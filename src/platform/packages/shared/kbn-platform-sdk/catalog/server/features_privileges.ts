@@ -8,56 +8,142 @@
  */
 
 import type { LicenseType } from '../../src/modules/licensing';
-import type { JsonObject, None } from '../types';
+import type { None } from '../types';
 import { defineModule } from '../types';
 
 /**
  * features.privileges@1
  *
  * Kibana and Elasticsearch features are already plain data in Kibana (`KibanaFeatureConfig` has
- * no functions), so they move into the manifest unchanged. The features plugin registers them
- * before it locks the registry at start, which is why they must be static data: the host reads
- * them from the manifest at setup without running plugin code. A plugin whose features depend on
- * runtime state (license, config) declares all of them and gates with `minimumLicense` or config
- * conditions instead.
+ * no functions), so they move into the manifest with the shapes below, typed field by field from
+ * `x-pack/platform/plugins/shared/features/common/` (`kibana_feature.ts`,
+ * `feature_kibana_privileges.ts`, `sub_feature.ts`). They are the RBAC contract, so they are the
+ * most compatibility-sensitive data in the catalog. The features plugin registers them before it
+ * locks the registry at start, which is why they must be static data: the host reads them from the
+ * manifest at setup without running plugin code.
+ *
+ * Conditional registration. Some plugins register features only under a condition: cloudConnect
+ * when not on Elastic Cloud Hosted, others by build flavor or when another plugin is available.
+ * A declaration carries a `when` condition the host evaluates (proposed). Conditions on runtime
+ * state beyond these stay out of scope, and those plugins keep a Kibana shell.
+ *
+ * Strings. `name`, `description`, `category.label`, `privilegesTooltip` and sub-feature names are
+ * translated at registration today. In the manifest they are message ids with an English default,
+ * resolved from the plugin's translations file (see SURFACE.md, "How to read the catalog").
  */
 
+/** A condition the host evaluates when it reads the manifest. All set fields must match. */
+export interface DeclarationCondition {
+  buildFlavor?: 'traditional' | 'serverless';
+  /** Elastic Cloud Hosted, from the cloud plugin's facts. */
+  cloudHosted?: boolean;
+  /** A config key of the plugin that must be `true`. */
+  configFlag?: string;
+  /** Plugins that must be enabled. */
+  pluginsEnabled?: string[];
+}
+
+export type AlertingKibanaPrivilege = Array<{ ruleTypeId: string; consumers: string[] }>;
+
+export interface FeatureKibanaPrivilegesReference {
+  feature: string;
+  privileges: string[];
+}
+
 export interface FeaturePrivilegeDeclaration {
+  excludeFromBasePrivileges?: boolean;
+  requireAllSpaces?: boolean;
+  disabled?: boolean;
+  management?: Record<string, string[]>;
+  catalogue?: string[];
+  api?: string[];
+  app?: string[];
+  alerting?: {
+    rule?: {
+      all?: AlertingKibanaPrivilege;
+      read?: AlertingKibanaPrivilege;
+      enable?: AlertingKibanaPrivilege;
+    };
+    alert?: { all?: AlertingKibanaPrivilege; read?: AlertingKibanaPrivilege };
+  };
+  cases?: {
+    all?: string[];
+    push?: string[];
+    create?: string[];
+    read?: string[];
+    update?: string[];
+    delete?: string[];
+    settings?: string[];
+    createComment?: string[];
+    reopenCase?: string[];
+    assign?: string[];
+    manageTemplates?: string[];
+  };
+  aiIndex?: { read?: string[] };
+  alerts?: { read?: boolean };
   /** Saved object types this privilege grants all and read access to. */
   savedObject: { all: string[]; read: string[] };
   ui: string[];
-  api?: string[];
-  app?: string[];
-  catalogue?: string[];
-  management?: Record<string, string[]>;
-  alerting?: JsonObject;
-  cases?: JsonObject;
-  /** `replacedBy`, `composedOf`, `disabled` and the other keys of today's config, as data. */
-  extra?: JsonObject;
+  composedOf?: FeatureKibanaPrivilegesReference[];
+  replacedBy?:
+    | FeatureKibanaPrivilegesReference[]
+    | { default: FeatureKibanaPrivilegesReference[]; minimal: FeatureKibanaPrivilegesReference[] };
+}
+
+export interface SubFeaturePrivilegeDeclaration extends Omit<
+  FeaturePrivilegeDeclaration,
+  'replacedBy'
+> {
+  id: string;
+  name: string;
+  includeIn: 'all' | 'read' | 'none';
+  minimumLicense?: LicenseType;
+  replacedBy?: FeatureKibanaPrivilegesReference[];
+}
+
+export interface SubFeatureDeclaration {
+  name: string;
+  requireAllSpaces?: boolean;
+  privilegesTooltip?: string;
+  description?: string;
+  privilegeGroups: Array<{
+    groupType: 'mutually_exclusive' | 'independent';
+    privileges: SubFeaturePrivilegeDeclaration[];
+  }>;
 }
 
 export interface KibanaFeatureDeclaration {
   id: string;
   name: string;
-  /** App category id from `DEFAULT_APP_CATEGORIES`, e.g. `management`, `observability`. */
-  category: string;
+  description?: string | null;
+  /** `AppCategory` today: an id from `DEFAULT_APP_CATEGORIES` plus a translated label. */
+  category: { id: string; label: string; euiIconType?: string; order?: number };
   order?: number;
-  app: string[];
-  catalogue?: string[];
-  management?: Record<string, string[]>;
+  excludeFromBasePrivileges?: boolean;
   minimumLicense?: LicenseType;
-  scope?: Array<'spaces' | 'security'>;
+  app: string[];
+  management?: Record<string, string[]>;
+  catalogue?: string[];
+  alerting?: AlertingKibanaPrivilege;
+  /** Case owners. */
+  cases?: string[];
   privileges: { all: FeaturePrivilegeDeclaration; read: FeaturePrivilegeDeclaration } | null;
-  /** Sub-feature privilege groups, as data. */
-  subFeatures?: JsonObject[];
-  reserved?: JsonObject;
-  alerting?: JsonObject[];
-  cases?: JsonObject[];
+  subFeatures?: SubFeatureDeclaration[];
+  privilegesTooltip?: string;
+  reserved?: {
+    description: string;
+    privileges: Array<{ id: string; privilege: FeaturePrivilegeDeclaration }>;
+  };
+  hidden?: boolean;
   deprecated?: { notice: string; replacedBy?: string[] };
+  /** Proposed. Register only when the condition matches. */
+  when?: DeclarationCondition;
 }
 
 export interface ElasticsearchFeatureDeclaration {
   id: string;
+  /** Proposed. Register only when the condition matches. */
+  when?: DeclarationCondition;
   catalogue?: string[];
   management?: Record<string, string[]>;
   privileges: Array<{

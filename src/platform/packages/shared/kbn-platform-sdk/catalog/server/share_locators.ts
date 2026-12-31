@@ -49,6 +49,24 @@ import { defineModule } from '../types';
  * Cost to plugin authors: rewrite each `getLocation` as a template (most are under 40 lines and
  * map directly), or keep it as code behind `custom: true`. Locators that read other services inside
  * `getLocation` (uiSettings for default time ranges, data views) use `custom: true`.
+ *
+ * Where it does not fit. `LocatorDefinition` (`share/common/url_service/locators/types.ts:43-79`)
+ * also has `getTimeRange`/`setTimeRange` and the persistable state members `extract`, `inject` and
+ * `migrations`. The 2 most used locators do more than build a path:
+ * - Dashboard reads uiSettings `state:storeInSessionStorage`, reads the destination dashboard as
+ *   the user to merge its saved filters, and writes app state to sessionStorage when hashing is on
+ *   (`dashboard/common/locator/locator.ts:57-137`, `dashboard/public/plugin.tsx:211-220`).
+ * - Discover also reads uiSettings and uses the in-page `profileStateRegistry`
+ *   (`discover/public/plugin.tsx:127-141`). The ES|QL locator looks up indices and data views.
+ * This module covers the dashboard case with a user-scoped callback and a host-side hash step. The
+ * Discover profile registry is in-page runtime state that no callback can reach. Both are contract
+ * providers, so neither is in the plugin counts of the 3rd ladder rung.
+ *
+ * Short URLs store locator params and migrate them with `locators.getAllMigrations()`
+ * (`share/server/url_service/saved_objects/register_url_service_saved_object_type.ts:60`), and call
+ * `extract`/`inject` on save and load (`short_url_client.ts:109`, `:129`). No production locator
+ * defines them today, only `examples/locator_examples`. The declaration reserves `version` so params
+ * can be migrated later.
  */
 
 /** How 1 query parameter is encoded from params. */
@@ -76,6 +94,15 @@ export interface LocatorDeclaration {
   variants?: LocatorVariant[];
   /** Resolve with the `getLocation` callback instead of variants. */
   custom?: boolean;
+  /** Params version, sent as `v` in redirect URLs. Reserved for param migrations (1.1 candidate). */
+  version?: string;
+  /**
+   * JSON Pointers to the time range in params, replacing `getTimeRange`/`setTimeRange` (dashboard,
+   * discover, visualizations, maps, ml, logs, data_visualizer and others).
+   */
+  timeRange?: { from: string; to: string };
+  /** Params written to sessionStorage and replaced by a hash when `state:storeInSessionStorage` is on. */
+  hashableState?: string[];
 }
 
 export interface ShareLocatorsContributions {
@@ -91,7 +118,9 @@ export interface KibanaLocationWire {
 
 export interface ShareLocatorsCallbacks {
   /**
-   * Resolves a custom locator. Any scope; must not depend on the user beyond the scope's space.
+   * Resolves a custom locator in the caller's scope. In a request scope the callback may read as
+   * the current user (dashboard reads the destination dashboard's filters). Results are cached per
+   * params within a request.
    *
    * Replaces `getLocation` of definitions passed to `plugin.share.setup.url.locators` (13 plugins).
    */
@@ -108,9 +137,23 @@ export interface ShareLocatorsHostCalls {
    * Replaces `plugin.share.start.url.locators` (2 plugins) on the server, for `get(id).getLocation`,
    * `getUrl` and `getRedirectUrl`.
    */
-  resolve(params: { locatorId: string; params: JsonObject; absolute?: boolean }): Promise<{
+  resolve(params: {
+    locatorId: string;
+    params: JsonObject;
+    absolute?: boolean;
+    /** Space for the URL prefix (`/s/<space>`). Defaults to the scope's space. */
+    spaceId?: string;
+    /** `false` encodes redirect params as `p=<JSON>`. Defaults to `true` (`lz=`). */
+    lzCompress?: boolean;
+  }): Promise<{
     location: KibanaLocationWire;
     url: string;
+    /**
+     * `<base>/app/r?l=<id>&v=<version>&lz=<lz-string base64 of JSON params>`, with the space prefix
+     * (`share/common/url_service/locators/locator.ts:116-134`,
+     * `redirect/format_search_params.ts:17-35`). The redirect app migrates params by `v` before it
+     * navigates.
+     */
     redirectUrl: string;
   }>;
 }

@@ -11,9 +11,11 @@ import type { None } from '../types';
 import { defineModule } from '../types';
 
 /**
- * browser.chrome@1. Being implemented as `chrome@1` (`setBreadcrumbs`, `setDocTitle`). Breadcrumb
- * text is a string (a ReactNode today in a few plugins). `1.1` adds the badge, the help menu links
- * and resetting the title.
+ * browser.chrome@1. Implemented as `ChromeModuleV1` in `@kbn/platform-sdk-browser`:
+ * `setBreadcrumbs(breadcrumbs)` and `setDocTitle(title)`, synchronous, returning nothing. Breadcrumb
+ * text is a string (a ReactNode today in a few plugins) and `href` is a full path the host
+ * navigates to in-page. The 1.1 additions are proposals: the badge, help menu links, resetting the
+ * title and reading the chrome style.
  */
 
 export interface BreadcrumbWire {
@@ -22,38 +24,31 @@ export interface BreadcrumbWire {
 }
 
 export interface BrowserChromeHostCalls {
+  /** Replaces `core.start.chrome.setBreadcrumbs` (28 plugins). */
+  setBreadcrumbs(breadcrumbs: BreadcrumbWire[]): void;
   /**
-   * Replaces `core.start.chrome.setBreadcrumbs` (28 plugins).
+   * Replaces `core.start.chrome.docTitle.change` (61 plugins). Today it also takes an array of
+   * segments; callers join them.
    */
-  setBreadcrumbs(params: { breadcrumbs: BreadcrumbWire[] }): Promise<void>;
+  setDocTitle(title: string): void;
+  /** Proposed 1.1. Replaces `core.start.chrome.docTitle.reset` (32 plugins). */
+  resetDocTitle(): void;
+  /** Proposed 1.1. Replaces `core.start.chrome.setBadge` (12 plugins). */
+  setBadge(badge: { text: string; tooltip: string; iconType?: string } | null): void;
+  /** Proposed 1.1. Help menu links as data. Replaces `core.start.chrome.setHelpExtension` (8 plugins). */
+  setHelpLinks(help: { appName: string; links: Array<{ label: string; href: string }> }): void;
   /**
-   * Replaces `core.start.chrome.docTitle.change` (61 plugins).
+   * Proposed 1.1. Replaces `core.start.chrome.getChromeStyle` (9 plugins). Changes arrive through
+   * a subscription like the theme's.
    */
-  setDocTitle(params: { title: string | string[] }): Promise<void>;
-  /**
-   * Replaces `core.start.chrome.docTitle.reset` (32 plugins). 1.1.
-   */
-  resetDocTitle(params: Record<string, never>): Promise<void>;
-  /**
-   * Replaces `core.start.chrome.setBadge` (12 plugins). 1.1.
-   */
-  setBadge(params: {
-    badge: { text: string; tooltip: string; iconType?: string } | null;
-  }): Promise<void>;
-  /**
-   * Help menu links as data. Replaces `core.start.chrome.setHelpExtension` (8 plugins). 1.1.
-   */
-  setHelpLinks(params: {
-    appName: string;
-    links: Array<{ label: string; href: string }>;
-  }): Promise<void>;
+  getStyle(): 'classic' | 'project';
 }
 
 export const BROWSER_CHROME_MODULE = defineModule<BrowserChromeHostCalls, None, None>({
   name: 'browser.chrome',
   side: 'browser',
   version: '1.0',
-  status: 'being_implemented',
+  status: 'implemented',
   kinds: ['host_calls'],
   owner: '@elastic/appex-sharedux',
   description: 'Breadcrumbs, document title, badge and help links as data.',
@@ -75,18 +70,28 @@ export const BROWSER_CHROME_MODULE = defineModule<BrowserChromeHostCalls, None, 
       summary: 'Reset the document title.',
       replaces: [{ api: 'core.start.chrome.docTitle.reset', plugins: 32 }],
       since: '1.1',
+      status: 'specified',
       scope: 'request',
     },
     setBadge: {
       summary: 'Set the header badge.',
       replaces: [{ api: 'core.start.chrome.setBadge', plugins: 12 }],
       since: '1.1',
+      status: 'specified',
       scope: 'request',
     },
     setHelpLinks: {
       summary: 'Set help menu links.',
       replaces: [{ api: 'core.start.chrome.setHelpExtension', plugins: 8 }],
       since: '1.1',
+      status: 'specified',
+      scope: 'request',
+    },
+    getStyle: {
+      summary: 'Read the chrome style.',
+      replaces: [{ api: 'core.start.chrome.getChromeStyle', plugins: 9 }],
+      since: '1.1',
+      status: 'specified',
       scope: 'request',
     },
   },
@@ -96,9 +101,9 @@ export const BROWSER_CHROME_MODULE = defineModule<BrowserChromeHostCalls, None, 
     {
       api: 'core.start.chrome.getChromeStyle$',
       plugins: 13,
-      how: 'Mount context chromeStyle plus subscription (1.1).',
+      how: 'Proposed 1.1 getStyle plus a subscription.',
+      status: 'specified',
     },
-    { api: 'core.start.chrome.getChromeStyle', plugins: 9, how: 'Mount context chromeStyle.' },
   ],
   omitted: [
     {

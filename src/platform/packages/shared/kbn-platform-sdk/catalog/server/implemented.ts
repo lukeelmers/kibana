@@ -8,11 +8,15 @@
  */
 
 /**
- * Catalog entries for the 6 modules implemented on the PoC branch: logging, config, http.routes,
+ * Catalog entries for 6 modules implemented on the PoC branch: logging, config, http.routes,
  * elasticsearch, licensing and identity. Their wire types live in `../../src/modules/*` and are
  * normative; this file only restates them as host call and callback interfaces, records which
- * Kibana APIs they replace, and specifies the operations a `1.1` minor would add (marked
- * `since: '1.1'`). Nothing here changes the implemented `1.0` contract.
+ * Kibana APIs they replace, and specifies operations a later minor would add. Those proposed
+ * operations carry `status: 'specified'`, so the coverage curve does not count them as built.
+ *
+ * Synced against the implementation branch `kibana-split-poc` at 632c41f97152. That branch has
+ * `elasticsearch` at 1.1 (`as: taskUser`), which this catalog's base commit does not have yet, so
+ * the 1.1 request type is restated here.
  */
 
 import type { CallbackEnvelope } from '../../src/protocol';
@@ -109,6 +113,7 @@ export const CONFIG_MODULE = defineModule<None, None, None>({
       api: 'initContext.node.roles',
       plugins: 3,
       how: 'host info (1.1): node roles of the Kibana that opened the scope.',
+      status: 'specified',
     },
     {
       api: 'core.setup.getStartServices',
@@ -119,18 +124,31 @@ export const CONFIG_MODULE = defineModule<None, None, None>({
       api: 'core.setup.http.basePath*',
       plugins: 30,
       how: 'host info (1.1): publicBaseUrl and serverBasePath; local helpers prepend and remove.',
+      status: 'specified',
     },
-    { api: 'core.start.http.basePath*', plugins: 17, how: 'host info (1.1), same as setup.' },
+    {
+      api: 'core.start.http.basePath*',
+      plugins: 17,
+      how: 'host info (1.1), same as setup.',
+      status: 'specified',
+    },
     {
       api: 'core.setup.http.getServerInfo',
       plugins: 10,
       how: 'host info (1.1): protocol, hostname, port, name.',
+      status: 'specified',
     },
-    { api: 'core.start.http.getServerInfo', plugins: 4, how: 'host info (1.1).' },
+    {
+      api: 'core.start.http.getServerInfo',
+      plugins: 4,
+      how: 'host info (1.1).',
+      status: 'specified',
+    },
     {
       api: 'core.setup.http.staticAssets*',
       plugins: 4,
       how: 'Local helper over host info serverBasePath.',
+      status: 'specified',
     },
     {
       api: 'core.setup.docLinks*',
@@ -141,8 +159,14 @@ export const CONFIG_MODULE = defineModule<None, None, None>({
       api: 'plugin.cloud.*',
       plugins: 41,
       how: 'host info (1.1): a cloud object with the deployment and serverless project facts the cloud plugin exposes as getters.',
+      status: 'specified',
     },
-    { api: 'plugin.cps.setup.getCpsEnabled', plugins: 10, how: 'host info (1.1): cps.enabled.' },
+    {
+      api: 'plugin.cps.setup.getCpsEnabled',
+      plugins: 10,
+      how: 'host info (1.1): cps.enabled.',
+      status: 'specified',
+    },
   ],
   omitted: [],
   notes: [
@@ -224,7 +248,7 @@ export const HTTP_ROUTES_MODULE = defineModule<None, HttpRoutesCallbacks, HttpRo
     {
       api: 'core.setup.http.registerRouteHandlerContext',
       plugins: 30,
-      how: 'Redesigned as a local library: the plugin builds its own per-request context from the scope inside its process. Cross-plugin consumers call the owner through its routes or a module.',
+      how: 'Redesigned as a local library: the plugin builds its own per-request context from the scope inside its process. Cross-plugin readers of `context.<name>` exist for actions (alerting, monitoring), alerting (ml, monitoring, workflows_management), lists (security_solution), licensing (6 plugins, served by the licensing module), and search and savedQuery (data). Those owners need a module or a contract before their readers can move.',
       redesign: 'registerRouteHandlerContext',
     },
   ],
@@ -255,10 +279,20 @@ export const HTTP_ROUTES_MODULE = defineModule<None, HttpRoutesCallbacks, HttpRo
 // elasticsearch@1 (implemented)
 // ---------------------------------------------------------------------------
 
+/**
+ * `elasticsearch@1.1` request: 1.0 plus `as: taskUser`, which needs a background scope opened for a
+ * task run whose instance has credentials (`scope.task.hasCredentials`) and runs with the API key
+ * Task Manager keeps for the task (kibana-split-poc `src/modules/elasticsearch.ts`).
+ */
+export type ElasticsearchRequestV11 = Omit<ElasticsearchRequest, 'as'> & {
+  as: 'currentUser' | 'internalUser' | 'taskUser';
+};
+
 export interface ElasticsearchHostCalls {
   /**
-   * Runs 1 Elasticsearch request as the current user (request scope) or the internal user
-   * (`elasticsearch.internalUser` permission). Language runtimes wrap it in their usual client.
+   * Runs 1 Elasticsearch request as the current user (request scope), the internal user
+   * (`elasticsearch.internalUser` permission) or the task user (1.1, a task scope with
+   * credentials). Language runtimes wrap it in their usual client.
    *
    * Replaces `type.IScopedClusterClient.asCurrentUser*` (114 plugins),
    * `core.requestContext.elasticsearch.client` (97 plugins),
@@ -269,18 +303,18 @@ export interface ElasticsearchHostCalls {
    * and every endpoint of `type.ElasticsearchClient.*` (128 plugins). The `*` families include
    * endpoints the audit recorded through the scoped client path (e.g. `asCurrentUser.esql`).
    */
-  request(params: ElasticsearchRequest): Promise<ElasticsearchResponse>;
+  request(params: ElasticsearchRequestV11): Promise<ElasticsearchResponse>;
 }
 
 export const ELASTICSEARCH_MODULE = defineModule<ElasticsearchHostCalls, None, None>({
   name: 'elasticsearch',
   side: 'server',
-  version: '1.0',
+  version: '1.1',
   status: 'implemented',
   kinds: ['host_calls'],
   owner: '@elastic/kibana-core',
   description:
-    'Elasticsearch requests as the current user or, with a permission, the internal user.',
+    'Elasticsearch requests as the current user, the task user (1.1) or, with a permission, the internal user.',
   contributions: {},
   hostCalls: {
     request: {
@@ -297,6 +331,7 @@ export const ELASTICSEARCH_MODULE = defineModule<ElasticsearchHostCalls, None, N
       ],
       since: '1.0',
       scope: 'any',
+      permission: 'elasticsearch.internalUser',
     },
   },
   callbacks: {},
@@ -311,7 +346,7 @@ export const ELASTICSEARCH_MODULE = defineModule<ElasticsearchHostCalls, None, N
       api: 'type.IScopedClusterClient.asSecondaryAuthUser',
       plugins: 13,
       reason:
-        '1.1 candidate: `as: secondaryAuthUser` needs the end user credential forwarded as es-secondary-authorization by the host. After the catalog it is the top server blocker that is a single op (13 plugins, the only blocker for 4).',
+        '1.2 candidate (1.1 is taken by `as: taskUser`): `as: secondaryAuthUser` needs the host to forward the end user credential as `es-secondary-authorization`. After the catalog it is the top server blocker that is a single op (13 plugins, the only blocker for 4).',
     },
   ],
 });
@@ -368,6 +403,7 @@ export const LICENSING_MODULE = defineModule<LicensingHostCalls, None, Licensing
       summary: 'Licensed features for the feature usage API (1.1).',
       replaces: [{ api: 'plugin.licensing.setup.featureUsage.register', plugins: 6 }],
       since: '1.1',
+      status: 'specified',
     },
   },
   hostCalls: {
@@ -386,6 +422,7 @@ export const LICENSING_MODULE = defineModule<LicensingHostCalls, None, Licensing
       summary: 'Record use of a licensed feature.',
       replaces: [{ api: 'plugin.licensing.start.featureUsage.notifyUsage', plugins: 5 }],
       since: '1.1',
+      status: 'specified',
       scope: 'any',
     },
   },
@@ -552,6 +589,7 @@ export const IDENTITY_MODULE = defineModule<IdentityHostCalls, None, None>({
         { api: 'plugin.security.start.userProfiles.bulkGet', plugins: 2 },
       ],
       since: '1.1',
+      status: 'specified',
       scope: 'any',
     },
     suggestUserProfiles: {
@@ -561,6 +599,7 @@ export const IDENTITY_MODULE = defineModule<IdentityHostCalls, None, None>({
         { api: 'plugin.security.start.userProfiles.suggest', plugins: 3 },
       ],
       since: '1.1',
+      status: 'specified',
       scope: 'request',
     },
     logAuditEvent: {
@@ -571,6 +610,7 @@ export const IDENTITY_MODULE = defineModule<IdentityHostCalls, None, None>({
         { api: 'core.start.security.audit.asScoped', plugins: 5 },
       ],
       since: '1.1',
+      status: 'specified',
       scope: 'any',
     },
     createApiKey: {
@@ -580,6 +620,7 @@ export const IDENTITY_MODULE = defineModule<IdentityHostCalls, None, None>({
         { api: 'plugin.security.start.authc.apiKeys', plugins: 6 },
       ],
       since: '1.1',
+      status: 'specified',
       scope: 'request',
       permission: 'identity.apiKeys',
     },
@@ -587,6 +628,7 @@ export const IDENTITY_MODULE = defineModule<IdentityHostCalls, None, None>({
       summary: 'Invalidate API keys.',
       replaces: [{ api: 'core.start.security.authc.apiKeys', plugins: 9 }],
       since: '1.1',
+      status: 'specified',
       scope: 'any',
       permission: 'identity.apiKeys',
     },
@@ -610,6 +652,7 @@ export const IDENTITY_MODULE = defineModule<IdentityHostCalls, None, None>({
       api: 'core.start.userProfile.getCurrent',
       plugins: 5,
       how: 'bulkGetUserProfiles with scope.principal.profile_uid.',
+      status: 'specified',
     },
     {
       api: 'plugin.security.setup.license.isEnabled',

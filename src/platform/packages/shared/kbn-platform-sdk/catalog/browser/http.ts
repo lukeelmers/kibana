@@ -11,71 +11,98 @@ import type { JsonValue, None } from '../types';
 import { defineModule } from '../types';
 
 /**
- * browser.http@1. Being implemented in `@kbn/platform-sdk-browser` (remote UI branch) as `http@1`
- * with `fetch`, `get`, `post` and `prependBasePath`. This entry restates it and specifies the
- * `1.1` additions that usage asks for (`put`, `delete`, `patch`).
- *
- * Base path helpers are local: the base path and space are in the mount context.
+ * browser.http@1. Implemented in `@kbn/platform-sdk-browser` (`src/modules.ts`, `HttpModuleV1`) on
+ * the remote UI branch. The shapes below are the implemented ones: positional arguments, as on the
+ * same page they cost nothing. `fetch` takes any method, so `PUT`, `DELETE` and `PATCH` callers use
+ * `fetch` with `method` in 1.0. Rejections are `PlatformSdkError`s with `code` from the HTTP status,
+ * `statusCode` and the parsed body in `details.body`.
  */
 
 export type BrowserHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
 
-export interface BrowserHttpRequest {
-  path: string;
+export interface BrowserHttpOptions {
   method?: BrowserHttpMethod;
+  /** Query string parameters. `undefined` values are dropped. */
   query?: Record<string, string | number | boolean | undefined>;
+  /** Request body, serialized as JSON. */
   body?: JsonValue;
+  /** Only `accept` and `content-type`. Anything else rejects with `bad_request`. */
   headers?: Record<string, string>;
   /** `elastic-api-version` for versioned routes. */
   version?: string;
 }
 
+type NoMethodOrBody = Omit<BrowserHttpOptions, 'method' | 'body'>;
+
 export interface BrowserHttpHostCalls {
   /**
    * Calls a Kibana route relative to the base path and resolves with the parsed JSON body.
-   * Rejections carry `status` and `body`.
    *
-   * Replaces `core.start.http.fetch` (23 plugins), `core.start.http.get` (87 plugins) and
-   * `core.start.http.post` (86 plugins).
+   * Replaces `core.start.http.fetch` (23 plugins), and with `method` set `core.start.http.put`
+   * (45 plugins), `core.start.http.delete` (40 plugins) and `core.start.http.patch` (13 plugins).
    */
-  fetch(params: BrowserHttpRequest): Promise<JsonValue>;
+  fetch(path: string, options?: BrowserHttpOptions): Promise<JsonValue>;
   /**
-   * `fetch` with `PUT`, `DELETE` or `PATCH` (1.1; `fetch` already accepts them).
+   * `fetch` with `GET`.
    *
-   * Replaces `core.start.http.put` (45 plugins), `core.start.http.delete` (40 plugins) and
-   * `core.start.http.patch` (13 plugins).
+   * Replaces `core.start.http.get` (87 plugins).
    */
-  send(params: BrowserHttpRequest & { method: 'PUT' | 'DELETE' | 'PATCH' }): Promise<JsonValue>;
+  get(path: string, options?: NoMethodOrBody): Promise<JsonValue>;
+  /**
+   * `fetch` with `POST`.
+   *
+   * Replaces `core.start.http.post` (86 plugins).
+   */
+  post(path: string, body?: JsonValue, options?: NoMethodOrBody): Promise<JsonValue>;
+  /**
+   * Prefixes a path with the Kibana base path. Synchronous.
+   *
+   * Replaces `core.start.http.basePath.prepend` (60 plugins) and `core.setup.http.basePath.prepend`
+   * (7 plugins).
+   */
+  prependBasePath(path: string): string;
 }
 
 export const BROWSER_HTTP_MODULE = defineModule<BrowserHttpHostCalls, None, None>({
   name: 'browser.http',
   side: 'browser',
   version: '1.0',
-  status: 'being_implemented',
+  status: 'implemented',
   kinds: ['host_calls', 'local_lib'],
   owner: '@elastic/kibana-core',
   description: "HTTP client to Kibana routes (the plugin's own and platform routes).",
   contributions: {},
   hostCalls: {
     fetch: {
-      summary: 'Call a Kibana route.',
+      summary: 'Call a Kibana route with any method.',
       replaces: [
         { api: 'core.start.http.fetch', plugins: 23 },
-        { api: 'core.start.http.get', plugins: 87 },
-        { api: 'core.start.http.post', plugins: 86 },
-      ],
-      since: '1.0',
-      scope: 'request',
-    },
-    send: {
-      summary: 'PUT, DELETE or PATCH a Kibana route.',
-      replaces: [
         { api: 'core.start.http.put', plugins: 45 },
         { api: 'core.start.http.delete', plugins: 40 },
         { api: 'core.start.http.patch', plugins: 13 },
       ],
-      since: '1.1',
+      since: '1.0',
+      scope: 'request',
+    },
+    get: {
+      summary: 'GET a Kibana route.',
+      replaces: [{ api: 'core.start.http.get', plugins: 87 }],
+      since: '1.0',
+      scope: 'request',
+    },
+    post: {
+      summary: 'POST to a Kibana route.',
+      replaces: [{ api: 'core.start.http.post', plugins: 86 }],
+      since: '1.0',
+      scope: 'request',
+    },
+    prependBasePath: {
+      summary: 'Prefix a path with the base path.',
+      replaces: [
+        { api: 'core.start.http.basePath.prepend', plugins: 60 },
+        { api: 'core.setup.http.basePath.prepend', plugins: 7 },
+      ],
+      since: '1.0',
       scope: 'request',
     },
   },
@@ -83,28 +110,29 @@ export const BROWSER_HTTP_MODULE = defineModule<BrowserHttpHostCalls, None, None
   permissions: [],
   coveredWithoutOperation: [
     {
-      api: 'core.start.http.basePath.prepend',
-      plugins: 60,
-      how: 'Local helper over mount context basePath (prependBasePath).',
+      api: 'core.start.http.basePath.get',
+      plugins: 24,
+      how: "prependBasePath('') returns the base path.",
     },
-    { api: 'core.start.http.basePath.get', plugins: 24, how: 'Mount context basePath.' },
+    { api: 'core.setup.http.basePath.get', plugins: 9, how: "prependBasePath('')." },
     {
       api: 'core.start.http.basePath.serverBasePath',
       plugins: 12,
-      how: 'Mount context serverBasePath.',
+      how: 'Proposed 1.1 data member serverBasePath.',
+      status: 'specified',
     },
-    { api: 'core.setup.http.basePath.get', plugins: 9, how: 'Mount context basePath.' },
     {
       api: 'core.start.http.anonymousPaths.isAnonymous',
       plugins: 8,
-      how: 'Mount context anonymous flag.',
+      how: 'Proposed 1.1 data member isAnonymous.',
+      status: 'specified',
     },
     {
       api: 'core.start.http.basePath.publicBaseUrl',
       plugins: 7,
-      how: 'Mount context publicBaseUrl.',
+      how: 'Proposed 1.1 data member publicBaseUrl.',
+      status: 'specified',
     },
-    { api: 'core.setup.http.basePath.prepend', plugins: 7, how: 'Local helper.' },
   ],
   omitted: [
     {

@@ -1,0 +1,1045 @@
+[
+ {
+  "plugin": "advancedSettings",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "provides_contract",
+   "helper_package",
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": false,
+  "reason": "Provides the settings SectionRegistry contract other plugins call in process, and the settings app needs uiSettings metadata/getAll/isOverridden/isCustom/validateValue for every key, which browser.uiSettings does not offer.",
+  "evidence": [
+   "src/platform/plugins/private/advanced_settings/public/plugin.tsx:23,93-101 - setup/start return a SectionRegistry (registerKibanaSection etc.) that telemetryManagementSection calls in process to inject React sections into the settings page",
+   "src/platform/plugins/private/advanced_settings/public/plugin.tsx:58-67 - renders @kbn/management-settings-application with the whole CoreStart spread plus the spaces plugin start and the section registry"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "agentBuilderSml",
+  "side": "browser",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing; the browser side has no runtime behavior. The static constants/types exports are build-time imports and need no catalog op.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/agent_builder_sml/public/plugin.ts:30-42 - empty setup/start, no core or plugin calls",
+   "x-pack/platform/plugins/shared/agent_builder_sml/public/index.ts:10-25 - static re-exports of route path constants and HTTP types from ../common, imported by agent_builder at build time (no runtime coupling)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "clientApps",
+  "side": "browser",
+  "verdict": "fits_small_change",
+  "causes": [
+   "helper_package"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Swap KibanaRenderContextProvider (takes live CoreStart) for browser.rendering.render and stop passing CoreStart as a prop to RetraceView; pass the SDK http instead. About 1-2 hours.",
+  "evidence": [
+   "x-pack/solutions/observability/plugins/client_apps/public/plugin.ts:13-24 - core.application.register with id/title/appRoute/visibleIn:[] -> browser.application apps declaration + mount",
+   "x-pack/solutions/observability/plugins/client_apps/public/app.tsx:9-19 - ReactDOM.render(<KibanaRenderContextProvider {...core}>...) passes the whole CoreStart to @kbn/react-kibana-context-render; replace with sdk.rendering.render({ node, element })"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "customBranding",
+  "side": "browser",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing; there is no browser side at runtime (browser: false). Counting it as a covered browser plugin is vacuous.",
+  "evidence": [
+   "x-pack/platform/plugins/private/custom_branding/kibana.jsonc:12 - \"browser\": false; the public/ stub is never loaded",
+   "x-pack/platform/plugins/private/custom_branding/public/plugin.ts:22-28 - empty setup/start returning {}"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "dataUsage",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "helper_package"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "@kbn/app-header reads the chrome provider and execution context from React context, which the browser SDK does not provide.",
+  "evidence": [],
+  "verifiedBy": "review+recheck"
+ },
+ {
+  "plugin": "esUiShared",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only",
+   "react_composition",
+   "helper_package"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only: a shared React/forms/request toolkit other plugins link in process and render in their own trees. Nothing to port as a remote; it should become (or stay) a bundled package.",
+  "evidence": [
+   "src/platform/plugins/shared/es_ui_shared/public/index.ts:59 - plugin() is a dummy with empty setup/start ('we just want esUiShared to have its own bundle'); no runtime of its own",
+   "src/platform/plugins/shared/es_ui_shared/public/index.ts:18-56 - exports React components (JsonEditor, CronEditor, ViewApiRequestFlyout, AuthorizationProvider, GlobalFlyout, Forms hook_form_lib) and sendRequest/useRequest that take a live HttpSetup client"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "features",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "provides_contract"
+  ],
+  "runtime": "code",
+  "inRung3": false,
+  "reason": "The side exists only to provide an in-process contract (getFeatures returning KibanaFeature objects) to security and triggersActionsUi; consumers could call GET /api/features themselves, but that is a change in the consumers.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/features/public/plugin.ts:20-24 - start contract getFeatures() returns KibanaFeature class instances",
+   "x-pack/platform/plugins/shared/features/public/features_api_client.ts:18-19 - http.get('/api/features') -> browser.http.fetch (this part fits)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "interactiveSetup",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "op_offers_less",
+   "helper_package",
+   "other"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "The plugin runs in the preboot phase as a chromeless root app, which the catalog does not model; it also needs a global response interceptor and raw response status/headers on success. The intercept and asResponse uses could be reworked locally (days), but preboot hosting and chromeless app declaration are platform-level gaps.",
+  "evidence": [
+   "src/platform/plugins/private/interactive_setup/kibana.jsonc:12 - \"type\": \"preboot\" plugin; runs while Kibana is in preboot (no ES, standard plugins not started); the catalog has no notion of a preboot-phase remote",
+   "src/platform/plugins/private/interactive_setup/public/plugin.tsx:23-27 - application.register with appRoute '/' and chromeless: true; catalog AppDeclaration (browser/application.ts:29-41) has no chromeless field"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "kibanaUtils",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only shim with no runtime behavior; consumers should import @kbn/kibana-utils-browser directly. Nothing to port; it should not count as a covered plugin.",
+  "evidence": [
+   "src/platform/plugins/shared/kibana_utils/kibana.jsonc - description 'Deprecated compatibility shim for the @kbn/kibana-utils-* packages'",
+   "src/platform/plugins/shared/kibana_utils/public/plugin.ts:28-33 - setup/start return undefined; no runtime"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "lists",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only",
+   "react_composition",
+   "helper_package"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only: the browser side is a shared React component library linked into security_solution, taking live core/plugin services as props. There is nothing to run out of process; it needs shared React identity with its consumer.",
+  "evidence": [
+   "x-pack/solutions/security/plugins/lists/public/plugin.ts:22-29 - empty setup/start; no app, no runtime of its own",
+   "x-pack/solutions/security/plugins/lists/public/index.ts:8 - exports getExceptionBuilderComponentLazy, a React component other plugins render"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "noDataPage",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "provides_contract"
+  ],
+  "runtime": "code",
+  "inRung3": false,
+  "reason": "Its only job is a synchronous in-process contract other plugins call. The value is static config, so consumers could read it from their own mount context/config, but as a side it provides a contract and has no runtime of its own.",
+  "evidence": [
+   "src/platform/plugins/shared/no_data_page/public/plugin.ts:16-29 - setup/start contract getAnalyticsNoDataPageFlavor() reads initializerContext.config.get() synchronously",
+   "src/platform/plugins/shared/dashboard/public/plugin.tsx - dashboard, discover (build_services.ts), visualizations (plugin.ts) and dataViewManagement consume the contract in process"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "notificationCenter",
+  "side": "browser",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing to port; the browser side is an empty stub and could be dropped (all logic is server-side).",
+  "evidence": [
+   "x-pack/platform/plugins/shared/notification_center/public/index.ts:13-16 - @kbn/core-di module binds empty Setup/Start constants; no core, plugin or HTTP usage",
+   "x-pack/platform/plugins/shared/notification_center/public/types.ts - both contracts are Record<string, never>"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "runtimeFields",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "provides_contract",
+   "react_composition",
+   "helper_package"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Provides an in-process contract (loadEditor/openEditor with a JS onSave callback) and exports React components other plugins render. The catalog has no way for a remote to offer a UI service to other plugins.",
+  "evidence": [
+   "x-pack/platform/plugins/private/runtime_fields/public/plugin.ts:21 - setup contract loadEditor() returns openEditor({ onSave, defaultValue, ctx }) with a function callback, called in process by other plugins",
+   "x-pack/platform/plugins/private/runtime_fields/public/index.ts:13-14 - exports RuntimeFieldEditorFlyoutContent / RuntimeFieldEditor React components; index_management mappings_editor/shared_imports.ts:58-59 renders them in its own tree"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "sampleDataIngest",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "provides_contract"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "The browser side exists only to provide an in-process start contract; its HTTP use is trivially covered. There are no in-repo consumers, so in practice the side can be deleted (hours) rather than ported, but as designed it is a contract provider.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/sample_data_ingest/public/plugin.ts:28-36 - start() returns a contract { getStatus, install, isSampleIndex, minimumLicenseType } for other plugins; no app or UI of its own",
+   "x-pack/platform/plugins/shared/sample_data_ingest/public/services/installation/installation_service.ts:25,29 - http.get(STATUS_API_PATH) / http.post(INSTALL_API_PATH), plain JSON (maps cleanly to browser.http.fetch)"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "savedObjects",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only",
+   "react_composition"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only: shared save-modal components and a helper that renders caller React elements in the caller's tree. No remote runtime; would need to be a bundled package.",
+  "evidence": [
+   "src/platform/plugins/shared/saved_objects/public/plugin.ts:25-28 - start only stashes CoreStart; setup/start return {}",
+   "src/platform/plugins/shared/saved_objects/public/index.ts:13-21 - exports SavedObjectSaveModal, SavedObjectSaveModalOrigin, showSaveModal, isErrorNonFatal for other plugins (27 consumer files, e.g. discover save_discover_session_modal_container.tsx)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "savedObjectsFinder",
+  "side": "browser",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only",
+   "react_composition",
+   "helper_package"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only: a React component rendered inside other plugins' trees with live services passed in. No runtime of its own to port.",
+  "evidence": [
+   "src/platform/plugins/shared/saved_objects_finder/public/plugin.ts:12-19 - empty setup/start",
+   "src/platform/plugins/shared/saved_objects_finder/public/index.ts:16 - exports SavedObjectFinder React component; ~24 files import @kbn/saved-objects-finder-plugin/public"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "advancedSettings",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "other"
+  ],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Plugin-local: replace the config-derived provider with declared default capabilities plus a switcher over ['globalSettings.*','advancedSettings.*','filterSettings.*']. Hours, but it adds a callback round trip on capability resolution (page-load hot path) for a value that is effectively static per process.",
+  "evidence": [
+   "src/platform/plugins/private/advanced_settings/server/plugin.ts:43 - core.capabilities.registerProvider with a provider computed at runtime",
+   "src/platform/plugins/private/advanced_settings/server/capabilities_provider.ts:12-24 - globalSettings.show / advancedSettings.show come from plugin config and filterSettings.bySolutionView from buildFlavor; the manifest is static data (kbn-platform-sdk/src/manifest.ts:15-17, Kibana never runs plugin code to discover contributions), so these values cannot be declared directly"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "aiAssistantManagementSelection",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "op_offers_less",
+   "request_members"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "uiSettings@1 declarations are static data. This side needs a computed default (Kibana calls back to resolve the value per request and space), config-derived defaults, conditional registration, and readonlyMode. That would take a new callback op (e.g. uiSettings.resolveDefault) plus declaration fields. Same pattern as genAiSettings.",
+  "evidence": [
+   "src/platform/plugins/shared/ai_assistant_management/selection/server/plugin.ts:87 - uiSetting with async getValue({ request }) that computes the default from the active space's solution; UiSettingDeclaration has only a static `value`",
+   "src/platform/plugins/shared/ai_assistant_management/selection/server/plugin.ts:91 - reads request.auth.isAuthenticated (KibanaRequest member) and calls spaces.getActiveSpace from inside the setting resolver, which Kibana core invokes in-process"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "banners",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "op_offers_less",
+   "request_members"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "uiSettings@1 declarations cannot depend on plugin config: needs an additive field on UiSettingDeclaration, e.g. valueFromConfig?: string (config path for the default) and a manifest-level condition such as when?: { config: 'disableSpaceBanners', equals: false }, or a host rule that resolves such references from validated config at setup. Days. The plugin-local workaround (static defaults + merge config in the route via getUserProvided) changes Advanced Settings UI behavior, so it is not equivalent.",
+  "evidence": [
+   "x-pack/platform/plugins/private/banners/server/ui_settings.ts:15-17 - uiSettings registration is skipped entirely when config.disableSpaceBanners is true; the manifest is static data served before/independent of config (manifest.ts:16-19, 'never runs plugin code'), and UiSettingDeclaration (catalog/server/ui_settings.ts:25-57) has no config condition",
+   "x-pack/platform/plugins/private/banners/server/ui_settings.ts:41,68,85,108,131 - setting defaults are taken from kibana.yml config (config.placement, textContent, textColor, linkColor, backgroundColor); UiSettingDeclaration.value is a static JsonValue, so config-derived defaults cannot be declared"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "clientApps",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing. Routes are plain JSON, authz is a static privilege, ES calls are current-user search/mget with no transport options; no contract provided (requiredPlugins empty, setup returns {}).",
+  "evidence": [
+   "x-pack/solutions/observability/plugins/client_apps/server/plugin.ts:21 - initContext.logger.get; logging is a local library (logging@1)",
+   "x-pack/solutions/observability/plugins/client_apps/server/plugin.ts:25 - core.http.createRouter -> manifest routes (http.routes.routes)"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "cloudChat",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing to port; the plugin is a config-deprecation shim. Note the catalog has no equivalent for config deprecations in a shell-less remote, so it must keep its Kibana shell (or be deleted).",
+  "evidence": [
+   "x-pack/platform/plugins/private/cloud_integrations/cloud_chat/server/index.ts:12-24 - empty setup/start/stop; no runtime",
+   "x-pack/platform/plugins/private/cloud_integrations/cloud_chat/server/config.ts:17-34 - only config deprecations (unusedFromRoot); these run in Kibana's config service and stay with the Kibana shell"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "cloudConnect",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Routes, saved objects and Elasticsearch calls are covered. Registers features only off ESS, which needs the features `when` condition added in this pass.",
+  "evidence": [],
+  "verifiedBy": "review"
+ },
+ {
+  "plugin": "cloudDataMigration",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Nothing.",
+  "evidence": [
+   "x-pack/platform/plugins/private/cloud_integrations/cloud_data_migration/server/plugin.ts:15-26 - registerElasticsearchFeature, plain data -> features.privileges elasticsearchFeatures",
+   "x-pack/platform/plugins/private/cloud_integrations/cloud_data_migration/server/config.ts:13-17 - offeringBasedSchema 'enabled' is Kibana's plugin enable toggle; stays in the Kibana shell's config descriptor (src/platform/packages/shared/kbn-platform-sdk/src/modules/config.ts:15)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "cloudFullStory",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "other"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "The server side is config-only. It fits if the config descriptor (schema, cross-namespace deprecations, exposeToBrowser) stays in a Kibana shell; shell-less needs the legacy deprecations dropped or kept in Kibana and the schema translated to JSON Schema. Hours.",
+  "evidence": [
+   "x-pack/platform/plugins/private/cloud_integrations/cloud_full_story/server/plugin.ts:10-16 - empty setup/start; no runtime use of core or plugins",
+   "x-pack/platform/plugins/private/cloud_integrations/cloud_full_story/server/config.ts:37-41 - exposeToBrowser org_id/eventTypesAllowlist/pageVarsDebounceTime; covered only for plugins with a Kibana shell (catalog/browser/config.ts:49)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "customContent",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "op_offers_less",
+   "helper_package"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "agentic.extensions lacks conversation attachment read/update host calls, custom UI events, model access bound to the conversation, and attachment-type agent description/tool binding. The tool also depends on a helper package that needs live in-process clients.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/custom_content/server/tools/update_custom_content_tool.ts:71-75 - tool handler reads conversation attachments via context.attachments.getAll(); RunToolInput (catalog/server/agentic_extensions.ts) carries only toolId/input/conversationId/executionId, no attachments",
+   "x-pack/platform/plugins/shared/custom_content/server/tools/update_custom_content_tool.ts:168-172 - attachments.update(id, {data}, ATTACHMENT_REF_ACTOR.agent) writes a new attachment version; no catalog host call for conversation attachment writes"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "dashboardMarkdown",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "op_offers_less",
+   "helper_package",
+   "request_members"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Additive catalog fields: savedObjects.client.update {mergeAttributes, upsert} (or use create with overwrite), savedObjects.client.find {defaultSearchOperator}, SavedObjectWire {created_by, updated_by, managed, accessControl}; optionally http.routes RouteDeclaration availability/OAS examples. Plugin side: adapt as-code telemetry/log/error helpers to SdkRequest + PlatformSdkError and declare the embeddable as tier 2. Roughly 2-4 days.",
+  "evidence": [
+   "src/platform/plugins/shared/dashboard_markdown/server/api/update/update.ts:49-58 - savedObjects.client.update with { upsert, mergeAttributes: false } (full replace); catalog savedObjects.client.update (catalog/server/saved_objects.ts update params) has only attributes/version/references, so default merge semantics would leave removed optional fields (e.g. description) in place",
+   "src/platform/plugins/shared/dashboard_markdown/server/api/search/search.ts:21-29 - savedObjects.client.find with defaultSearchOperator: 'AND' (line 28); catalog find params lack defaultSearchOperator (would silently become OR)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "dataFederation",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "helper_package",
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Local changes only (hours): replace the license-api-guard helper with a local check over scope.license (isLicenseAtLeast 'enterprise' + isActive, as grokdebugger's kibana_framework does); make the global uiSetting description static (drop the buildFlavor branch, bake the doc link at build) since manifest data is read without running plugin code; config.enabled gating moves to the Kibana shell or routes return 404.",
+  "evidence": [
+   "x-pack/platform/plugins/private/data_federation/server/plugin.ts:17 - imports License from @kbn/license-api-guard-plugin/server (a plugin helper the audit did not count)",
+   "x-pack/platform/plugins/private/data_federation/server/plugin.ts:72-76 - license.start({ licensing }) passes plugin.licensing.start; helper subscribes to licensing.license$ and calls license.check(pluginId, 'enterprise') (x-pack/platform/plugins/private/license_api_guard/server/license.ts:58-64)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "dataQuality",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing missing. Locators become custom:true declarations; managementLocator.getLocation becomes share.locators.resolve. Browser consumers of these locators pay a round trip per resolve (catalog-stated cost of custom locators).",
+  "evidence": [
+   "x-pack/platform/plugins/shared/data_quality/server/plugin.ts:20 - registerKibanaFeature / registerElasticsearchFeature with plain data (alerting, subFeatures, read.disabled) -> features.privileges kibanaFeatures/elasticsearchFeatures (subFeatures JsonObject[], disabled via extra)",
+   "x-pack/platform/plugins/shared/data_quality/server/plugin.ts:25 - share.url.locators.get(MANAGEMENT_APP_LOCATOR) on the server, a live LocatorPublic passed into the definitions"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "dataViewFieldEditor",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing. Response schema validation moves into the plugin (host does not enforce schemas), which matches today's dev-only response validation.",
+  "evidence": [
+   "src/platform/plugins/shared/data_view_field_editor/server/routes/field_preview.ts:52 - 1 versioned internal POST route, version '1', authz disabled -> RouteDeclaration with versions ['1']",
+   "src/platform/plugins/shared/data_view_field_editor/server/routes/field_preview.ts:91 - asCurrentUser.scriptsPainlessExecute(body) -> elasticsearch.request, no transport options"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "dataViewManagement",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing.",
+  "evidence": [
+   "src/platform/plugins/shared/data_view_management/server/plugin.ts:18 - createRouter, 2 internal routes with authz disabled (delegated to ES)",
+   "src/platform/plugins/shared/data_view_management/server/routes/preview_scripted_field.ts:38 - asCurrentUser.search with { meta: true }; browser consumer (public/components/field_editor/lib/validate_script.ts:35) reads only statusCode and body, which the proxied client returns"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "devTools",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Nothing. The side is manifest-only after the port (no runtime code needed).",
+  "evidence": [
+   "src/platform/plugins/shared/dev_tools/server/plugin.ts:19 - core.uiSettings.register of 1 boolean setting (requiresPageReload) -> uiSettings.uiSettings manifest declaration",
+   "src/platform/plugins/shared/dev_tools/server/config.ts:21 - config with exposeToBrowser deeplinks -> config@1 / browser.config mount context"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "discoverEnhanced",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing.",
+  "evidence": [
+   "x-pack/platform/plugins/private/discover_enhanced/server/plugin.ts:36-53 - 1 usage collector, type 'discoverEnhanced', boolean schema, isReady always true; -> telemetry.usageCollectors declaration + fetchUsage callback",
+   "x-pack/platform/plugins/private/discover_enhanced/server/plugin.ts:31,47 - fetch reads local plugin config via config.create(); config@1 delivers config at init"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "entityInventoryApp",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing. Server side only declares config; exposeToBrowser relies on the plugin keeping a Kibana shell, as the browser config module specifies.",
+  "evidence": [
+   "x-pack/solutions/observability/plugins/entity_inventory_app/server/plugin.ts:7-11 - setup returns {}, start is empty",
+   "x-pack/solutions/observability/plugins/entity_inventory_app/server/config.ts:14-19 - config schema with exposeToBrowser { timeRangeLimit }; covered by config@1 and browser config mount context (catalog/browser/config.ts note on exposeToBrowser for plugins with a Kibana shell)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "esUiShared",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only. Nothing to port as a process; the helpers (pure functions over a response factory) should become a shared package that SDK plugins link.",
+  "evidence": [
+   "src/platform/plugins/shared/es_ui_shared/server/index.ts:10 - exports handleEsError/parseEsError for other plugins to link (e.g. search_boost/server/routes/index.ts:11)",
+   "src/platform/plugins/shared/es_ui_shared/server/index.ts:13 - dummy plugin with empty setup/start; no runtime of its own"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "esqlViews",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Nothing.",
+  "evidence": [
+   "x-pack/platform/plugins/private/esql_views/server/plugin.ts:20 - unconditional registerElasticsearchFeature with requiredIndexPrivileges on '*'; ElasticsearchFeatureDeclaration has requiredIndexPrivileges"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "exploratoryView",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing. No-op server side.",
+  "evidence": [
+   "x-pack/solutions/observability/plugins/exploratory_view/server/plugin.ts:6-12 - empty setup/start/stop",
+   "x-pack/solutions/observability/plugins/exploratory_view/server/index.ts:11-15 - config schema with enabled flag only -> config@1"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "genAiSettings",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "route_repository",
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Route repository hides inference and agentBuilderPlatform calls; uiSetting with async getValue({ request }) (gen_ai_settings/server/plugin.ts:87-104).",
+  "evidence": [],
+  "verifiedBy": "review"
+ },
+ {
+  "plugin": "globalSearchBar",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing. The side exists only to validate and expose config.",
+  "evidence": [
+   "x-pack/platform/plugins/private/global_search_bar/server/plugin.ts:10 - empty setup/start; no runtime use",
+   "x-pack/platform/plugins/private/global_search_bar/server/config.ts:18 - config schema with exposeToBrowser.input_max_limit; covered by config module and browser config (catalog/browser/config.ts:49)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "grokdebugger",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing; this side is the PoC's reference port.",
+  "evidence": [
+   "x-pack/platform/plugins/private/grokdebugger/server/plugin.ts:23-31 - already ported on the PoC branch: Kibana shell registers the plugin with platformSdkHost (manifest + sdk_plugin + process_entry)",
+   "x-pack/platform/plugins/private/grokdebugger/server/manifest.ts - needs http.routes, elasticsearch, licensing; declares route 'simulate'"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "imageEmbeddable",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "embeddable.definitions has no way to say 'compose the drilldown schema and drilldown transforms for these triggers'. Candidate fix: EmbeddableTypeDeclaration.supportedTriggers: string[] with dashboard applying drilldown schema/transforms around transformPanels, but the ordering vs. this plugin's camel-to-snake step and the drilldowns redesign are explicitly unspecified.",
+  "evidence": [
+   "src/platform/plugins/private/image_embeddable/server/plugin.ts:18-22 - registerEmbeddableServerDefinition with getSchema(getDrilldownsSchemas) and getTransforms(drilldownTransforms), both supplied in process by the embeddable plugin",
+   "src/platform/plugins/private/image_embeddable/server/schemas.ts:48-51 - schema spreads getDrilldownsSchemas(IMAGE_EMBEDDABLE_SUPPORTED_TRIGGERS).shape, a runtime schema from the drilldown registry; a static manifest JSON Schema cannot include it"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "inferenceEndpoint",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing material. Drop the explicit content-type transport option and pass the body as an object.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/inference_endpoint/server/plugin.ts:31-34 - 1 router, 4 internal versioned routes, authz disabled (delegated to ES); all declarable in RouteDeclaration (versions, access, security)",
+   "x-pack/platform/plugins/shared/inference_endpoint/server/routes/index.ts:66-71 - asInternalUser transport.request GET /_inference/_services -> elasticsearch.request as internalUser (needs elasticsearch.internalUser permission)"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "ingestPipelines",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "other"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Routes cannot be registered conditionally on config: declare the 3 database routes always and return 404 from the handlers when enableManageProcessors is false (hours). Everything else is mechanical.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/ingest_pipelines/server/routes/index.ts:32 - 3 geoip database routes are registered only when config enableManageProcessors is true; manifest routes are static data with no config condition",
+   "x-pack/platform/plugins/shared/ingest_pipelines/server/plugin.ts:34 - registerElasticsearchFeature with plain data (management + requiredClusterPrivileges) -> features.privileges.elasticsearchFeatures"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "kubernetesSecurity",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing. Port is mechanical (routes to manifest + invoke callback, ES via runtime client, logger local).",
+  "evidence": [
+   "x-pack/solutions/security/plugins/kubernetes_security/server/plugin.ts:33,41 - createRouter in setup, 3 routes registered in start; static paths so declarable in the manifest",
+   "x-pack/solutions/security/plugins/kubernetes_security/server/routes/aggregate.ts:35-50 - versioned internal GET, version '1', authz requiredPrivileges ['securitySolution'] -> RouteDeclaration versions + security as data"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "licenseApiGuard",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only",
+   "op_offers_less"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Library-only: no runtime of its own; other plugins link the License class and pass their in-process licensing contract and route handlers. Nothing to port as a remote plugin; each consumer would replace it with a local helper over scope.license (which also lacks the security feature flag).",
+  "evidence": [
+   "x-pack/platform/plugins/private/license_api_guard/server/index.ts:4-9 - the plugin itself has empty setup/start; its only purpose is the exported License class",
+   "x-pack/platform/plugins/private/license_api_guard/server/index.ts:2 - export { License }: imported and instantiated in process by watcher (server/shared_imports.ts), cross_cluster_replication (server/shared_imports.ts), custom_branding (server/plugin.ts), data_federation (server/plugin.ts, routes/*)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "links",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "op_offers_less",
+   "helper_package",
+   "request_members"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Additive catalog fields: savedObjects.client.update {mergeAttributes, upsert} and savedObjects.client.find {defaultSearchOperator, hasNoReference}. Plugin-local: replace telemetryHandler/logRequest/writeErrorHandler KibanaRequest/Boom reads with SdkRequest + declared route path and status-code error mapping. ~1-2 days.",
+  "evidence": [
+   "src/platform/plugins/private/links/server/api/update/update.ts:52-60 - savedObjects.client.update with upsert and mergeAttributes:false (full replace); catalog savedObjects.client.update has neither field, so it would merge attributes and leave removed fields behind",
+   "src/platform/plugins/private/links/server/api/search/search.ts:28-37 - find via @kbn/as-code-utils findWithTagFilter with defaultSearchOperator:'AND' and boosted searchFields; catalog savedObjects.client.find has no defaultSearchOperator"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "logstash",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "helper_package",
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Replace @kbn/licensing-plugin wrapRouteWithLicenseCheck with a local wrapper over scope.license (hours). The ES-security-enabled check needs either an additive licensing field (LicenseSnapshot.features?: Record<string, { isAvailable: boolean; isEnabled: boolean }>, at least 'security') or a local proxy via identity.getCurrentUser returning null when security is off (hours; the proxy is an approximation of the ES-side flag).",
+  "evidence": [
+   "x-pack/platform/plugins/private/logstash/server/routes/pipeline/load.ts:9,36 - wrapRouteWithLicenseCheck from @kbn/licensing-plugin/server reads context.licensing.license; must be replaced by a local wrapper over scope.license (all 6 routes: pipeline/delete.ts:34, pipeline/save.ts:46, pipelines/list.ts:43, pipelines/delete.ts:55, cluster/load.ts:25)",
+   "x-pack/platform/plugins/private/logstash/server/lib/check_license/check_license.ts:51 - license.getFeature('security').isEnabled; LicenseSnapshot (src/modules/licensing.ts:35-46) has no features, so this check cannot be done from the licensing module"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "newsfeed",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "other"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Either keep the config descriptor in a thin Kibana shell (then nothing to port) or add a manifest field listing config keys exposed to the browser mount context (e.g. manifest.configExposeToBrowser). Hours.",
+  "evidence": [
+   "src/platform/plugins/shared/newsfeed/server/plugin.ts:12-18 - empty plugin; no runtime touch points",
+   "src/platform/plugins/shared/newsfeed/server/index.ts:14-21 - the server side exists only to declare config with exposeToBrowser (service, mainInterval, fetchInterval)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "noDataPage",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing. Config-only side; it needs no runtime, only the config schema and exposeToBrowser.",
+  "evidence": [
+   "src/platform/plugins/shared/no_data_page/server/index.ts:15 - config descriptor with exposeToBrowser analyticsNoDataPageFlavor -> config@1 / browser.config mount context",
+   "src/platform/plugins/shared/no_data_page/server/index.ts:21 - empty setup/start, no core or plugin access"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "notificationCenter",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "di_bound_routes",
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Routes, services and tasks bound through @kbn/core-di; read state through core.userStorage.asScoped (storage/user_storage.ts:9), which no catalog module offers.",
+  "evidence": [],
+  "verifiedBy": "review+recheck"
+ },
+ {
+  "plugin": "observabilityAiAssistantManagement",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Nothing material; translated setting labels depend on manifest string localization, which the catalog does not specify.",
+  "evidence": [
+   "x-pack/platform/plugins/private/observability_ai_assistant_management/server/plugin.ts:23 - core.uiSettings.register(uiSettings) -> uiSettings.uiSettings declarations",
+   "x-pack/platform/plugins/private/observability_ai_assistant_management/common/ui_settings.ts:17-57 - 2 static settings using category, name, value, description, schema (boolean/string), type, requiresPageReload, solutionViews, technicalPreview; all fields exist in UiSettingDeclaration (catalog/server/ui_settings.ts:25-57)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "observabilityLogsExplorer",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "other"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Keep the config descriptor in a thin Kibana shell, or add declarative config deprecations to the manifest (rename/unused/unusedFromRoot as data). Hours.",
+  "evidence": [
+   "x-pack/solutions/observability/plugins/observability_logs_explorer/server/plugin.ts:10-14 - empty plugin; no runtime touch points",
+   "x-pack/solutions/observability/plugins/observability_logs_explorer/server/config.ts:18-27 - config deprecations: unusedFromRoot for 2 legacy keys, renameFromRoot from xpack.observabilityLogExplorer.enabled, unused navigation.showAppLink; manifest.config is JSON Schema only with no deprecation/rename declarations, and Kibana rejects unknown config keys at startup, so dropping them can break upgrades"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "painlessLab",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing material. Only nuance is offeringBasedSchema for `enabled`, which JSON Schema cannot express by flavor.",
+  "evidence": [
+   "x-pack/platform/plugins/private/painless_lab/server/routes/api/execute.ts:17-27 - POST /api/painless_lab/execute, authz disabled, body schema.string; the browser sends a JSON string literal (public/application/hooks/use_submit_code.ts:38), which SdkRequest.body delivers parsed as a string and the plugin validates locally",
+   "x-pack/platform/plugins/private/painless_lab/server/routes/api/execute.ts:34-41 - asCurrentUser.scriptsPainlessExecute({ body: <json string> }, { headers: content-type }); kbn-platform-sdk-node proxy_connection.ts:56-74 JSON.parses string bodies into ElasticsearchRequest.body, and the content-type header is not needed on the wire, so behavior is unchanged"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "queryActivity",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Add optional privilegesTooltip?: string to KibanaFeatureDeclaration in features.privileges@1 (or drop the tooltip). Minutes to hours; the rest is mechanical.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/query_activity/server/query_activity_feature.ts:20 - KibanaFeatureConfig sets top-level privilegesTooltip; catalog KibanaFeatureDeclaration (features_privileges.ts) has no privilegesTooltip field and no top-level extra bag",
+   "x-pack/platform/plugins/shared/query_activity/server/plugin.ts:41 - capabilities.registerProvider returns a constant object -> capabilities.capabilities manifest data"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "savedObjectsFinder",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Nothing beyond converting the 2 declarations to manifest data (category must be supplied, i18n names become static strings like every other declaration).",
+  "evidence": [
+   "src/platform/plugins/shared/saved_objects_finder/server/plugin.ts:7 - core.uiSettings.register(uiSettings) -> uiSettings@1 manifest contribution",
+   "src/platform/plugins/shared/saved_objects_finder/server/ui_settings.ts:16-40 - 2 static number settings (value 20 / 1000, schema.number(), requiresPageReload); all fields expressible in UiSettingDeclaration, schema becomes { type: 'number' }"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "searchBoost",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "other"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Registration is gated on the serverless project type at setup, which a static manifest cannot express. Either add an optional condition (e.g. `when.serverlessProjectType`) to RouteDeclaration and ElasticsearchFeatureDeclaration, or register unconditionally and have handlers 404 using host info cloud.serverless.projectType (config@1.1); hours.",
+  "evidence": [
+   "x-pack/platform/plugins/private/search_boost/server/plugin.ts:16 - whole setup (routes + ES feature) is skipped unless cloud.serverless.projectType is vectordb; manifest RouteDeclaration and ElasticsearchFeatureDeclaration are static and have no condition field",
+   "x-pack/platform/plugins/private/search_boost/server/plugin.ts:23 - registerElasticsearchFeature with requiredClusterPrivileges + management.data; shape matches features.privileges.elasticsearchFeatures"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "searchGettingStarted",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "helper_package"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "The helper takes an IRouter; split it into exported handlers plus 2 manifest route declarations (or add an IRouter-shaped adapter in the runtime). Hours; all ES calls are plain requests.",
+  "evidence": [
+   "x-pack/solutions/search/plugins/search_getting_started/server/plugin.ts:22 - registerSearchApiKeysRoutes(core.http.createRouter(), logger) from @kbn/search-api-keys-server; the audit saw only createRouter, the routes live in the helper",
+   "x-pack/solutions/search/packages/kbn-search-api-keys-server/src/routes/routes.ts:18 - helper registers 2 internal POST routes on a live IRouter (/internal/search_api_keys/validity, /internal/search_api_keys)"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "searchHomepage",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing; there is no runtime, only a config declaration.",
+  "evidence": [
+   "x-pack/solutions/search/plugins/search_homepage/server/plugin.ts:10-14 - empty setup/start",
+   "x-pack/solutions/search/plugins/search_homepage/server/config.ts:12-20 - only an 'enabled' boolean config key, no exposeToBrowser or deprecations"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "searchQueryRules",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing. checkPrivileges takes the scope instead of CoreRequestHandlerContext; getCurrentUser becomes awaited in an already-async path.",
+  "evidence": [
+   "x-pack/solutions/search/plugins/search_query_rules/server/plugin.ts:38-40 - router created, routes defined with security.authz.requiredPrivileges ['manage_search_query_rules'] (routes.ts:43-46), plain data -> http.routes declarations",
+   "x-pack/solutions/search/plugins/search_query_rules/server/plugin.ts:42-69 - registerKibanaFeature plain data; read.disabled:true goes in FeaturePrivilegeDeclaration.extra (catalog/server/features_privileges.ts:35)"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "searchSynonyms",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing. Config is only `enabled`; i18n strings use the scope locale locally.",
+  "evidence": [
+   "x-pack/solutions/search/plugins/search_synonyms/server/plugin.ts:38 - createRouter + 7 internal routes with requiredPrivileges ['manage_synonyms']; RouteSecurity is plain data",
+   "x-pack/solutions/search/plugins/search_synonyms/server/plugin.ts:42 - registerKibanaFeature with api privilege and read.disabled:true; fits KibanaFeatureDeclaration (disabled via `extra`)"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "searchprofiler",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Nothing. The license message from license.check() is produced locally from the snapshot (type/status) instead of by the licensing plugin.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/searchprofiler/server/plugin.ts:33-52 - licensing.license$.subscribe + license.check(id, minimumLicenseType) -> scope license snapshot / licensing.changed event plus local check helper",
+   "x-pack/platform/plugins/shared/searchprofiler/server/routes/profile.ts:14-29 - POST /profile with authz disabled, JSON body -> http.routes"
+  ],
+  "verifiedBy": "agent+recheck"
+ },
+ {
+  "plugin": "sloShared",
+  "side": "server",
+  "verdict": "fits_small_change",
+  "causes": [
+   "op_offers_less"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Add savedObjects.types SavedObjectTypeDeclaration.management.inAppUrl (e.g. { pathTemplate: '/app/slos/create?fromTemplateId={id}', uiCapabilitiesPath }) to replace getInAppUrl; optionally a title template for the i18n prefix. Hours.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/slo_shared/server/plugin.ts:16 - core.savedObjects.registerType(sloTemplate) is the only Kibana touch point; setup/start contracts are empty",
+   "x-pack/platform/plugins/shared/slo_shared/server/saved_objects/slo_template.ts:88-93 - management.getInAppUrl is a function building `/app/slos/create?fromTemplateId=<id>` (common/locators/paths.ts:38); catalog SavedObjectTypeDeclaration.management has no in-app URL field"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "snapshotRestore",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Routes plus Elasticsearch snapshot APIs as the current user; licensing and features are covered.",
+  "evidence": [],
+  "verifiedBy": "review"
+ },
+ {
+  "plugin": "streamsApp",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing. The server side is a no-op shell that exists for the config enabled flag.",
+  "evidence": [
+   "x-pack/platform/plugins/shared/streams_app/server/plugin.ts:27 - initContext.logger.get only; logging@1 local library",
+   "x-pack/platform/plugins/shared/streams_app/server/plugin.ts:29-38 - setup/start return {} and never touch coreSetup, pluginsSetup or pluginsStart"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "subscriptionStatus",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing to port; no runtime.",
+  "evidence": [
+   "x-pack/platform/plugins/private/subscription_status/server/plugin.ts:11-15 - empty setup/start; exists only to give xpack.subscription_status.enabled a schema",
+   "x-pack/platform/plugins/private/subscription_status/server/config.ts:12-18 - plain boolean config"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "transform",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "es_transport_options",
+   "helper_package"
+  ],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "ES `headers` transport option for secondary auth (reauthorize_and_start_transforms.ts:29-34), fieldFormats in its rule executor, executionContext.withContext.",
+  "evidence": [],
+  "verifiedBy": "review"
+ },
+ {
+  "plugin": "translations",
+  "side": "server",
+  "verdict": "does_not_fit",
+  "causes": [
+   "library_only",
+   "other"
+  ],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Not a port candidate: it has no runtime and is a Kibana-wide translation data package consumed by core's i18n loader. Counting it as fully covered is vacuous.",
+  "evidence": [
+   "x-pack/platform/plugins/private/translations/server/index.ts:8-18 - empty plugin class; no runtime",
+   "x-pack/.i18nrc.json:275-280 - the plugin exists to ship translations/*.json (zh-CN, ja-JP, fr-FR, de-DE, pt-BR) for all of Kibana, loaded in-process by core i18n at startup"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "ux",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "none",
+  "inRung3": true,
+  "reason": "Nothing; the server side has no runtime to port.",
+  "evidence": [
+   "x-pack/solutions/observability/plugins/ux/server/plugin.ts:9-19 - empty setup/start; no runtime touch points",
+   "x-pack/solutions/observability/plugins/ux/common/config.ts:11-17 - config is only enabled: boolean (default true), expressible as manifest.config JSON Schema; no exposeToBrowser, no deprecations"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "visTypeVislib",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "manifest_only",
+  "inRung3": true,
+  "reason": "Nothing.",
+  "evidence": [
+   "src/platform/plugins/private/vis_types/vislib/server/plugin.ts:14 - core.uiSettings.register of 1 static number setting; maps to uiSettings.uiSettings declaration (schema.number -> JSON Schema)",
+   "src/platform/plugins/private/vis_types/vislib/server/index.ts:12 - config with exposeToBrowser.readOnly; config module plus browser mount context config"
+  ],
+  "verifiedBy": "agent"
+ },
+ {
+  "plugin": "watcher",
+  "side": "server",
+  "verdict": "fits",
+  "causes": [],
+  "runtime": "code",
+  "inRung3": true,
+  "reason": "Routes plus Elasticsearch watcher APIs; license check over the scope snapshot.",
+  "evidence": [],
+  "verifiedBy": "review"
+ }
+]

@@ -11,19 +11,17 @@ import type { None } from '../types';
 import { defineModule } from '../types';
 
 /**
- * browser.notifications@1. Being implemented as `notifications@1` (`success`, `warning`,
- * `danger` with string title and text). Toasts with a `MountPoint` body are not offered: a toast
- * body is text, or markdown in 1.1. `addError` takes an error as data.
- *
- * Toast calls are fire and forget today (synchronous, return a Toast handle). Here they return a
- * promise of the toast id; callers that ignore the result need no change beyond the import.
+ * browser.notifications@1. Implemented as `NotificationsModuleV1` in `@kbn/platform-sdk-browser`:
+ * `success`, `warning` and `danger` take `{ title, text? }` and return nothing, as toasts are fire
+ * and forget today. Toasts with a `MountPoint` body are not offered: a toast body is text, or
+ * markdown in 1.1. The 1.1 additions take errors as data. `remove` needs a toast id, so 1.1 also
+ * makes the 1.0 methods return 1. Returning a value where there was none is compatible within a
+ * major.
  */
 
 export interface ToastWire {
   title: string;
   text?: string;
-  /** Milliseconds before the toast hides. */
-  toastLifeTimeMs?: number;
 }
 
 export interface ErrorToastWire {
@@ -37,17 +35,17 @@ export interface BrowserNotificationsHostCalls {
    * Replaces `core.start.notifications.toasts.addSuccess` (64 plugins) and
    * `core.start.notifications.toasts.add` (11 plugins).
    */
-  success(params: ToastWire): Promise<{ toastId: string }>;
+  success(toast: ToastWire): void;
   /** Replaces `core.start.notifications.toasts.addWarning` (41 plugins). */
-  warning(params: ToastWire): Promise<{ toastId: string }>;
+  warning(toast: ToastWire): void;
   /** Replaces `core.start.notifications.toasts.addDanger` (62 plugins). */
-  danger(params: ToastWire): Promise<{ toastId: string }>;
-  /** Replaces `core.start.notifications.toasts.addInfo` (15 plugins). 1.1. */
-  info(params: ToastWire): Promise<{ toastId: string }>;
-  /** Replaces `core.start.notifications.toasts.addError` (65 plugins). 1.1. */
-  error(params: ErrorToastWire): Promise<{ toastId: string }>;
-  /** Replaces `core.start.notifications.toasts.remove` (15 plugins). 1.1. */
-  remove(params: { toastId: string }): Promise<void>;
+  danger(toast: ToastWire): void;
+  /** Proposed 1.1. Replaces `core.start.notifications.toasts.addInfo` (15 plugins). */
+  info(toast: ToastWire): void;
+  /** Proposed 1.1. Replaces `core.start.notifications.toasts.addError` (65 plugins). */
+  error(toast: ErrorToastWire): void;
+  /** Proposed 1.1. Replaces `core.start.notifications.toasts.remove` (15 plugins). */
+  remove(toastId: string): void;
 }
 
 const n = (
@@ -59,6 +57,7 @@ const n = (
   replaces,
   since,
   scope: 'request' as const,
+  ...(since === '1.1' ? { status: 'specified' as const } : {}),
 });
 
 export const BROWSER_NOTIFICATIONS_MODULE = defineModule<BrowserNotificationsHostCalls, None, None>(
@@ -66,7 +65,7 @@ export const BROWSER_NOTIFICATIONS_MODULE = defineModule<BrowserNotificationsHos
     name: 'browser.notifications',
     side: 'browser',
     version: '1.0',
-    status: 'being_implemented',
+    status: 'implemented',
     kinds: ['host_calls'],
     owner: '@elastic/appex-sharedux',
     description: 'Toasts with text bodies and errors as data.',
@@ -113,7 +112,8 @@ export const BROWSER_NOTIFICATIONS_MODULE = defineModule<BrowserNotificationsHos
       {
         api: 'core.start.notifications.tours.isEnabled',
         plugins: 14,
-        how: 'Mount context flag (1.1).',
+        how: 'Proposed 1.1 data member toursEnabled.',
+        status: 'specified',
       },
     ],
     omitted: [

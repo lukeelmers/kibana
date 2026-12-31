@@ -31,24 +31,47 @@ import { defineModule } from '../types';
  *    `ConnectorExecuteInput`. The scope is a request scope when the execution has a user (an
  *    `_execute` request, or a rule action run with the rule's API key, in which case the principal
  *    is the API key owner). It is a background scope otherwise (unsecured executions such as
- *    system notifications). The scope deadline is the smaller of the type's `timeout`, the actions
- *    task timeout (5m by default) and, for request scopes, the route timeout.
+ *    system notifications). The deadline is the task start plus the effective task timeout (5m by
+ *    default, `actions/server/action_type_registry.ts:466-476`, `task_manager/server/task.ts:25`)
+ *    minus a commit margin, and never later than the type's `timeout` or, for `_execute`, the route
+ *    timeout. The margin matters: when a task outlives its timeout, Task Manager cancels it, marks
+ *    it failed and does not retry it (`task_manager/server/task_running/task_runner.ts:815-826`,
+ *    `:844-882`).
  * 4. The plugin calls out through `http.outbound@1` (or Elasticsearch through `elasticsearch@1`)
  *    with the scope token. Kibana applies proxy, TLS and allowlist policy and counts request body
- *    bytes for this execution. The plugin does nothing for usage telemetry.
+ *    bytes for this execution (`actions/server/lib/axios_utils.ts:116-122`).
  * 5. The plugin returns `ConnectorExecuteResult`. Kibana adds `actionId`, writes the event log
- *    entry, and for queued executions maps `retry` onto Task Manager retries, capped at
- *    `maxAttempts`.
+ *    entry, and for queued executions maps `retry` onto Task Manager.
  *
- * Failure mapping. A thrown error (any error envelope) becomes
- * `{ status: 'error', message, retry: false, errorSource: 'framework' }` unless the envelope has
- * `details.retry` or `details.errorSource`. A callback timeout (`timeout`) or an unreachable
- * process (`unavailable`) becomes `{ status: 'error', retry: true, errorSource: 'framework' }`, so
- * a restarting plugin process does not lose queued notifications.
+ * Failure mapping, kept identical to today (`actions/server/lib/action_executor.ts:691-731`,
+ * `actions/server/lib/task_runner_factory.ts:152-174`, `task_manager/server/lib/get_retry_at.ts:40-70`):
+ * - A returned `status: 'error'` is forced to `errorSource: 'user'`, as today. Its `retry` decides:
+ *   `false` stops, an epoch millis retries at that time, `true` or absent retries with Task
+ *   Manager's backoff (30s, then 5m per failure) while attempts remain.
+ * - A thrown error (any error envelope from the callback) retries unless the envelope says
+ *   `details.retry: false`, as `isRetryableError(err) ?? true` does today. Its error source is
+ *   `framework` unless `details.errorSource` says otherwise.
+ * - An unreachable process (`unavailable`) retries, so a restarting plugin process does not lose
+ *   queued notifications.
+ * - A callback that passes its deadline fails with `timeout` and is not retried, which matches
+ *   Task Manager's handling of an expired task today. The commit margin in step 3 keeps the host
+ *   able to record the result.
+ * - `_execute`, Workflows and Agent Builder run connectors synchronously, with no queue and no
+ *   retry (`actions/server/application/connector/methods/execute/execute.ts:56-66`,
+ *   `workflows_execution_engine/server/connector_executor.ts:125-144`). Only rule actions and
+ *   `enqueueExecution` go through Task Manager.
  *
- * Delivery is at least once. A queued execution can be retried after a timeout even if the plugin
- * finished the work. `executionId` is stable across retries of the same execution so the plugin can
- * deduplicate where the third party supports idempotency keys.
+ * Delivery is at least once for queued executions. The idempotency key is `executionKey`: the id of
+ * the queued execution's `action_task_params` saved object, which is created once per enqueued
+ * action and stays the same across Task Manager retries of that action
+ * (`actions/server/create_execute_function.ts:197-229`). It is unique per (rule run, action, alert
+ * or summary), because each enqueued action gets its own params object. Today's `executionId` is
+ * the rule run's uuid, shared by every action of the run, and `actionExecutionId` is new on every
+ * attempt, so neither works. Kibana cannot supply `executionKey` today without a change: the
+ * executor's `taskInfo` carries only `scheduled` and `attempts`
+ * (`actions/server/lib/action_executor.ts:101-104`). The change is small (about 10 lines in the
+ * actions plugin: add `actionTaskParamsId` to `taskInfo` in `task_runner_factory.ts:85-90`).
+ * Synchronous executions get a fresh key per call and no retry semantics.
  *
  * Cancellation. Kibana aborts the callback HTTP request when the scope closes (deadline, Task
  * Manager cancel, the end user request aborted). The runtime turns that into an `AbortSignal`;
@@ -56,8 +79,15 @@ import { defineModule } from '../types';
  *
  * Secrets. Decrypted secrets cross the boundary in the callback body, because the plugin cannot run
  * the connector without them. The host sends a connector's secrets only to the plugin that declared
- * its type, only inside `execute`, `validate` and hook callbacks, and never logs bodies. `url`
- * placement over plain http is refused off loopback (already a protocol 1 rule).
+ * its type, only inside `execute`, `validate` and hook callbacks, and never logs bodies. That limits
+ * the host's exposure; it does not control the plugin's. Once a secret is in the plugin's memory,
+ * the plugin's own logging (which ships to Kibana through `logging@1`), APM body capture and any
+ * log of a URL that embeds a secret (Teams `webhookUrl`) can leak it, and today several connectors
+ * do log URLs or request bodies at debug (`actions/server/sub_action_framework/sub_action_connector.ts:112`,
+ * `stack_connectors/server/connector_types/tines/tines.ts:123-225`). The trust model is therefore
+ * "the plugin that declares a connector type is trusted with its secrets". `http.outbound@1.1`
+ * proposes secret references resolved by the host, so most connectors never hold secrets at all.
+ * `url` placement over plain http is refused off loopback (already a protocol 1 rule).
  */
 
 // ---------------------------------------------------------------------------
@@ -73,8 +103,10 @@ export type ConnectorFeatureId = string;
 /**
  * A JSON Pointer into `config` or `secrets` whose value is a URL. Kibana checks each against
  * `xpack.actions.allowedHosts` on create, update and before every execution. This replaces the
- * most common `customValidator`: 11 stack connector types (Teams, Slack, webhook, xMatters,
- * PagerDuty, Torq, Jira, Swimlane and others) call `ensureUriAllowed` on configured URLs.
+ * most common `customValidator`: 11 stack connector types call `ensureUriAllowed` directly
+ * (webhook, pagerduty, torq, swimlane, jira, slack_api, http, cases_webhook, xmatters, teams,
+ * slack), 14 counting the 3 servicenow types through `lib/servicenow/validators.ts`, and 14
+ * sub-action connectors validate URLs through `urlAllowListValidator`.
  */
 export interface ConnectorUrlField {
   in: 'config' | 'secrets';
@@ -99,7 +131,7 @@ export interface ConnectorParamsTemplating {
   /** JSON Pointers of params to render. Defaults to every string param. */
   pointers?: string[];
   /** Escaping applied to variables. Defaults to `none`. */
-  escape?: 'none' | 'json' | 'markdown' | 'slack';
+  escape?: 'none' | 'json' | 'markdown' | 'slack' | 'html';
   /** Call the `renderParams` callback instead of rendering in Kibana. */
   custom?: boolean;
 }
@@ -122,9 +154,12 @@ export interface ConnectorTypeDeclaration {
   templating?: ConnectorParamsTemplating;
   /** Optional callbacks this type implements. Kibana calls only the ones listed. */
   callbacks?: Array<'validate' | 'renderParams' | 'preSave' | 'postSave' | 'postDelete'>;
-  /** Task Manager attempts for queued executions. Capped by `xpack.actions.maxAttempts`. */
+  /**
+   * Task Manager attempts for queued executions. As today, `xpack.actions.run.maxAttempts` and
+   * `xpack.actions.run.connectorTypeOverrides` override this value (`actions/server/actions_config.ts:371-381`).
+   */
   maxAttempts?: number;
-  /** Upper bound for 1 execution, a duration string such as `60s`. Capped by the actions task timeout. */
+  /** Upper bound for 1 execution, a duration string such as `60s`. Never later than the task deadline. */
   timeout?: string;
   isTestable?: boolean;
   isDeprecated?: boolean;
@@ -154,8 +189,16 @@ export interface ConnectorExecuteInput {
   connectorTypeId: string;
   /** The connector (saved object or preconfigured) id. `actionId` in today's executor options. */
   connectorId: string;
-  /** Stable across retries of 1 queued execution. */
-  executionId: string;
+  /**
+   * Idempotency key: the `action_task_params` id of a queued execution, the same across its Task
+   * Manager retries and unique per enqueued action. Needs the actions change described in the
+   * module header. For synchronous executions, a fresh uuid per call.
+   */
+  executionKey: string;
+  /** New on every attempt. Today's `actionExecutionId`; for logs and the event log only. */
+  attemptId: string;
+  /** The rule run uuid for rule actions (today's `executionId`), shared by every action of the run. */
+  ruleExecutionId?: string;
   config: JsonObject;
   /** Decrypted secrets, validated against `secretsSchema`. */
   secrets: JsonObject;
@@ -182,10 +225,11 @@ export interface ConnectorExecuteResult {
   /** The third party's message, untranslated. */
   serviceMessage?: string;
   /**
-   * `true` to retry with Task Manager's backoff, an epoch millis to retry at that time (today a
-   * `Date`), `false` or absent to stop.
+   * For `status: 'error'`: `false` stops, an epoch millis retries at that time (today a `Date`),
+   * `true` or absent retries with Task Manager's backoff while attempts remain. Same as today.
    */
   retry?: boolean | EpochMillis;
+  /** Ignored for a returned `status: 'error'`, which Kibana records as `user`, as today. */
   errorSource?: ConnectorErrorSource;
   errorName?: string;
   errorMeta?: JsonObject;
@@ -240,12 +284,16 @@ export interface ActionsCallbacks {
    *
    * Replaces the `executor` of a type registered with `plugin.actions.setup.registerType`
    * (3 plugins) and the sub-action dispatch of `plugin.actions.setup.registerSubActionConnectorType`
-   * (2 plugins). stack_connectors alone registers 34 types through these.
+   * (2 plugins). stack_connectors alone registers 33 types through these (18 `registerType`, 15
+   * `registerSubActionConnectorType`, `stack_connectors/server/connector_types/index.ts:67-111`).
    */
   execute(input: ConnectorExecuteInput): Promise<ConnectorExecuteResult>;
   /**
    * Custom validation beyond JSON Schema and URL fields. Called only for types that list
-   * `validate` in `callbacks`.
+   * `validate` in `callbacks`. Today `validateConfig`, `validateSecrets` and `validateParams` are
+   * synchronous (`actions/server/lib/validate_with_schema.ts:17-120`), but every caller is already
+   * async (create, update, execute), so the host awaits this callback there. Export calls
+   * `validateSecrets` too (`actions/server/saved_objects/transform_connectors_for_export.ts:48`).
    *
    * Replaces `validate.*.customValidator` of types registered with
    * `plugin.actions.setup.registerType` (3 plugins).
@@ -253,7 +301,11 @@ export interface ActionsCallbacks {
   validate(input: ConnectorValidateInput): Promise<ConnectorValidateResult>;
   /**
    * Custom mustache rendering of params for rule actions. Called only for types that set
-   * `templating.custom`.
+   * `templating.custom`. Today `renderActionParameterTemplates` is synchronous in the actions start
+   * contract and alerting calls it synchronously (`alerting/server/task_runner/transform_action_params.ts:128,207`);
+   * 17 stack connector types implement it. A remote `renderParams` needs alerting to await it,
+   * which is an alerting framework change (ResponseOps, small). Until then 1.0 offers only the
+   * declarative `templating` above, and types with custom rendering stay in process.
    *
    * Replaces `renderParameterTemplates` of types registered with
    * `plugin.actions.setup.registerType` (3 plugins).
@@ -312,9 +364,9 @@ export interface GetConnectorsParams {
 export interface ExecuteConnectorParams {
   id: string;
   params: JsonObject;
-  /** Defaults to the current user (request scope). `internal` needs `actions.unsecuredExecute`. */
-  as?: 'currentUser' | 'internal';
-  /** For `as: internal`: the saved object or notification that requested the execution. */
+  /** Defaults to the current user (request scope). `internalUser` needs `actions.unsecuredExecute`. */
+  as?: 'currentUser' | 'internalUser';
+  /** For `as: internalUser`: the saved object or notification that requested the execution. */
   source?: ConnectorExecutionSource;
 }
 
@@ -444,6 +496,7 @@ export const ACTIONS_CONNECTOR_TYPES_MODULE = defineModule<
       ],
       since: '1.0',
       scope: 'any',
+      permission: 'actions.unsecuredExecute',
     },
     listConnectorTypes: {
       summary: 'Connector types with enablement.',

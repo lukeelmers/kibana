@@ -30,6 +30,30 @@ import { defineModule } from '../types';
  * as `elasticsearch@1`. Transport failures are error envelopes: `forbidden` (host not allowed),
  * `timeout`, `upstream_error` (connection refused, TLS failure; `details.code` carries the system
  * error code), `bad_request` (invalid URL).
+ *
+ * Defaults, compared with today (`x-pack/platform/plugins/shared/actions/server/`):
+ * - Allowlist. `xpack.actions.allowedHosts` defaults to `['*']` with no loopback denial
+ *   (`config.ts:213-218`, `actions_config.ts:215-235`). A plugin process is less trusted than a
+ *   connector in Kibana, so the host also denies loopback, link-local (including the cloud metadata
+ *   address) and Kibana's own host and port unless the operator lists them explicitly. The manifest
+ *   declares `outboundHosts` (proposed) so operators can review a plugin's targets. Teams today
+ *   checks its webhook URL with `ensureUriAllowed` and nothing narrower.
+ * - Timeout. Today the effective timeout is `Math.max(xpack.actions.responseTimeout, caller value)`
+ *   (`lib/axios_utils.ts:110`), so `responseTimeout` (60s) is a floor. The host keeps that floor
+ *   and caps only at the scope deadline.
+ * - Redirects. Today axios follows up to 21 and strips secret headers on a cross-origin hop
+ *   (`lib/before_redirect.ts:68-80`). The host follows at most 5, re-checks the allowlist on each
+ *   hop and keeps the header rule.
+ * - Response size. `xpack.actions.maxResponseContentLength` defaults to 1mb, as today.
+ * - TLS and proxy. Per-call `sslOverrides` and `proxyOverrides` exist today. Here the plugin names
+ *   a host and Kibana picks the settings. Streams and array buffers are not offered (see notes).
+ *
+ * Secrets trust model. A connector's decrypted secrets reach the plugin process in the execution
+ * input, so the process sees them in memory. They can leak through plugin logs, error messages and
+ * URLs that embed tokens (several connectors log the request URL). The host redacts
+ * `secretHeaderNames` from its own logs. Proposed for 1.1: secret references (`{ secretRef:
+ * "webhookUrl" }`) in URLs and headers, which the host substitutes, so the plugin never holds the
+ * value.
  */
 
 export type OutboundMethod = 'get' | 'post' | 'put' | 'patch' | 'delete' | 'head';
@@ -47,7 +71,7 @@ export interface OutboundRequestParams {
   headers?: Record<string, string>;
   body?: JsonValue;
   bodyEncoding?: OutboundBodyEncoding;
-  /** Capped by the host at `xpack.actions.responseTimeout` and by the scope deadline. */
+  /** At least `xpack.actions.responseTimeout`, as today. Capped by the scope deadline. */
   timeoutMs?: number;
   /**
    * Header names that carry secrets. The host never forwards them on a redirect to another origin
