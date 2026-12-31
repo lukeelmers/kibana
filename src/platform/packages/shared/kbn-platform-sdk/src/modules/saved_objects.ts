@@ -84,6 +84,71 @@ export interface SavedObjectTypeDeclaration {
   modelVersions?: Record<string, SavedObjectModelVersionDeclaration>;
 }
 
+/**
+ * savedObjects.client 1.1, manifest `savedObjectTypeAccess`: saved object types of other owners the
+ * plugin may use as the current user. `read` needs the `savedObjects.readTypes` permission, `write`
+ * (which includes read) needs `savedObjects.writeTypes`. Without it, `currentUser` calls are confined
+ * to the plugin's own types. `internalUser` is always confined to the plugin's own types.
+ */
+export interface SavedObjectTypeAccess {
+  read?: string[];
+  write?: string[];
+}
+
+/** Limits on declared mappings, checked by `validateManifest`. */
+export const SAVED_OBJECT_MAPPING_LIMITS = {
+  /** Fields per type, counting object fields and multi-fields (`fields`). */
+  maxFields: 100,
+  /** Nesting depth of `properties`. */
+  maxDepth: 5,
+} as const;
+
+/** Field types a declared mapping may use. Ask Kibana core to extend the list. */
+export const SAVED_OBJECT_FIELD_TYPES = [
+  'keyword',
+  'text',
+  'match_only_text',
+  'wildcard',
+  'boolean',
+  'date',
+  'date_nanos',
+  'long',
+  'integer',
+  'short',
+  'byte',
+  'double',
+  'float',
+  'half_float',
+  'scaled_float',
+  'unsigned_long',
+  'ip',
+  'version',
+  'binary',
+  'flattened',
+  'object',
+] as const;
+
+/**
+ * Mapping parameters a declared field may use. Not allowed, among others: `copy_to` (writes into
+ * other types' fields), `dynamic: true` or `runtime`, `nested` and `join` fields, analyzers,
+ * `fielddata`, vector and inference fields.
+ */
+export const SAVED_OBJECT_FIELD_PARAMETERS = [
+  'type',
+  'properties',
+  'fields',
+  'ignore_above',
+  'index',
+  'doc_values',
+  'enabled',
+  'dynamic',
+  'format',
+  'scaling_factor',
+  'norms',
+  'ignore_malformed',
+  'meta',
+] as const;
+
 export type SavedObjectsActor = 'currentUser' | 'internalUser';
 
 export interface SavedObjectReference {

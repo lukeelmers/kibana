@@ -1,0 +1,24 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "http.routes": "1.1"
+  },
+  "contributes": {
+    "routes": [
+      {
+        "id": "r",
+        "method": "post",
+        "path": "/api/example/r",
+        "security": {
+          "authz": {
+            "enabled": false,
+            "reason": "example"
+          }
+        },
+        "hostValidation": "yes"
+      }
+    ]
+  }
+}

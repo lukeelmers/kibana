@@ -1,0 +1,20 @@
+{
+  "id": "example",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "telemetry": "1.0"
+  },
+  "contributes": {
+    "telemetryEvents": [
+      {
+        "eventType": "example-e",
+        "schema": {
+          "n": {
+            "type": "bogus"
+          }
+        }
+      }
+    ]
+  }
+}

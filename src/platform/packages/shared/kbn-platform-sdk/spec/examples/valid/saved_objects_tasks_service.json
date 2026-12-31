@@ -34,6 +34,9 @@
             },
             "enabled": {
               "type": "boolean"
+            },
+            "view_name": {
+              "type": "keyword"
             }
           }
         },

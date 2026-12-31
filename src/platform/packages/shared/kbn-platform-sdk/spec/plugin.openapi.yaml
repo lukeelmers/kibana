@@ -317,6 +317,7 @@ components:
                 - incompatible
                 - unavailable
                 - upstream_error
+                - rate_limited
                 - internal_error
             message: { type: string }
             statusCode: { type: integer }

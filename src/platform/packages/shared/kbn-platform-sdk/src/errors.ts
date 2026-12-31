@@ -9,7 +9,8 @@
 
 /**
  * Error codes used in the structured error envelope, in both directions.
- * The list is closed for protocol 1. Adding a code is a protocol change.
+ * Receivers treat an unknown code as `internal_error`, so a code can be added without a protocol
+ * change (`rate_limited` was added this way). Removing or redefining a code is a protocol change.
  */
 export const SDK_ERROR_CODES = [
   /** The request body or parameters are invalid. */
@@ -34,6 +35,8 @@ export const SDK_ERROR_CODES = [
   'unavailable',
   /** A dependency of the host (e.g. Elasticsearch) failed at the transport level. */
   'upstream_error',
+  /** The plugin sent more host calls than its quota allows. Retry after `details.retryAfterMs`. */
+  'rate_limited',
   /** Anything else. */
   'internal_error',
 ] as const;
@@ -53,6 +56,7 @@ export const SDK_ERROR_STATUS: Record<SdkErrorCode, number> = {
   incompatible: 503,
   unavailable: 503,
   upstream_error: 502,
+  rate_limited: 429,
   internal_error: 500,
 };
 

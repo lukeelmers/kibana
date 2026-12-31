@@ -84,7 +84,14 @@ describe('catalog', () => {
   });
 
   it('owns permissions and event types', () => {
-    expect(SDK_PERMISSIONS).toEqual(['elasticsearch.internalUser', 'savedObjects.internalUser']);
+    expect(SDK_PERMISSIONS).toEqual([
+      'elasticsearch.internalUser',
+      'elasticsearch.security',
+      'savedObjects.internalUser',
+      'savedObjects.readTypes',
+      'savedObjects.writeTypes',
+      'tasks.userCredentials',
+    ]);
     expect(SDK_EVENT_TYPES).toEqual(['licensing.changed', 'featureFlags.changed']);
     expect(ownerOf('permissions', 'savedObjects.internalUser')).toBe('savedObjects.client');
     expect(ownerOf('eventTypes', 'featureFlags.changed')).toBe('featureFlags');
@@ -166,9 +173,9 @@ describe('validateManifest', () => {
         contributes: { routes: [route('a')] },
       })
     ).toEqual([
-      '"contributes.routes" requires "needs.http.routes"',
-      '"events: licensing.changed" requires "needs.licensing"',
-      '"permissions: elasticsearch.internalUser" requires "needs.elasticsearch"',
+      'R1: "contributes.routes" requires "needs.http.routes"',
+      'R1: "events: licensing.changed" requires "needs.licensing"',
+      'R1: "permissions: elasticsearch.internalUser" requires "needs.elasticsearch"',
     ]);
   });
 
@@ -180,7 +187,7 @@ describe('validateManifest', () => {
           routes: [route('a'), route('a', '/api/example/b'), route('c', '/api/example/b')],
         },
       })
-    ).toEqual(['duplicate route id "a"', 'duplicate route "get /api/example/b"']);
+    ).toEqual(['R2: duplicate route id "a"', 'R2: duplicate route "get /api/example/b"']);
   });
 
   it('rejects integer versions, unknown permissions and unknown events', () => {
@@ -192,7 +199,7 @@ describe('validateManifest', () => {
       })
     ).toEqual([
       '"manifest.needs.elasticsearch" must be a string',
-      '"manifest.permissions[0]" must be one of "elasticsearch.internalUser", "savedObjects.internalUser"',
+      '"manifest.permissions[0]" must be one of "elasticsearch.internalUser", "elasticsearch.security", "savedObjects.internalUser", "savedObjects.readTypes", "savedObjects.writeTypes", "tasks.userCredentials"',
       '"manifest.events[0]" must be one of "licensing.changed", "featureFlags.changed"',
     ]);
   });

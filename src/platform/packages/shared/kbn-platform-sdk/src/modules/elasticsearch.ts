@@ -62,7 +62,22 @@ export interface ElasticsearchRequest {
   body?: unknown;
   /** Request body for NDJSON endpoints (e.g. `_bulk`, `_msearch`): 1 JSON value per line. */
   bulkBody?: unknown[];
+  /**
+   * elasticsearch 1.2. Cross-project search routing for `currentUser` and `taskUser` requests, as
+   * core's `asScoped(request, { projectRouting })`. Effective only on CPS-enabled serverless
+   * projects; elsewhere Kibana drops it. `internalUser` requests are always origin only.
+   */
+  projectRouting?: ElasticsearchProjectRouting;
+  /**
+   * elasticsearch 1.2. Run as Kibana's internal user with the scope's user (`currentUser`) or the
+   * task's API key (`taskUser`) as secondary authorization, as core's `asSecondaryAuthUser`. Needs
+   * the `elasticsearch.internalUser` permission.
+   */
+  secondaryAuth?: boolean;
 }
+
+/** `space`: the routing configured for the request's space. `expression`: a raw expression. */
+export type ElasticsearchProjectRouting = { mode: 'space' } | { mode: 'expression'; value: string };
 
 /**
  * Response of `elasticsearch_v1_request`. Any HTTP response from Elasticsearch, including 4xx and 5xx,

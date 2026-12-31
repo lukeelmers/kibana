@@ -98,7 +98,10 @@ export const SDK_ENV = {
   listenPort: 'KBN_SDK_LISTEN_PORT',
   /** `stdin`: exit when stdin closes (the parent died). Set by hosts that spawn the process. */
   parentWatch: 'KBN_SDK_PARENT_WATCH',
-  /** `stdout` (default) or `host`: where log records produced in a scope go. */
+  /**
+   * `stdout` or `host`: where log records go. Kibana sets `stdout` for processes it spawns. When it
+   * is not set, a runtime follows `stdoutCaptured` from init.
+   */
   logTransport: 'KBN_SDK_LOG_TRANSPORT',
 } as const;
 
@@ -159,6 +162,12 @@ export interface CallbackHost {
   /** Base URL of the host API, e.g. `http://127.0.0.1:43123`. */
   url: string;
   protocol: number;
+  /**
+   * Server UUID of the Kibana that sent the callback (`host.info.instanceId` of its init). Several
+   * Kibanas may share 1 plugin process: key per-Kibana state (dev mode, log level, negotiated
+   * modules) by it, never by "the last init".
+   */
+  instanceId: string;
 }
 
 /** The common part of every scoped callback body. */
@@ -185,6 +194,11 @@ export interface PluginInitRequest {
   host: HostDescriptor;
   /** Minimum level Kibana logs for this plugin's context. */
   logLevel: LogLevel;
+  /**
+   * Whether this Kibana reads the process's stdout (child_process placement). When false (url
+   * placement), log records only reach Kibana through `logging_v1_write`, inside a scope.
+   */
+  stdoutCaptured: boolean;
 }
 
 export interface PluginInitResponse {

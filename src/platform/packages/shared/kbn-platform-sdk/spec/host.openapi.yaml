@@ -36,8 +36,8 @@ info:
       connection is closed.
 
     Retries: host calls are not retried by the SDK. `elasticsearch_v1_request` may have side effects.
-    `unavailable` and `upstream_error` are the only codes where a retry can succeed, and only while
-    the scope is open.
+    `unavailable`, `upstream_error` and `rate_limited` are the only codes where a retry can succeed,
+    and only while the scope is open.
 
     Every non-2xx response body is an `ErrorEnvelope`. Status codes:
     | code | status | meaning |
@@ -53,6 +53,7 @@ info:
     | incompatible | 503 | not returned by the host API (plugin side and route responses only) |
     | unavailable | 503 | Kibana has not started yet |
     | upstream_error | 502 | Elasticsearch transport failure |
+    | rate_limited | 429 | the plugin is over its in-flight or rate quota; `retry-after` (seconds) and `details.retryAfterMs` say when to retry |
     | internal_error | 500 | anything else |
 servers:
   - url: http://127.0.0.1:{port}
@@ -949,6 +950,7 @@ components:
                 - incompatible
                 - unavailable
                 - upstream_error
+                - rate_limited
                 - internal_error
             message: { type: string }
             statusCode: { type: integer }

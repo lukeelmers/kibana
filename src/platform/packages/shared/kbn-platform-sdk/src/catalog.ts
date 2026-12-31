@@ -110,16 +110,19 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
   entry(
     'http.routes',
     'implemented',
-    'Routes declared in the manifest and registered by the host; requests are served by a callback.',
+    'Routes declared in the manifest and registered by the host; requests are served by a callback. 1.1: optional host-side validation from route JSON Schemas.',
     ['manifest', 'callback'],
-    { contributionKinds: ['routes'] }
+    { versions: ['1.1'], contributionKinds: ['routes'] }
   ),
   entry(
     'elasticsearch',
     'implemented',
-    'Elasticsearch requests as the current user, the task user (1.1) or, with a declared permission, the internal user (proxy mode; direct mode specified).',
+    'Elasticsearch requests as the current user, the task user (1.1) or, with a declared permission, the internal user (proxy mode; direct mode specified). 1.2: CPS project routing and secondary authentication. Security APIs need a permission.',
     ['direct_es', 'host_call'],
-    { versions: ['1.1'], permissions: ['elasticsearch.internalUser'] }
+    {
+      versions: ['1.2'],
+      permissions: ['elasticsearch.internalUser', 'elasticsearch.security'],
+    }
   ),
   entry(
     'licensing',
@@ -140,16 +143,23 @@ export const MODULE_CATALOG: readonly CatalogEntry[] = [
   entry(
     'savedObjects.client',
     'implemented',
-    "Saved objects CRUD, find, bulk and point in time as the current user, or as an internal repository limited to the plugin's own types.",
+    "Saved objects CRUD, find, bulk and point in time on the plugin's own types, as the current user or as an internal repository. 1.1: declared access to other types.",
     ['host_call'],
-    { permissions: ['savedObjects.internalUser'] }
+    {
+      versions: ['1.1'],
+      permissions: [
+        'savedObjects.internalUser',
+        'savedObjects.readTypes',
+        'savedObjects.writeTypes',
+      ],
+    }
   ),
   entry(
     'tasks',
     'implemented',
-    'Task types declared as data and run by Task Manager in Kibana through a callback; schedule and remove calls.',
+    "Task types declared as data and run by Task Manager in Kibana through a callback; schedule and remove calls. Scheduling with the requesting user's credentials needs a permission.",
     ['manifest', 'callback', 'host_call'],
-    { contributionKinds: ['tasks'] }
+    { contributionKinds: ['tasks'], permissions: ['tasks.userCredentials'] }
   ),
   entry(
     'telemetry',

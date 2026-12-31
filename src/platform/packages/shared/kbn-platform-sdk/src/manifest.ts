@@ -9,10 +9,18 @@
 
 import manifestSchemaJson from '../spec/manifest.schema.json';
 import { ownerOf } from './catalog';
+import { declaresFeature, undeclaredFeatureMessage } from './features';
+import { checkRouteSchema, compileEbtSchema } from './json_schema';
 import type { ContractEventDeclaration, ContractMethodDeclaration } from './modules/contract';
 import type { FeatureFlagDeclaration } from './modules/feature_flags';
 import type { JsonSchema, RouteDeclaration } from './modules/http_routes';
-import type { SavedObjectTypeDeclaration } from './modules/saved_objects';
+import {
+  SAVED_OBJECT_FIELD_PARAMETERS,
+  SAVED_OBJECT_FIELD_TYPES,
+  SAVED_OBJECT_MAPPING_LIMITS,
+  type SavedObjectTypeAccess,
+  type SavedObjectTypeDeclaration,
+} from './modules/saved_objects';
 import type { TaskTypeDeclaration } from './modules/tasks';
 import type { TelemetryEventTypeDeclaration } from './modules/telemetry';
 import type { ModuleVersion } from './versions';
@@ -35,6 +43,8 @@ export interface PluginManifest {
   permissions?: string[];
   /** Host events the plugin subscribes to, e.g. `licensing.changed`. Each needs its owning module. */
   events?: string[];
+  /** savedObjects.client 1.1: other owners' saved object types the plugin uses as the current user. */
+  savedObjectTypeAccess?: SavedObjectTypeAccess;
   /** JSON Schema of the plugin configuration. */
   config?: JsonSchema;
   /** Things the plugin contributes, as data. Each kind is owned by a module the plugin needs. */
@@ -78,6 +88,12 @@ export function validateManifest(input: unknown): string[] {
   return checkCrossFieldRules(input as PluginManifest);
 }
 
+/** Longest task timeout a manifest may declare. Hosts may cap runs lower (`maxScopeLifetime`). */
+export const MAX_TASK_TIMEOUT_MS = 60 * 60 * 1000;
+
+/**
+ * The cross-field rules, numbered as in the README ("Manifest rules"). Each problem names its rule.
+ */
 function checkCrossFieldRules(manifest: PluginManifest): string[] {
   const problems: string[] = [];
   const requireOwner = (
@@ -87,10 +103,11 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
   ) => {
     const owner = ownerOf(kind, value);
     if (owner !== undefined && !Object.hasOwn(manifest.needs, owner)) {
-      problems.push(`"${where}" requires "needs.${owner}"`);
+      problems.push(`R1: "${where}" requires "needs.${owner}"`);
     }
   };
 
+  // R1: every contribution kind, event type and permission needs its owning module.
   for (const [kind, value] of Object.entries(manifest.contributes)) {
     if (Array.isArray(value) && value.length > 0) {
       requireOwner('contributionKinds', kind, `contributes.${kind}`);
@@ -103,10 +120,11 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
     requireOwner('permissions', permission, `permissions: ${permission}`);
   }
 
+  // R2: names are unique within their kind.
   const unique = (kind: string, values: string[]) => {
     const seen = new Set<string>();
     for (const value of values) {
-      if (seen.has(value)) problems.push(`duplicate ${kind} "${value}"`);
+      if (seen.has(value)) problems.push(`R2: duplicate ${kind} "${value}"`);
       seen.add(value);
     }
   };
@@ -135,42 +153,228 @@ function checkCrossFieldRules(manifest: PluginManifest): string[] {
     'contract event',
     (contributes.contractEvents ?? []).map((event) => event.name)
   );
-
-  for (const task of contributes.tasks ?? []) {
-    if (!task.type.startsWith(`${manifest.id}:`)) {
-      problems.push(`task type "${task.type}" must start with "${manifest.id}:"`);
-    }
-  }
-  for (const type of contributes.savedObjectTypes ?? []) {
-    const versions = Object.keys(type.modelVersions ?? {})
-      .map(Number)
-      .sort((a, b) => a - b);
-    if (versions.some((version, index) => version !== index + 1)) {
-      problems.push(
-        `model versions of saved object type "${type.name}" must be consecutive integers from 1`
-      );
-    }
-  }
-  for (const flag of contributes.featureFlags ?? []) {
-    if (typeof flag.fallback !== flag.type) {
-      problems.push(`fallback of feature flag "${flag.key}" must be a ${flag.type}`);
-    }
-  }
-
   const ids = new Set<string>();
   const endpoints = new Set<string>();
   for (const route of manifest.contributes.routes ?? []) {
     if (ids.has(route.id)) {
-      problems.push(`duplicate route id "${route.id}"`);
+      problems.push(`R2: duplicate route id "${route.id}"`);
     }
     ids.add(route.id);
     const endpoint = `${route.method} ${route.path}`;
     if (endpoints.has(endpoint)) {
-      problems.push(`duplicate route "${endpoint}"`);
+      problems.push(`R2: duplicate route "${endpoint}"`);
     }
     endpoints.add(endpoint);
   }
+
+  // R3: task types start with "<id>:"; timeouts are at most 1 hour.
+  for (const task of contributes.tasks ?? []) {
+    if (!task.type.startsWith(`${manifest.id}:`)) {
+      problems.push(`R3: task type "${task.type}" must start with "${manifest.id}:"`);
+    }
+    if (task.timeout !== undefined && durationToMs(task.timeout) > MAX_TASK_TIMEOUT_MS) {
+      problems.push(`R3: timeout of task type "${task.type}" must be at most 1h`);
+    }
+  }
+
+  // R4: saved object types: consecutive model versions, mapping limits, additions are mapped.
+  for (const type of contributes.savedObjectTypes ?? []) {
+    problems.push(...checkSavedObjectType(type).map((problem) => `R4: ${problem}`));
+  }
+
+  // R5: a feature flag fallback has the flag's type.
+  for (const flag of contributes.featureFlags ?? []) {
+    if (typeof flag.fallback !== flag.type) {
+      problems.push(`R5: fallback of feature flag "${flag.key}" must be a ${flag.type}`);
+    }
+  }
+
+  // R6: EBT schemas are in the analytics client's format.
+  for (const event of contributes.telemetryEvents ?? []) {
+    try {
+      compileEbtSchema(event.schema);
+    } catch (error) {
+      problems.push(`R6: schema of telemetry event type "${event.eventType}": ${error.message}`);
+    }
+  }
+
+  // R7: a feature added by a module minor needs that minor in needs.
+  const requireFeature = (feature: Parameters<typeof declaresFeature>[1], where: string) => {
+    if (!declaresFeature(manifest.needs, feature)) {
+      problems.push(`R7: ${where}: ${undeclaredFeatureMessage(manifest.needs, feature)}`);
+    }
+  };
+  for (const route of contributes.routes ?? []) {
+    if (route.hostValidation) {
+      requireFeature('routeHostValidation', `route "${route.id}"`);
+      // R8: host-validated route schemas use only the supported keywords.
+      for (const part of ['params', 'query', 'body'] as const) {
+        const schema = route.schemas?.[part];
+        if (schema === undefined) continue;
+        try {
+          checkRouteSchema(schema);
+        } catch (error) {
+          problems.push(`R8: route "${route.id}" schemas.${part}: ${error.message}`);
+        }
+      }
+    }
+  }
+  const permissions = manifest.permissions ?? [];
+  if (permissions.includes('elasticsearch.security')) {
+    requireFeature('esSecurityPermission', 'permissions');
+  }
+
+  // R9: savedObjectTypeAccess and its permissions go together.
+  const access = manifest.savedObjectTypeAccess;
+  const declaresAccess = (access?.read?.length ?? 0) > 0 || (access?.write?.length ?? 0) > 0;
+  if (
+    declaresAccess ||
+    permissions.some((p) => p.startsWith('savedObjects.') && p.endsWith('Types'))
+  ) {
+    requireFeature('savedObjectTypeAccess', 'savedObjectTypeAccess');
+  }
+  for (const [list, permission] of [
+    ['read', 'savedObjects.readTypes'],
+    ['write', 'savedObjects.writeTypes'],
+  ] as const) {
+    const listed = (access?.[list]?.length ?? 0) > 0;
+    if (listed !== permissions.includes(permission)) {
+      problems.push(
+        `R9: savedObjectTypeAccess.${list} and the "${permission}" permission must be declared together`
+      );
+    }
+  }
+  const own = new Set((contributes.savedObjectTypes ?? []).map((type) => type.name));
+  for (const name of [...(access?.read ?? []), ...(access?.write ?? [])]) {
+    if (own.has(name)) {
+      problems.push(`R9: savedObjectTypeAccess lists the plugin's own type "${name}"`);
+    }
+  }
   return problems;
+}
+
+/** `"10m"` to milliseconds (`<n>s`, `<n>m`, `<n>h`, as the schema allows). */
+export function durationToMs(value: string) {
+  const match = /^([1-9][0-9]*)([smh])$/.exec(value);
+  if (!match) return NaN;
+  const unit = { s: 1000, m: 60_000, h: 3_600_000 }[match[2] as 's' | 'm' | 'h'];
+  return Number(match[1]) * unit;
+}
+
+function checkSavedObjectType(type: SavedObjectTypeDeclaration): string[] {
+  const problems: string[] = [];
+  const versions = Object.keys(type.modelVersions ?? {})
+    .map(Number)
+    .sort((a, b) => a - b);
+  if (versions.some((version, index) => version !== index + 1)) {
+    problems.push(
+      `model versions of saved object type "${type.name}" must be consecutive integers from 1`
+    );
+  }
+  let fields = 0;
+  const walk = (properties: unknown, at: string, depth: number) => {
+    if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
+      problems.push(`"${type.name}" ${at || 'mappings'}.properties must be an object`);
+      return;
+    }
+    if (depth > SAVED_OBJECT_MAPPING_LIMITS.maxDepth) {
+      problems.push(
+        `"${type.name}" mappings nest deeper than ${SAVED_OBJECT_MAPPING_LIMITS.maxDepth} levels at ${at}`
+      );
+      return;
+    }
+    for (const [name, field] of Object.entries(properties as Record<string, unknown>)) {
+      const path = at ? `${at}.${name}` : name;
+      fields++;
+      problems.push(...checkField(type.name, path, field));
+      const f = field as Record<string, unknown>;
+      if (f?.properties !== undefined) walk(f.properties, path, depth + 1);
+      if (f?.fields !== undefined && typeof f.fields === 'object' && f.fields !== null) {
+        for (const [sub, subField] of Object.entries(f.fields)) {
+          fields++;
+          problems.push(...checkField(type.name, `${path}.${sub}`, subField, true));
+        }
+      }
+    }
+  };
+  walk(type.mappings.properties, '', 1);
+  if (fields > SAVED_OBJECT_MAPPING_LIMITS.maxFields) {
+    problems.push(
+      `"${type.name}" maps ${fields} fields; at most ${SAVED_OBJECT_MAPPING_LIMITS.maxFields} are allowed`
+    );
+  }
+  for (const [version, modelVersion] of Object.entries(type.modelVersions ?? {})) {
+    for (const change of modelVersion.changes) {
+      if (change.type !== 'mappings_addition') continue;
+      for (const path of leafPaths(change.addedMappings)) {
+        if (!hasPath(type.mappings.properties, path)) {
+          problems.push(
+            `"${type.name}" model version ${version} adds mapping "${path}", which is not in mappings`
+          );
+        }
+      }
+    }
+  }
+  return problems;
+}
+
+function checkField(typeName: string, path: string, field: unknown, multiField = false): string[] {
+  if (typeof field !== 'object' || field === null || Array.isArray(field)) {
+    return [`"${typeName}" field "${path}" must be an object`];
+  }
+  const problems: string[] = [];
+  const f = field as Record<string, unknown>;
+  for (const key of Object.keys(f)) {
+    if (!(SAVED_OBJECT_FIELD_PARAMETERS as readonly string[]).includes(key)) {
+      problems.push(
+        `"${typeName}" field "${path}" uses mapping parameter "${key}", which is not allowed`
+      );
+    }
+  }
+  const fieldType = f.type ?? (f.properties !== undefined ? 'object' : undefined);
+  if (!(SAVED_OBJECT_FIELD_TYPES as readonly string[]).includes(fieldType as string)) {
+    problems.push(
+      `"${typeName}" field "${path}" has type "${String(fieldType)}", which is not allowed`
+    );
+  }
+  if (
+    f.dynamic !== undefined &&
+    f.dynamic !== false &&
+    f.dynamic !== 'false' &&
+    f.dynamic !== 'strict'
+  ) {
+    problems.push(`"${typeName}" field "${path}" must not be dynamic`);
+  }
+  if (multiField && (f.properties !== undefined || f.fields !== undefined)) {
+    problems.push(`"${typeName}" multi-field "${path}" cannot have properties or fields`);
+  }
+  return problems;
+}
+
+/** Dotted paths of the fields an `addedMappings` object declares (objects and their children). */
+function leafPaths(mappings: unknown, at = ''): string[] {
+  if (typeof mappings !== 'object' || mappings === null) return [];
+  const paths: string[] = [];
+  for (const [name, field] of Object.entries(mappings as Record<string, unknown>)) {
+    const path = at ? `${at}.${name}` : name;
+    paths.push(path);
+    const nested = (field as Record<string, unknown>)?.properties;
+    if (nested !== undefined) paths.push(...leafPaths(nested, path));
+  }
+  return paths;
+}
+
+function hasPath(properties: unknown, path: string): boolean {
+  let current: unknown = properties;
+  const parts = path.split('.');
+  for (let i = 0; i < parts.length; i++) {
+    if (typeof current !== 'object' || current === null || !Object.hasOwn(current, parts[i])) {
+      return false;
+    }
+    const field = (current as Record<string, Record<string, unknown>>)[parts[i]];
+    current = i < parts.length - 1 ? field?.properties : field;
+  }
+  return true;
 }
 
 /**

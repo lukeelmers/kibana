@@ -13,8 +13,9 @@
  * Event types are data: `manifest.contributes.telemetryEvents` lists each event type with its EBT
  * schema (the same `schema` object Kibana's `analytics.registerEventType` takes: field `type`,
  * `_meta.description`, `_meta.optional`, `properties`, `items`). The host registers them at setup.
- * `telemetry_v1_reportEvent` reports 1 event of a declared type, in any scope. Kibana's analytics
- * client validates the payload against the schema in development mode, as for in-process plugins.
+ * `telemetry_v1_reportEvent` reports 1 event of a declared type, in any scope. The host validates
+ * every payload against the declared schema (in every mode, unlike the analytics client's own
+ * development-only check) and refuses payloads over `TELEMETRY_MAX_EVENT_BYTES`.
  * Usage collectors and usage counters are not part of 1.0.
  */
 
@@ -24,6 +25,9 @@ export interface TelemetryEventTypeDeclaration {
   /** EBT schema of the event payload, as plain data. */
   schema: Record<string, unknown>;
 }
+
+/** Largest serialized `data` of 1 event the host accepts. */
+export const TELEMETRY_MAX_EVENT_BYTES = 64 * 1024;
 
 /** Body of `POST /v1/telemetry@1/reportEvent`. */
 export interface TelemetryReportEventRequest {

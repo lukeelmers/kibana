@@ -78,6 +78,13 @@ export interface RouteDeclaration {
    * (e.g. for OpenAPI generation); the host does not enforce them. Validation runs in the plugin.
    */
   schemas?: { params?: JsonSchema; query?: JsonSchema; body?: JsonSchema; response?: JsonSchema };
+  /**
+   * http.routes 1.1. When true, Kibana validates params, query and body against `schemas` (a JSON
+   * Schema subset, see `ROUTE_SCHEMA_KEYWORDS`) before calling the plugin, and answers an invalid
+   * request with `400` itself. When false or absent, `schemas` are documentation and the plugin
+   * validates its own input.
+   */
+  hostValidation?: boolean;
 }
 
 /**
