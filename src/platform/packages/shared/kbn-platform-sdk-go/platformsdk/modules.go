@@ -136,6 +136,11 @@ type TaskRun struct {
 	Task TaskInstance
 }
 
+// StateSchemaVersion is the version the task's state was stored at (0: stored before versioning, or
+// the task type declares no stateSchemaVersion). A runner migrates older state to the version its
+// manifest declares and returns it.
+func (r *TaskRun) StateSchemaVersion() int { return r.Task.StateSchemaVersion }
+
 // DecodeState decodes the task's state into out ({} when empty).
 func (r *TaskRun) DecodeState(out any) error { return decodeObject(r.Task.State, out) }
 

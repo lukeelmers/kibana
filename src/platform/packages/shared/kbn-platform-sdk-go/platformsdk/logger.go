@@ -38,7 +38,9 @@ const (
 
 // logSink routes log records by transport. In host transport, records of a scope are buffered in
 // that scope and sent when its callback ends; records logged outside any scope wait in a bounded
-// queue and go with the next scope. They are also mirrored to errOut for the operator.
+// queue and go with the next scope. A record logged by the setup logger is kept for a scope of the
+// Kibana whose init ran setup (by instance id), so it lands in that Kibana's log. Records are also
+// mirrored to errOut for the operator.
 type logSink struct {
 	mu        sync.Mutex
 	out       io.Writer // stdout: readiness line, and log lines in stdout transport
@@ -46,8 +48,14 @@ type logSink struct {
 	transport int
 	fixed     bool              // set by KBN_SDK_LOG_TRANSPORT; init does not change it
 	levels    map[string]string // per Kibana instance
-	pending   []LogRecord
+	pending   []pendingRecord
 	dropped   int
+}
+
+// pendingRecord is a record logged outside a scope. instanceID "" goes with any Kibana's next scope.
+type pendingRecord struct {
+	record     LogRecord
+	instanceID string
 }
 
 func newLogSink(out, errOut io.Writer, transport string) *logSink {
@@ -78,8 +86,8 @@ func (s *logSink) applyInit(instanceID, level string, stdoutCaptured bool) {
 		return
 	}
 	s.transport = transportStdout
-	for _, r := range s.pending { // records from before the first init
-		s.writeStdoutLocked(r)
+	for _, p := range s.pending { // records from before the first init
+		s.writeStdoutLocked(p.record)
 	}
 	s.pending = nil
 }
@@ -108,8 +116,9 @@ func (s *logSink) writeStdoutLocked(record LogRecord) {
 	}
 }
 
-// write handles 1 record. scope is nil outside a callback.
-func (s *logSink) write(record LogRecord, scope *scopeLogs) {
+// write handles 1 record. scope is nil outside a callback; instanceID ties an out-of-scope record to
+// 1 Kibana ("" for any).
+func (s *logSink) write(record LogRecord, scope *scopeLogs, instanceID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.transport == transportStdout {
@@ -128,7 +137,7 @@ func (s *logSink) write(record LogRecord, scope *scopeLogs) {
 		s.pending = s.pending[1:]
 		s.dropped++
 	}
-	s.pending = append(s.pending, record)
+	s.pending = append(s.pending, pendingRecord{record: record, instanceID: instanceID})
 }
 
 // writeLine writes a raw protocol line (the readiness line) to stdout.
@@ -148,11 +157,21 @@ func (s *logSink) shipping() bool {
 	return s.transport == transportHost
 }
 
-func (s *logSink) takePending() []LogRecord {
+// takePending removes and returns the queued records a scope of instanceID may ship: its own and
+// those for any Kibana.
+func (s *logSink) takePending(instanceID string) []LogRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	records := s.pending
-	s.pending = nil
+	var records []LogRecord
+	kept := s.pending[:0]
+	for _, p := range s.pending {
+		if p.instanceID == "" || p.instanceID == instanceID {
+			records = append(records, p.record)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	s.pending = kept
 	if s.dropped > 0 {
 		records = append(records, LogRecord{
 			Timestamp: timestamp(),
@@ -170,7 +189,7 @@ func (s *logSink) flush(ctx context.Context, scope *Scope) {
 	if !s.shipping() {
 		return
 	}
-	records := append(scope.logs.take(), s.takePending()...)
+	records := append(scope.logs.take(), s.takePending(scope.InstanceID)...)
 	for len(records) > 0 {
 		n := min(len(records), maxRecordsPerWrite)
 		if err := scope.writeLogs(ctx, records[:n]); err != nil {
@@ -214,10 +233,11 @@ func (l *scopeLogs) take() []LogRecord {
 
 // Logger is a structured logger. Records end up under the plugin's logger in Kibana.
 type Logger struct {
-	sink    *logSink
-	name    string
-	scopeID string
-	scope   *scopeLogs
+	sink       *logSink
+	name       string
+	scopeID    string
+	scope      *scopeLogs
+	instanceID string // out-of-scope records go to this Kibana's next scope ("" for any)
 }
 
 // Get returns a child logger; segments are dot separated below the plugin's logger.
@@ -242,7 +262,7 @@ func (l *Logger) log(level, message string, meta map[string]any) {
 		Logger:    l.name,
 		Meta:      meta,
 		ScopeID:   l.scopeID,
-	}, l.scope)
+	}, l.scope, l.instanceID)
 }
 
 func (l *Logger) Debug(message string, meta ...map[string]any) { l.log("debug", message, first(meta)) }

@@ -128,6 +128,7 @@ func TestWireExamplesRoundTrip(t *testing.T) {
 			}{}
 		},
 		"host_get_descriptor.json": func() any { return &HostDescriptor{} },
+		"tasks_v1_run.json":        func() any { return &TaskResult{} },
 	}
 	examples := readExamples(t, "wire")
 	check := func(name, part string, raw json.RawMessage, target any) {

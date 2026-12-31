@@ -165,7 +165,7 @@ func testPlugin(t *testing.T) *Plugin {
 				for _, a := range args {
 					var n int
 					if err := json.Unmarshal(a, &n); err != nil {
-						return nil, &ContractError{Status: 400, Message: "not a number"}
+						return nil, &ContractError{Status: 400, Message: "not a number", Code: "not_a_number"}
 					}
 					total += n
 				}
@@ -815,11 +815,28 @@ func TestLogLevelMostVerbose(t *testing.T) {
 func TestPendingQueueIsBounded(t *testing.T) {
 	s := newLogSink(io.Discard, nil, "host")
 	for i := 0; i < maxPendingRecords+5; i++ {
-		s.write(LogRecord{Message: fmt.Sprint(i)}, nil)
+		s.write(LogRecord{Message: fmt.Sprint(i)}, nil, "")
 	}
-	records := s.takePending()
+	records := s.takePending("a")
 	if len(records) != maxPendingRecords+1 || records[0].Message != "5" || !strings.Contains(records[len(records)-1].Message, "dropped 5") {
 		t.Fatalf("%d %+v", len(records), records[0])
+	}
+}
+
+// Records logged outside a scope for 1 Kibana (setup during its init) wait for a scope of that
+// Kibana; untagged records go with any Kibana's next scope.
+func TestPendingRecordsFollowTheirKibana(t *testing.T) {
+	s := newLogSink(io.Discard, nil, "host")
+	s.write(LogRecord{Message: "setup on a"}, nil, "a")
+	s.write(LogRecord{Message: "any"}, nil, "")
+	if got := s.takePending("b"); len(got) != 1 || got[0].Message != "any" {
+		t.Fatalf("b got %+v", got)
+	}
+	if got := s.takePending("a"); len(got) != 1 || got[0].Message != "setup on a" {
+		t.Fatalf("a got %+v", got)
+	}
+	if got := s.takePending("a"); len(got) != 0 {
+		t.Fatalf("taken twice: %+v", got)
 	}
 }
 
@@ -970,7 +987,7 @@ func TestContractInvoke(t *testing.T) {
 	if status, body := do(t, ts, "POST", "/v1/contract@1/invoke", bearer, contractBody(host.URL, "sum", "background", 1, 2, 3)); status != 200 || body != `{"result":6}` {
 		t.Fatalf("%d %s", status, body)
 	}
-	if status, body := do(t, ts, "POST", "/v1/contract@1/invoke", bearer, contractBody(host.URL, "sum", "background", "x")); status != 400 || !strings.Contains(body, `"details":{"status":400}`) {
+	if status, body := do(t, ts, "POST", "/v1/contract@1/invoke", bearer, contractBody(host.URL, "sum", "background", "x")); status != 500 || !strings.Contains(body, `"code":"internal_error"`) || !strings.Contains(body, `"details":{"code":"not_a_number","status":400}`) {
 		t.Fatalf("contract error: %d %s", status, body)
 	}
 	if status, body := do(t, ts, "POST", "/v1/contract@1/invoke", bearer, contractBody(host.URL, "whoami", "request")); status != 200 || body != `{"result":"elastic"}` {

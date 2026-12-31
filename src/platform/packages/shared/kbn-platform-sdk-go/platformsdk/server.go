@@ -39,10 +39,22 @@ type TaskRunner func(ctx context.Context, run *TaskRun, scope *Scope) (*TaskResu
 // ContractHandler serves 1 contract method declared in contributes.contractMethods.
 type ContractHandler func(ctx context.Context, args []json.RawMessage, scope *Scope) (any, error)
 
-// ContractError is an error with an HTTP status for the shell's consumers (like a Boom error).
+// ContractError is an error with an HTTP status for the shell's consumers (like a Boom error). The
+// shell rethrows it with Status and Message. Code is an optional string code (details.code);
+// Object names the saved object a saved objects error is about (details.object), so the shell can
+// rebuild core's decorated error. A handler that returns a *SavedObjectsError gets this mapping
+// without building a ContractError.
 type ContractError struct {
 	Status  int
 	Message string
+	Code    string
+	Object  *ContractErrorObject
+}
+
+// ContractErrorObject is details.object of a contract method error.
+type ContractErrorObject struct {
+	Type string `json:"type"`
+	ID   string `json:"id,omitempty"`
 }
 
 func (e *ContractError) Error() string { return e.Message }
@@ -302,7 +314,10 @@ func (s *Server) init(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if s.plugin.Setup != nil {
 			if err := safeCall(func() error {
-				return s.plugin.Setup(SetupContext{Config: req.Config, Modules: req.Modules, HostInfo: req.Host.Info, Log: s.log})
+				// Setup's logger keeps its out-of-scope records for this Kibana's scopes.
+				setupLog := *s.log
+				setupLog.instanceID = req.Host.Info.InstanceID
+				return s.plugin.Setup(SetupContext{Config: req.Config, Modules: req.Modules, HostInfo: req.Host.Info, Log: &setupLog})
 			}); err != nil {
 				writeError(w, s.internalError(req.Host.Info.InstanceID, "setup failed", err))
 				return
@@ -443,10 +458,11 @@ func runInScope[T any](s *Server, scope *Scope, fn func(ctx context.Context) (T,
 	return res.value, nil
 }
 
-// requeue moves the records of a scope that cannot ship them into the out-of-scope queue.
+// requeue moves the records of a scope that cannot ship them into the out-of-scope queue, for the
+// next scope of the same Kibana.
 func (s *Server) requeue(scope *Scope) {
 	for _, r := range scope.logs.take() {
-		s.logs.write(r, nil)
+		s.logs.write(r, nil, scope.InstanceID)
 	}
 }
 
@@ -559,8 +575,13 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, sdkErr)
 		return
 	}
+	declared := s.plugin.Manifest.TaskStateSchemaVersion(req.Task.Type)
 	res, sdkErr := runInScope(s, scope, func(ctx context.Context) (*TaskResult, error) {
-		return runner(ctx, &TaskRun{Task: req.Task}, scope)
+		res, err := runner(ctx, &TaskRun{Task: req.Task}, scope)
+		if err != nil || declared == 0 {
+			return res, err
+		}
+		return res, checkTaskStateVersion(req.Task, declared, res)
 	})
 	if sdkErr != nil {
 		writeError(w, sdkErr)
@@ -569,7 +590,24 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 	if res == nil {
 		res = &TaskResult{}
 	}
+	if declared != 0 && res.StateSchemaVersion == 0 {
+		res.StateSchemaVersion = declared
+	}
 	writeJSON(w, 200, res)
+}
+
+// checkTaskStateVersion enforces the task state version rules of tasks_v1_run for a task type that
+// declares stateSchemaVersion: the result is at the declared version, and state stored at another
+// version is not kept as is. Kibana tags whatever state it stores with the declared version, so
+// keeping older state (a nil State) would mislabel it.
+func checkTaskStateVersion(task TaskInstance, declared int, res *TaskResult) error {
+	if res != nil && res.StateSchemaVersion != 0 && res.StateSchemaVersion != declared {
+		return fmt.Errorf("task %s returned state at version %d; the manifest declares %d", task.Type, res.StateSchemaVersion, declared)
+	}
+	if task.StateSchemaVersion != declared && (res == nil || res.State == nil) {
+		return fmt.Errorf("task %s state is stored at version %d and the manifest declares %d: return the migrated state", task.Type, task.StateSchemaVersion, declared)
+	}
+	return nil
 }
 
 func (s *Server) invokeContract(w http.ResponseWriter, r *http.Request) {
@@ -599,6 +637,11 @@ func (s *Server) invokeContract(w http.ResponseWriter, r *http.Request) {
 		if errors.As(err, &contractErr) {
 			return nil, nil // answered below with its status
 		}
+		var soErr *SavedObjectsError
+		if errors.As(err, &soErr) && soErr.StatusCode >= 400 && soErr.StatusCode <= 599 {
+			contractErr = &ContractError{Status: soErr.StatusCode, Message: soErr.Message, Code: soErr.Code}
+			return nil, nil
+		}
 		return value, err
 	})
 	if sdkErr != nil {
@@ -612,22 +655,18 @@ func (s *Server) invokeContract(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, contractInvokeResponse{Result: result})
 }
 
-// contractErrorEnvelope carries a method's HTTP status in details.status, as the spec asks. The
-// code follows the status where the table has one.
+// contractErrorEnvelope renders a method error as the spec asks: `500 internal_error` with the
+// method's status in details.status (and details.code, details.object when known). The shell
+// rethrows it with that status and message.
 func contractErrorEnvelope(e *ContractError) *Error {
-	code := CodeInternalError
-	switch e.Status {
-	case 400:
-		code = CodeBadRequest
-	case 403:
-		code = CodeForbidden
-	case 404:
-		code = CodeNotFound
-	case 429:
-		code = CodeRateLimited
-	}
-	out := NewError(code, "%s", e.Message)
+	out := NewError(CodeInternalError, "%s", e.Message)
 	out.Details = map[string]any{"status": e.Status}
+	if e.Code != "" {
+		out.Details["code"] = e.Code
+	}
+	if e.Object != nil {
+		out.Details["object"] = e.Object
+	}
 	return out
 }
 

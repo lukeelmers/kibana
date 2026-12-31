@@ -250,6 +250,9 @@ type TaskInstance struct {
 	StartedAt   *string         `json:"startedAt,omitempty"`
 	RetryAt     *string         `json:"retryAt,omitempty"`
 	Schedule    *TaskSchedule   `json:"schedule,omitempty"`
+	// StateSchemaVersion is the version State was stored at, when the task type declares
+	// stateSchemaVersion. 0: stored before versioning (or the type declares none).
+	StateSchemaVersion int `json:"stateSchemaVersion,omitzero"`
 }
 
 type TasksRunRequest struct {
@@ -258,9 +261,13 @@ type TasksRunRequest struct {
 }
 
 // TaskResult is the answer to a task run. A nil State keeps the task's state.
+//
+// When the task type declares stateSchemaVersion, State must be at that version. The runtime fills
+// StateSchemaVersion with the declared version when it is 0.
 type TaskResult struct {
-	State any    `json:"state,omitempty"`
-	RunAt string `json:"runAt,omitempty"`
+	State              any    `json:"state,omitempty"`
+	RunAt              string `json:"runAt,omitempty"`
+	StateSchemaVersion int    `json:"stateSchemaVersion,omitzero"`
 }
 
 type ContractInvokeRequest struct {

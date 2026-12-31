@@ -81,11 +81,21 @@ func (s *Scope) requireModule(module string) error {
 	if s.manifest == nil {
 		return NewError(CodeForbidden, "module %s is not in the manifest needs", module)
 	}
-	if _, ok := s.manifest.Needs[module]; !ok {
+	need, ok := s.manifest.Needs[module]
+	if !ok {
 		return NewError(CodeForbidden, "module %s is not in the manifest needs", module)
+	}
+	// The host answers 403 for an operation of a major other than the negotiated one (the major of
+	// the need). Every client here is major 1, so refuse before sending, as the spec asks.
+	if v, err := ParseModuleVersion(need); err != nil || v.Major != implementedMajor {
+		return NewError(CodeForbidden, "module %s: the manifest needs %s and this runtime implements major %d", module, need, implementedMajor)
 	}
 	return nil
 }
+
+// implementedMajor is the major of every module client in this package. A plugin that needs
+// another major of a module gets forbidden from that module's client without a host call.
+const implementedMajor = 1
 
 func (s *Scope) clock() time.Time {
 	if s.now != nil {

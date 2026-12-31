@@ -77,6 +77,9 @@ func Run(plugin *Plugin) error {
 	return Serve(ctx, server, net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
+// idleTimeout of plugin server connections (the contract asks for at least 5 s).
+const idleTimeout = 2 * time.Minute
+
 // Serve listens on addr, prints the readiness line and serves until ctx ends, then drains
 // in-flight callbacks for up to 5 s.
 func Serve(ctx context.Context, server *Server, addr string) error {
@@ -89,11 +92,17 @@ func Serve(ctx context.Context, server *Server, addr string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		// No ReadTimeout: it would also cancel long callbacks. Bodies get a per-request read deadline
 		// (Server.bodyTimeout) once the caller is authenticated.
-		IdleTimeout: 2 * time.Minute,
+		// Idle keep-alive connections must stay open at least 5 s: Kibana reuses a connection idle
+		// for less than 4 s, and never re-sends a non-idempotent callback once bytes were written.
+		IdleTimeout: idleTimeout,
 	}
 	m := server.plugin.Manifest
 	server.logs.writeLine(ReadyLine{Type: "ready", PluginID: m.ID, Protocol: m.Protocol, Port: listener.Addr().(*net.TCPAddr).Port})
 	server.log.Info(fmt.Sprintf("listening on %s", listener.Addr()))
+	if hash, err := ManifestHash(m.Raw); err == nil {
+		// The same hash Kibana shows for the manifest it loaded (introspection route).
+		server.log.Info(fmt.Sprintf("serving manifest %s@%s %s", m.ID, m.Version, hash))
+	}
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpServer.Serve(listener) }()

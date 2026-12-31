@@ -38,7 +38,8 @@ type Manifest struct {
 			Name string `json:"name"`
 		} `json:"savedObjectTypes,omitempty"`
 		Tasks []struct {
-			Type string `json:"type"`
+			Type               string `json:"type"`
+			StateSchemaVersion int    `json:"stateSchemaVersion,omitempty"`
 		} `json:"tasks,omitempty"`
 		TelemetryEvents []struct {
 			EventType string `json:"eventType"`
@@ -170,6 +171,16 @@ func (m *Manifest) HasTaskType(taskType string) bool {
 		}
 	}
 	return false
+}
+
+// TaskStateSchemaVersion returns the stateSchemaVersion a task type declares (0: none).
+func (m *Manifest) TaskStateSchemaVersion(taskType string) int {
+	for _, t := range m.Contributes.Tasks {
+		if t.Type == taskType {
+			return t.StateSchemaVersion
+		}
+	}
+	return 0
 }
 
 // ContractMethodScope returns the declared scope kind of a contract method.
