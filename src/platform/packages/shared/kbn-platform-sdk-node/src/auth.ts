@@ -37,10 +37,9 @@ export function credentialsMatch(presented: string | undefined, expected: string
 /** Extracts the credential from an `authorization: Bearer <value>` header value. */
 export function bearerValue(header: string | string[] | undefined): string | undefined {
   const value = Array.isArray(header) ? header[0] : header;
-  if (!value || !value.startsWith('Bearer ')) {
-    return undefined;
-  }
-  return value.slice('Bearer '.length) || undefined;
+  // The scheme is case-insensitive (RFC 9110).
+  const match = value ? /^bearer (.+)$/i.exec(value) : null;
+  return match ? match[1] : undefined;
 }
 
 /** First value of a header that may repeat. */

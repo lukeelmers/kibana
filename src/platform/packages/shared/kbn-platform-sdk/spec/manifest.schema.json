@@ -81,7 +81,11 @@
           "pattern": "^[a-zA-Z0-9_.:-]+$"
         },
         "method": { "enum": ["get", "post", "put", "patch", "delete"] },
-        "path": { "type": "string", "pattern": "^/" },
+        "path": {
+          "description": "Kibana route path, e.g. /api/my_plugin/items/{id}. No query string or fragment.",
+          "type": "string",
+          "pattern": "^/[^?#\\s]*$"
+        },
         "access": { "enum": ["public", "internal"] },
         "security": { "$ref": "#/$defs/routeSecurity" },
         "versions": {
