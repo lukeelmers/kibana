@@ -1,0 +1,73 @@
+{
+  "sha1": "",
+  "testChannels": [
+    "ci-on-commit"
+  ],
+  "tests": [
+    {
+      "id": "4e19cac3147cea8-6e838ab632331fa",
+      "title": "POST api/grokdebugger/simulate (Go child process) simulates a valid pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_go/api/tests/simulate_api.spec.ts",
+        "line": 33,
+        "column": 32
+      }
+    },
+    {
+      "id": "4e19cac3147cea8-f3b6166ad5bcd4a",
+      "title": "POST api/grokdebugger/simulate (Go child process) returns an error response for an invalid pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_go/api/tests/simulate_api.spec.ts",
+        "line": 47,
+        "column": 10
+      }
+    },
+    {
+      "id": "4e19cac3147cea8-6872ef7712227f9",
+      "title": "POST api/grokdebugger/simulate (Go child process) simulates with a valid custom pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_go/api/tests/simulate_api.spec.ts",
+        "line": 65,
+        "column": 21
+      }
+    },
+    {
+      "id": "4e19cac3147cea8-7da87c1207d6a62",
+      "title": "POST api/grokdebugger/simulate (Go child process) rejects an invalid body with a 400 from Kibana",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_go/api/tests/simulate_api.spec.ts",
+        "line": 82,
+        "column": 20
+      }
+    },
+    {
+      "id": "4e19cac3147cea8-ad676e912190604",
+      "title": "POST api/grokdebugger/simulate (Go child process) returns the Elasticsearch error for an unknown grok pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_go/api/tests/simulate_api.spec.ts",
+        "line": 101,
+        "column": 41
+      }
+    }
+  ]
+}

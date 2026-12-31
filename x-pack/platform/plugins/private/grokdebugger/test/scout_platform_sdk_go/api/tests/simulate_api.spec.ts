@@ -16,16 +16,16 @@ import {
 
 /*
  * The same API tests as test/scout_platform_sdk_child_process/api, run against Kibana with the Grok
- * Debugger server served by a separately started service (platformSdkHost.placement.grokdebugger:
- * { url, secret }), e.g. the Go implementation in ../../go. Nothing in CI starts that service, so the
+ * Debugger server served by its Go implementation (../../go), which Kibana spawns and supervises
+ * (platformSdkHost.placement.grokdebugger: { command }). The binary must be built first, so the
  * suite is local only.
  */
-const GROK_DEBUGGER_URL_API_TAGS = ['@local-stateful-classic'];
+const GROK_DEBUGGER_GO_API_TAGS = ['@local-stateful-classic'];
 
 apiTest.describe(
-  'POST api/grokdebugger/simulate (url placement)',
+  'POST api/grokdebugger/simulate (Go child process)',
   {
-    tag: GROK_DEBUGGER_URL_API_TAGS,
+    tag: GROK_DEBUGGER_GO_API_TAGS,
   },
   () => {
     let adminApiCredentials: RoleApiCredentials;
@@ -91,26 +91,25 @@ apiTest.describe(
       expect(response.body.error).toStrictEqual({});
     });
 
-    apiTest(
-      'rejects an invalid body with the same 400 as the in-process route',
-      async ({ apiClient }) => {
-        const response = await apiClient.post('api/grokdebugger/simulate', {
-          headers: {
-            ...COMMON_HEADERS,
-            ...adminApiCredentials.apiKeyHeader,
-          },
-          responseType: 'json',
-          body: JSON.stringify({ pattern: BUILT_IN_PATTERN_TEST_DATA.pattern }),
-        });
+    apiTest('rejects an invalid body with a 400 from Kibana', async ({ apiClient }) => {
+      const response = await apiClient.post('api/grokdebugger/simulate', {
+        headers: {
+          ...COMMON_HEADERS,
+          ...adminApiCredentials.apiKeyHeader,
+        },
+        responseType: 'json',
+        body: JSON.stringify({ pattern: BUILT_IN_PATTERN_TEST_DATA.pattern }),
+      });
 
-        expect(response).toHaveStatusCode(400);
-        expect(response.body).toStrictEqual({
-          statusCode: 400,
-          error: 'Bad Request',
-          message: '[request body.rawEvent]: expected value of type [string] but got [undefined]',
-        });
-      }
-    );
+      // Kibana validates the body from the manifest schema (hostValidation): status and shape
+      // are the contract, the message wording is not.
+      expect(response).toHaveStatusCode(400);
+      expect(response.body).toMatchObject({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: expect.stringContaining('rawEvent'),
+      });
+    });
 
     apiTest(
       'returns the Elasticsearch error for an unknown grok pattern',

@@ -48,6 +48,6 @@ fileGroups:
     - server/**/*.json
     - test/scout/**/*
     - test/scout_platform_sdk_child_process/**/*
-    - test/scout_platform_sdk_url/**/*
+    - test/scout_platform_sdk_go/**/*
     - '!target/**/*'
 tasks: {}

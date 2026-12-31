@@ -1,5 +1,5 @@
 {
-  "sha1": "",
+  "sha1": "3f23f150ff67d872511db220eb156ea9ad1a7722",
   "testChannels": [
     "ci-on-commit"
   ],
@@ -41,6 +41,32 @@
         "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_child_process/api/tests/simulate_api.spec.ts",
         "line": 64,
         "column": 21
+      }
+    },
+    {
+      "id": "41a399c53a0738d-c130fd7eeb12985",
+      "title": "POST api/grokdebugger/simulate (child_process placement) rejects an invalid body with a 400 from Kibana",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_child_process/api/tests/simulate_api.spec.ts",
+        "line": 81,
+        "column": 20
+      }
+    },
+    {
+      "id": "41a399c53a0738d-01bda8ac84551c8",
+      "title": "POST api/grokdebugger/simulate (child_process placement) returns the Elasticsearch error for an unknown grok pattern",
+      "expectedStatus": "passed",
+      "tags": [
+        "@local-stateful-classic"
+      ],
+      "location": {
+        "file": "x-pack/platform/plugins/private/grokdebugger/test/scout_platform_sdk_child_process/api/tests/simulate_api.spec.ts",
+        "line": 100,
+        "column": 41
       }
     }
   ]
