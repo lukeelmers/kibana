@@ -3,7 +3,7 @@
   "compilerOptions": {
     "outDir": "target/types"
   },
-  "include": ["common/**/*", "server/**/*", "public/**/*", "test/scout/**/*", "test/scout_platform_sdk_child_process/**/*"],
+  "include": ["common/**/*", "server/**/*", "server/**/*.json", "public/**/*", "test/scout/**/*", "test/scout_platform_sdk_child_process/**/*"],
   "exclude": ["target/**/*"],
   "kbn_references": [
     "@kbn/config-schema",

@@ -13,12 +13,18 @@ import { nightshiftSourceSavedObjectType } from '../saved_objects/nightshift_sou
 import { sourceVolumeEventType } from '../lib/telemetry/source_volume_event';
 import { SOURCE_VOLUME_TASK_TYPE, TASK_TIMEOUT } from '../lib/telemetry/report_source_volumes';
 import { manifest } from './manifest';
+import manifestFile from './platform_sdk_manifest.json';
 import { repositoryEndpoints } from './route_adapter';
 import { SOURCES_CLIENT_METHODS } from './sdk_plugin';
 
 describe('nightshiftSources manifest', () => {
   it('is a valid SDK manifest', () => {
     expect(validateManifest(manifest)).toEqual([]);
+  });
+
+  it('is the manifest file Kibana reads at setup (regenerate it when this fails)', () => {
+    // node -r ./src/setup_node_env x-pack/solutions/observability/plugins/nightshift_sources/server/sdk/process_entry.ts --print-manifest > x-pack/solutions/observability/plugins/nightshift_sources/server/sdk/platform_sdk_manifest.json
+    expect(manifestFile).toEqual(JSON.parse(JSON.stringify(manifest)));
   });
 
   it('declares exactly the routes of the route repository, with the same security and options', () => {

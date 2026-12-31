@@ -1,0 +1,629 @@
+{
+  "id": "nightshiftSources",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": {
+    "http.routes": "1.0",
+    "elasticsearch": "1.2",
+    "savedObjects.types": "1.0",
+    "savedObjects.client": "1.0",
+    "tasks": "1.0",
+    "telemetry": "1.0",
+    "featureFlags": "1.0",
+    "contract": "1.0"
+  },
+  "permissions": [
+    "elasticsearch.internalUser",
+    "savedObjects.internalUser",
+    "tasks.userCredentials"
+  ],
+  "events": [
+    "featureFlags.changed"
+  ],
+  "contributes": {
+    "routes": [
+      {
+        "id": "listSources",
+        "method": "get",
+        "path": "/internal/nightshift/sources",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "read_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "List nightshift sources",
+          "description": "Returns the sources defined in the current space, sorted by title."
+        }
+      },
+      {
+        "id": "listRecommendedSources",
+        "method": "get",
+        "path": "/internal/nightshift/sources/_recommendations",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "read_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "List recommended nightshift sources",
+          "description": "Returns the preset sources the current space does not have yet."
+        }
+      },
+      {
+        "id": "createSource",
+        "method": "post",
+        "path": "/internal/nightshift/sources",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "manage_nightshift",
+              "configure_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Create a nightshift source",
+          "description": "Validates the ES|QL query (FROM, optionally narrowed by WHERE, targeting one kind of data), stores the source and creates its ES|QL view."
+        }
+      },
+      {
+        "id": "validateSourceQuery",
+        "method": "post",
+        "path": "/internal/nightshift/sources/_validate",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "manage_nightshift",
+              "configure_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Validate a nightshift source query",
+          "description": "Runs the checks create runs on the ES|QL query, as the calling user, without storing anything. A structurally invalid query, or one whose output has no `@timestamp` date column, comes back with `valid: false` and the reason."
+        }
+      },
+      {
+        "id": "getSource",
+        "method": "get",
+        "path": "/internal/nightshift/sources/{sourceId}",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "read_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Get a nightshift source",
+          "description": "Returns one source with the health of its ES|QL view, including whether the view still resolves."
+        }
+      },
+      {
+        "id": "updateSource",
+        "method": "put",
+        "path": "/internal/nightshift/sources/{sourceId}",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "manage_nightshift",
+              "configure_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Update a nightshift source",
+          "description": "Replaces title, description, tags and ES|QL, re-validates the query (including that it targets one kind of data) and re-creates the ES|QL view. Sending the current values repairs a missing or drifted view."
+        }
+      },
+      {
+        "id": "deleteSource",
+        "method": "delete",
+        "path": "/internal/nightshift/sources/{sourceId}",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "manage_nightshift",
+              "configure_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Delete a nightshift source",
+          "description": "Deletes the ES|QL view (a missing view is ignored), then the source so a failed view delete stays retryable."
+        }
+      },
+      {
+        "id": "enableSource",
+        "method": "post",
+        "path": "/internal/nightshift/sources/{sourceId}/_enable",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "manage_nightshift",
+              "configure_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Enable a nightshift source",
+          "description": "Marks the source as enabled. Engines pick the flag up on their next reconcile."
+        }
+      },
+      {
+        "id": "disableSource",
+        "method": "post",
+        "path": "/internal/nightshift/sources/{sourceId}/_disable",
+        "access": "internal",
+        "security": {
+          "authz": {
+            "requiredPrivileges": [
+              "manage_nightshift",
+              "configure_nightshift"
+            ]
+          }
+        },
+        "options": {
+          "summary": "Disable a nightshift source",
+          "description": "Marks the source as disabled. Engines pick the flag up on their next reconcile."
+        }
+      }
+    ],
+    "savedObjectTypes": [
+      {
+        "name": "nightshift-source",
+        "namespaceType": "single",
+        "hidden": true,
+        "mappings": {
+          "dynamic": false,
+          "properties": {
+            "title": {
+              "type": "keyword",
+              "ignore_above": 1024,
+              "fields": {
+                "text": {
+                  "type": "text"
+                }
+              }
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "view_name": {
+              "type": "keyword",
+              "ignore_above": 1024
+            }
+          }
+        },
+        "management": {
+          "importableAndExportable": false
+        },
+        "modelVersions": {
+          "1": {
+            "changes": [],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "maxItems": 20
+                  },
+                  "esql": {
+                    "type": "string"
+                  },
+                  "slug": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "view_name": {
+                    "type": "string",
+                    "maxLength": 342
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "created_by": {
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "type": "string"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  },
+                  "esql_updated_at": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title",
+                  "tags",
+                  "esql",
+                  "slug",
+                  "view_name",
+                  "enabled",
+                  "created_by",
+                  "created_at",
+                  "updated_at",
+                  "esql_updated_at"
+                ]
+              }
+            }
+          },
+          "2": {
+            "changes": [],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "maxItems": 20
+                  },
+                  "esql": {
+                    "type": "string"
+                  },
+                  "slug": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "view_name": {
+                    "type": "string",
+                    "maxLength": 342
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "created_by": {
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "type": "string"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  },
+                  "esql_updated_at": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "logs",
+                      "metrics",
+                      "traces",
+                      "unknown"
+                    ]
+                  }
+                },
+                "required": [
+                  "title",
+                  "tags",
+                  "esql",
+                  "slug",
+                  "view_name",
+                  "enabled",
+                  "created_by",
+                  "created_at",
+                  "updated_at",
+                  "esql_updated_at",
+                  "type"
+                ]
+              }
+            }
+          },
+          "3": {
+            "changes": [
+              {
+                "type": "mappings_addition",
+                "addedMappings": {
+                  "title": {
+                    "type": "keyword",
+                    "ignore_above": 1024,
+                    "fields": {
+                      "text": {
+                        "type": "text"
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "schemas": {
+              "attributes": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    },
+                    "maxItems": 20
+                  },
+                  "esql": {
+                    "type": "string"
+                  },
+                  "slug": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "view_name": {
+                    "type": "string",
+                    "maxLength": 342
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "created_by": {
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "type": "string"
+                  },
+                  "updated_at": {
+                    "type": "string"
+                  },
+                  "esql_updated_at": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "logs",
+                      "metrics",
+                      "traces",
+                      "unknown"
+                    ]
+                  }
+                },
+                "required": [
+                  "title",
+                  "tags",
+                  "esql",
+                  "slug",
+                  "view_name",
+                  "enabled",
+                  "created_by",
+                  "created_at",
+                  "updated_at",
+                  "esql_updated_at",
+                  "type"
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "tasks": [
+      {
+        "type": "nightshiftSources:sourceVolumeTelemetry",
+        "title": "Nightshift Sources - daily volume telemetry",
+        "description": "Reports the data volume each configured nightshift source matched over the past 24 hours via EBT.",
+        "timeout": "10m",
+        "maxAttempts": 1,
+        "cost": "normal",
+        "priority": "maintenance"
+      }
+    ],
+    "telemetryEvents": [
+      {
+        "eventType": "nightshift-sources-daily-volume",
+        "schema": {
+          "window_start": {
+            "type": "date",
+            "_meta": {
+              "description": "Start of the measured window (ISO 8601)"
+            }
+          },
+          "window_end": {
+            "type": "date",
+            "_meta": {
+              "description": "End of the measured window (ISO 8601); the window is 24 hours"
+            }
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "properties": {
+                "space_id": {
+                  "type": "keyword",
+                  "_meta": {
+                    "description": "Kibana space that owns the source"
+                  }
+                },
+                "source_id": {
+                  "type": "keyword",
+                  "_meta": {
+                    "description": "Saved object id of the source; stable across runs"
+                  }
+                },
+                "source_type": {
+                  "type": "keyword",
+                  "_meta": {
+                    "description": "Kind of data the source reads: logs, metrics, traces or unknown"
+                  }
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "_meta": {
+                    "description": "Whether the source is enabled"
+                  }
+                },
+                "status": {
+                  "type": "keyword",
+                  "_meta": {
+                    "description": "ok, partial, error or timeout. partial: the query ran but some clusters or shards did not answer, so doc_count is a lower bound and the byte estimates, which multiply it by an average document size, come out lower than a complete count would give; they remain estimates, not lower bounds on the true size. doc_count and the byte estimates are set when ok or partial"
+                  }
+                },
+                "has_remote": {
+                  "type": "boolean",
+                  "_meta": {
+                    "description": "The source also reads a remote cluster, whose documents are in doc_count and, in disk_bytes_estimated and metered_bytes_estimated, priced at the local average"
+                  }
+                },
+                "has_filter": {
+                  "type": "boolean",
+                  "_meta": {
+                    "description": "The source query has a WHERE clause. doc_count and json_bytes_estimated apply it; disk_bytes_estimated and metered_bytes_estimated use an average over every document of the indices, so they are off by however much the matched documents differ in size from that average"
+                  }
+                },
+                "doc_count": {
+                  "type": "long",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Documents matched by the source query within the window, including linked projects under cross-project search and remote clusters. A lower bound when status is partial"
+                  }
+                },
+                "json_bytes_estimated": {
+                  "type": "long",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Estimate of the JSON size of the documents: doc_count times the average _source size of a random sample of about 10000 documents the source query matched within the window, local or remote. On synthetic-source indices the size is of the rebuilt JSON. Absent when _source could not be sampled, for instance a source over a view, or when the sample missed clusters or shards that the count covered"
+                  }
+                },
+                "disk_bytes_estimated": {
+                  "type": "long",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Stateful only. Estimate of the stored size: doc_count times the average stored document size of the local indices the source reads, taken over every document of those indices, not only the ones the query matched in the window; that average is extrapolated to remote documents, whose size cannot be read. The stored size is the data set size of the primary shards, which for partially mounted searchable snapshots is the full size held in the snapshot repository rather than the part cached on local disk. Absent on serverless, when no local index exists (a remote-only source) or when its size could not be read"
+                  }
+                },
+                "metered_bytes_estimated": {
+                  "type": "long",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Serverless only. Estimate of the metered size: doc_count times the average metered document size of the local indices the source reads, taken over every document of those indices, not only the ones the query matched in the window. The metered size of a document is the size of its field values, without field names or JSON structure and without the root fields metering excludes; it is neither an on-disk size nor derivable from json_bytes_estimated. The average is extrapolated to linked-project documents, whose size cannot be read. Absent on stateful, when no local index exists or when its size could not be read"
+                  }
+                },
+                "clusters_total": {
+                  "type": "long",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Clusters or linked projects the query fanned out to; only set for a cross-cluster query"
+                  }
+                },
+                "clusters_unsuccessful": {
+                  "type": "long",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Of clusters_total, the ones that were skipped, failed or answered partially; only set for a cross-cluster query"
+                  }
+                },
+                "error": {
+                  "type": "keyword",
+                  "_meta": {
+                    "optional": true,
+                    "description": "Elasticsearch error type, or \"timeout\", when status is not ok"
+                  }
+                }
+              }
+            },
+            "_meta": {
+              "description": "One entry per configured source across every space. Each source is measured on its own query, so sources with overlapping index patterns count the same documents more than once; summing across sources can double count"
+            }
+          }
+        }
+      }
+    ],
+    "featureFlags": [
+      {
+        "key": "nightshift.multiSpace.enabled",
+        "type": "boolean",
+        "fallback": false
+      }
+    ],
+    "contractMethods": [
+      {
+        "name": "sourcesClient.validateQuery",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.create",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.update",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.get",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.assertReadable",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.list",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.delete",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.setEnabled",
+        "scope": "request"
+      },
+      {
+        "name": "sourcesClient.getHealth",
+        "scope": "request"
+      },
+      {
+        "name": "scheduleSourceVolumeTask",
+        "scope": "request"
+      },
+      {
+        "name": "removeSourceVolumeTask",
+        "scope": "background"
+      }
+    ],
+    "contractEvents": [
+      {
+        "name": "sourceChanged"
+      }
+    ]
+  }
+}

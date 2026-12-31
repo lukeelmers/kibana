@@ -9,7 +9,27 @@ import type { KibanaRequest } from '@kbn/core/server';
 import type { SourceChangeListener } from './lib/source_change_emitter';
 import type { SourcesClient } from './lib/sources_client';
 
-export type GetSourcesClient = (params: { request: KibanaRequest }) => Promise<SourcesClient>;
+/**
+ * What other plugins get from `getSourcesClient`: the public methods of the sources client. The
+ * client runs in the SDK plugin, wherever that is placed, so the contract is these methods (JSON
+ * arguments and results, Boom errors) rather than the class.
+ */
+export type SourcesClientContract = Pick<
+  SourcesClient,
+  | 'validateQuery'
+  | 'create'
+  | 'update'
+  | 'get'
+  | 'assertReadable'
+  | 'list'
+  | 'delete'
+  | 'setEnabled'
+  | 'getHealth'
+>;
+
+export type GetSourcesClient = (params: {
+  request: KibanaRequest;
+}) => Promise<SourcesClientContract>;
 
 export interface NightshiftSourcesServerSetup {
   /**
