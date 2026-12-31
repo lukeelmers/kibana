@@ -12,6 +12,7 @@ import type {
   ConfigModule,
   CurrentUser,
   ElasticsearchAccess,
+  FeatureFlagValue,
   HostInfo,
   LicenseSnapshot,
   Logger,
@@ -22,7 +23,13 @@ import type {
   SdkEvent,
   SdkRequest,
   SdkResponse,
+  TaskInstanceData,
+  TaskScopeData,
+  TasksEnsureScheduledRequest,
+  TasksEnsureScheduledResponse,
+  TasksRunResponse,
 } from '@kbn/platform-sdk';
+import type { SdkSavedObjectsClient } from './saved_objects_client';
 
 /**
  * The TypeScript authoring API. These objects live inside the plugin process; none of them cross
@@ -59,7 +66,7 @@ export interface PluginSetupSdk<TConfig = unknown> {
 export interface Scope {
   /** Correlation id of the scope (not a credential). */
   readonly id: string;
-  /** `request` for route callbacks, `background` for lifecycle and event callbacks. */
+  /** `request` for route callbacks, `background` for lifecycle, event and task callbacks. */
   readonly kind: ScopeKind;
   /** Aborts when the end user request is aborted, the deadline passes, or the scope closes. */
   readonly signal: AbortSignal;
@@ -83,10 +90,40 @@ export interface Scope {
     readonly asCurrentUser: ElasticsearchClient;
     /** Needs the `elasticsearch.internalUser` permission in the manifest. */
     readonly asInternalUser: ElasticsearchClient;
+    /**
+     * elasticsearch 1.1: the user a task was scheduled for (`tasks.ensureScheduled` with
+     * `credentials: 'request'`). Fails with `not_available` outside such a task run.
+     */
+    readonly asTaskUser: ElasticsearchClient;
   };
   /** identity: fails with `not_available` in a background scope. */
   readonly identity: { getCurrentUser(): Promise<CurrentUser | null> };
   readonly licensing: { getLicense(): Promise<LicenseSnapshot> };
+  /** The task being run, in a `tasks` callback scope. */
+  readonly task?: TaskScopeData;
+  readonly savedObjects: {
+    /** The end user's saved objects client. Request scopes only. */
+    readonly asCurrentUser: SdkSavedObjectsClient;
+    /** Internal repository for the plugin's own types. Needs `savedObjects.internalUser`. */
+    readonly asInternalUser: SdkSavedObjectsClient;
+  };
+  readonly tasks: {
+    ensureScheduled(task: TasksEnsureScheduledRequest): Promise<TasksEnsureScheduledResponse>;
+    removeIfExists(id: string): Promise<void>;
+    runSoon(id: string): Promise<void>;
+  };
+  readonly telemetry: {
+    /** Reports 1 EBT event of a type declared in `contributes.telemetryEvents`. */
+    reportEvent(eventType: string, data: Record<string, unknown>): Promise<void>;
+  };
+  readonly featureFlags: {
+    /** Evaluates a flag declared in `contributes.featureFlags` (with its declared fallback). */
+    getValue<T extends FeatureFlagValue = FeatureFlagValue>(key: string): Promise<T>;
+  };
+  readonly contract: {
+    /** Emits an event declared in `contributes.contractEvents` to the plugin's Kibana shell. */
+    emit(event: string, data: unknown): Promise<void>;
+  };
 }
 
 /**
@@ -113,9 +150,28 @@ export interface RouteImplementation<P = any, Q = any, B = any> {
   handler: RouteHandler<P, Q, B>;
 }
 
+/**
+ * Runs 1 attempt of a task. Return the next state (omit to keep it) and optionally `runAt`.
+ * Throwing fails the attempt; Task Manager retries up to the declared `maxAttempts`.
+ */
+export type TaskRunner = (
+  task: TaskInstanceData,
+  scope: Scope
+) => Promise<TasksRunResponse | void> | TasksRunResponse | void;
+
+/**
+ * Serves 1 contract method. `args` and the result are JSON. An error with an HTTP status
+ * (`statusCode`, or Boom's `output.statusCode`) reaches the shell with that status.
+ */
+export type ContractMethod = (args: unknown[], scope: Scope) => Promise<unknown> | unknown;
+
 /** What `setup` returns: implementations keyed by the ids declared in the manifest. */
 export interface PluginImplementation {
   routes?: Record<string, RouteImplementation | RouteHandler>;
+  /** Runners keyed by the task types in `contributes.tasks`. */
+  tasks?: Record<string, TaskRunner>;
+  /** Methods keyed by the names in `contributes.contractMethods`. */
+  contract?: Record<string, ContractMethod>;
   /** Receives the events listed in `manifest.events`, each in a background scope. */
   onEvent?(event: SdkEvent, scope: Scope): Promise<void> | void;
 }

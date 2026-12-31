@@ -22,7 +22,13 @@ export {
 } from './src/logger';
 export { bearerValue, credentialsMatch, generateSecret, headerValue } from './src/auth';
 export {
+  SavedObjectsClientError,
+  SdkSavedObjectsClient,
+  type SavedObjectsPointInTimeFinder,
+} from './src/saved_objects_client';
+export {
   definePlugin,
+  type ContractMethod,
   type ElasticsearchClient,
   type LocalValidator,
   type PluginDefinition,
@@ -31,6 +37,7 @@ export {
   type RouteHandler,
   type RouteImplementation,
   type Scope,
+  type TaskRunner,
 } from './src/define_plugin';
 
 /**
