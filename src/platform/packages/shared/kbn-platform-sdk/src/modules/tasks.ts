@@ -44,6 +44,13 @@ export interface TaskTypeDeclaration {
   maxAttempts?: number;
   cost?: TaskCostName;
   priority?: TaskPriorityName;
+  /**
+   * Version of the state the plugin reads and writes (integer from 1). Kibana stores it with the
+   * state (Task Manager's `stateVersion`), sends the stored one in each run, and refuses to run
+   * state stored at a higher version than declared (a rollback). Older state is the handler's to
+   * migrate.
+   */
+  stateSchemaVersion?: number;
 }
 
 /** The task instance as the plugin sees it in `tasks_v1_run`. Dates are ISO strings. */
@@ -58,6 +65,11 @@ export interface TaskInstanceData {
   scheduledAt?: string;
   startedAt?: string | null;
   retryAt?: string | null;
+  /**
+   * The version `state` was written at, when the task type declares `stateSchemaVersion` and the
+   * state was written since. Absent: unversioned state (written before the type declared one).
+   */
+  stateSchemaVersion?: number;
 }
 
 /** Body of `POST /v1/tasks@1/run` (host calls plugin). The envelope carries a background scope. */
@@ -68,6 +80,11 @@ export interface TasksRunRequest extends CallbackEnvelope {
 /** What the plugin returns from a run. Omitted `state` keeps the current state. */
 export interface TasksRunResponse {
   state?: Record<string, unknown>;
+  /**
+   * The version the returned state is written at. Optional; when given it must equal the task
+   * type's declared `stateSchemaVersion` (Kibana stores state at the declared version only).
+   */
+  stateSchemaVersion?: number;
   /** ISO time of the next run, for tasks without a schedule. */
   runAt?: string;
 }

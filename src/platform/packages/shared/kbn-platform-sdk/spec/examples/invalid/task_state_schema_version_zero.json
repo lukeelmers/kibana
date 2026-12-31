@@ -1,0 +1,9 @@
+{
+  "id": "stateZero",
+  "version": "1.0.0",
+  "protocol": 1,
+  "needs": { "tasks": "1.0" },
+  "contributes": {
+    "tasks": [{ "type": "stateZero:tick", "title": "Tick", "stateSchemaVersion": 0 }]
+  }
+}

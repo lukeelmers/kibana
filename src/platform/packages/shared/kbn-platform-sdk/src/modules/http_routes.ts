@@ -124,6 +124,8 @@ export const ALLOWED_RESPONSE_HEADERS = [
   'last-modified',
   'location',
   'pragma',
+  // Lets a plugin pass a rate limit or maintenance hint (429, 503) on to the end user.
+  'retry-after',
   'vary',
   'warning',
 ] as const;

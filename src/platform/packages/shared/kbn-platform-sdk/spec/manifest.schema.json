@@ -2,9 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://elastic.co/kibana/platform-sdk/manifest/1.json",
   "title": "Kibana platform SDK plugin manifest (protocol 1)",
-  "description": "Static, plain-data description of a plugin. Kibana registers everything in it at setup without running plugin code. Cross-field rules that JSON Schema cannot express are numbered R1-R9 in the README (Manifest rules) and enforced by validateManifest.",
+  "description": "Static, plain-data description of a plugin, shipped with the plugin artifact. Kibana reads it at start and registers everything in it at setup without running plugin code. Cross-field rules that JSON Schema cannot express are numbered R1-R10 in the README (Manifest rules) and enforced by validateManifest. Unknown fields are refused, except names starting with \"x-\" at the top level and in contributes (extension data, ignored by the host). Every other new field belongs to a protocol version or a module minor, which the host checks before this schema, so a newer manifest gets a clear incompatible answer instead of a schema error.",
   "type": "object",
   "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {
+      "description": "Extension data for tools. Kibana ignores it, but it is part of the manifest hash."
+    }
+  },
   "required": [
     "id",
     "version",
@@ -16,7 +21,8 @@
     "id": {
       "description": "Plugin id, camelCase, unique in the deployment.",
       "type": "string",
-      "pattern": "^[a-z][a-zA-Z0-9]*$"
+      "pattern": "^[a-z][a-zA-Z0-9]*$",
+      "maxLength": 64
     },
     "version": {
       "description": "Version of the plugin build (semver), independent of the Kibana version.",
@@ -24,8 +30,9 @@
       "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$"
     },
     "protocol": {
-      "description": "Wire protocol version.",
-      "const": 1
+      "description": "Wire protocol version. The host checks it before validating the rest: a manifest for a protocol the host does not serve is refused as incompatible, naming both versions.",
+      "type": "integer",
+      "minimum": 1
     },
     "needs": {
       "description": "Modules the plugin uses, mapped to the version it was built against (\"<major>.<minor>\"). A host satisfies a need when it serves the same major with an equal or higher minor. The host only serves host calls for these modules (logging and config are implicit).",
@@ -94,6 +101,11 @@
       "description": "Contributions as data. Each kind is owned by a module: routes (http.routes), savedObjectTypes (savedObjects.types), tasks (tasks), telemetryEvents (telemetry), featureFlags (featureFlags), contractMethods and contractEvents (contract).",
       "type": "object",
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {
+          "description": "Extension data for tools. Kibana ignores it."
+        }
+      },
       "properties": {
         "routes": {
           "type": "array",
@@ -175,7 +187,8 @@
         "id": {
           "description": "Stable id used to dispatch the callback. Unique within the plugin.",
           "type": "string",
-          "pattern": "^[a-zA-Z0-9_.:-]+$"
+          "pattern": "^[a-zA-Z0-9_.:-]+$",
+          "maxLength": 128
         },
         "method": {
           "enum": [
@@ -443,7 +456,8 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_-]*$"
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "maxLength": 100
         },
         "namespaceType": {
           "enum": [
@@ -708,7 +722,8 @@
         "type": {
           "description": "\"<pluginId>:<name>\".",
           "type": "string",
-          "pattern": "^[a-z][a-zA-Z0-9]*:[a-zA-Z0-9_.:-]+$"
+          "pattern": "^[a-z][a-zA-Z0-9]*:[a-zA-Z0-9_.:-]+$",
+          "maxLength": 128
         },
         "title": {
           "type": "string",
@@ -741,6 +756,11 @@
             "standard",
             "userInteractive"
           ]
+        },
+        "stateSchemaVersion": {
+          "description": "Version of the task state the plugin reads and writes (integer, starts at 1). Kibana stores it with the state, sends it with each run as task.stateSchemaVersion, and refuses to run a state written at a higher version (a rollback): the handler migrates older state itself.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },
@@ -754,7 +774,8 @@
       "properties": {
         "eventType": {
           "type": "string",
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$",
+          "maxLength": 128
         },
         "schema": {
           "description": "EBT schema of the payload in the format of Kibana's analytics client: field name to a leaf ({type, _meta: {description, optional?}}), pass_through, array ({type: array, items}) or object ({properties}).",
@@ -773,7 +794,8 @@
       "properties": {
         "key": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 256
         },
         "type": {
           "enum": [
@@ -807,7 +829,8 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[a-zA-Z][a-zA-Z0-9_.]*$"
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_.]*$",
+          "maxLength": 128
         },
         "scope": {
           "enum": [
@@ -839,7 +862,8 @@
       "properties": {
         "name": {
           "type": "string",
-          "pattern": "^[a-zA-Z][a-zA-Z0-9_.]*$"
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_.]*$",
+          "maxLength": 128
         }
       }
     },

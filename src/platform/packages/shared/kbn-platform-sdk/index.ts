@@ -42,6 +42,9 @@ export {
 
 export {
   MAX_TASK_TIMEOUT_MS,
+  canonicalJson,
+  checkRollingUpgradeRules,
+  codePointLength,
   durationToMs,
   validateManifest,
   type PluginContributions,
@@ -51,7 +54,9 @@ export {
 export {
   VERSIONED_FEATURES,
   declaresFeature,
+  featureSince,
   undeclaredFeatureMessage,
+  type VersionedFeature,
   type VersionedFeatureId,
 } from './src/features';
 
