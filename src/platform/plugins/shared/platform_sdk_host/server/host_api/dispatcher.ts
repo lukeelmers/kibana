@@ -12,9 +12,11 @@ import {
   PlatformSdkError,
   declaresFeature,
   getCatalogEntry,
+  parseModuleVersion,
   undeclaredFeatureMessage,
   type HostOperationId,
   type HostOperationTypes,
+  type OperationDescriptor,
 } from '@kbn/platform-sdk';
 import { credentialsMatch } from '@kbn/platform-sdk-node';
 import type { HostScope, ScopeStore } from '../scopes';
@@ -29,7 +31,17 @@ export interface DispatcherDeps {
   services: HostServices;
   /** Per-plugin in-flight and rate quotas. None: unlimited (tests). */
   quotas?: PluginQuotas;
+  /**
+   * The operation table (method, path, module and major of each operation). Defaults to
+   * `HOST_OPERATIONS`; tests pass their own to serve fixture modules.
+   */
+  operationTable?: Readonly<Record<string, OperationDescriptor>>;
+  /** Whether a module is implicit (no `needs` entry required). Defaults to the catalog. */
+  isImplicit?: (module: string) => boolean;
 }
+
+/** The major an implicit module not listed in `needs` is used at (the protocol 1 baseline). */
+const IMPLICIT_BASELINE_MAJOR = 1;
 
 /** Credentials presented on a host call, read from the headers only. */
 export interface PresentedCredentials {
@@ -50,7 +62,10 @@ export interface AuthenticatedCall {
  * Serves host operations (`spec/host.openapi.yaml`) from the module registry. Used by the HTTP
  * listener and, directly, by the in-process backend. Authority comes from the scope table only:
  * - `authenticate` (headers only, before any body is read): the scope token must name a scope the
- *   host opened, and the secret must be that scope's plugin's secret. The module must be in `needs`.
+ *   host opened, and the secret must be that scope's plugin's secret. The module must be in `needs`,
+ *   and the major in the operation's path must be the major the plugin negotiated for it: a plugin
+ *   on `savedObjects.client@1.x` cannot call `@2/...` and the reverse. An operation of a major the
+ *   host does not serve (a dropped major) is not registered at all (`404 not_found`).
  * - `execute`: takes 1 call from the plugin's quotas (`429 rate_limited` when over), checks the
  *   scope kind, permission and module minor the operation needs for this body, then runs the
  *   handler with Kibana's real services.
@@ -60,12 +75,29 @@ export class HostApiDispatcher {
     HostOperationId,
     { module: HostModule; operation: HostOperation }
   >();
+  private readonly table: Readonly<Record<string, OperationDescriptor>>;
+  private readonly isImplicit: (module: string) => boolean;
 
   constructor(private readonly deps: DispatcherDeps) {
+    this.table = deps.operationTable ?? HOST_OPERATIONS;
+    this.isImplicit = deps.isImplicit ?? ((name) => getCatalogEntry(name)?.implicit === true);
+    const served = deps.services?.descriptor?.modules ?? {};
     for (const module of deps.modules) {
       for (const operation of module.operations) {
         if (this.operations.has(operation.operationId)) {
           throw new Error(`host operation ${operation.operationId} is registered twice`);
+        }
+        const descriptor = this.table[operation.operationId];
+        if (!descriptor) {
+          throw new Error(`host operation ${operation.operationId} has no descriptor`);
+        }
+        // Only the majors the host serves are reachable: dropping a major from the catalog drops
+        // its operations, even if a module file still holds their handlers.
+        if (descriptor.module && !this.isImplicit(descriptor.module.name)) {
+          const majors = (
+            Object.hasOwn(served, descriptor.module.name) ? served[descriptor.module.name] : []
+          ).map((version) => parseModuleVersion(version)?.major);
+          if (!majors.includes(descriptor.module.major)) continue;
         }
         this.operations.set(operation.operationId, { module, operation });
       }
@@ -74,9 +106,12 @@ export class HostApiDispatcher {
 
   /** The operation served at `method path`, if any. */
   operationAt(method: string | undefined, path: string): HostOperationId | undefined {
-    return Object.values(HOST_OPERATIONS).find(
-      (op) => op.method === method && op.path === path && this.operations.has(op.operationId)
-    )?.operationId;
+    return Object.values(this.table).find(
+      (op) =>
+        op.method === method &&
+        op.path === path &&
+        this.operations.has(op.operationId as HostOperationId)
+    )?.operationId as HostOperationId | undefined;
   }
 
   authenticate(operationId: HostOperationId, credentials: PresentedCredentials): AuthenticatedCall {
@@ -101,13 +136,27 @@ export class HostApiDispatcher {
       throw new PlatformSdkError('scope_closed', 'the scope is closed');
     }
 
-    const descriptor = HOST_OPERATIONS[operationId];
-    if ('module' in descriptor) {
-      const { name } = descriptor.module;
-      if (!getCatalogEntry(name)?.implicit && !Object.hasOwn(target.manifest.needs, name)) {
+    const descriptor = this.table[operationId];
+    if (descriptor.module) {
+      const { name, major } = descriptor.module;
+      const listed = Object.hasOwn(target.manifest.needs, name);
+      if (!listed && !this.isImplicit(name)) {
         throw new PlatformSdkError(
           'forbidden',
           `plugin "${target.id}" does not list module "${name}" in needs`
+        );
+      }
+      const negotiated = listed
+        ? parseModuleVersion(target.negotiatedVersion?.(name) ?? target.manifest.needs[name])?.major
+        : IMPLICIT_BASELINE_MAJOR;
+      if (negotiated !== major) {
+        throw new PlatformSdkError(
+          'forbidden',
+          `plugin "${target.id}" negotiated ${name}@${
+            listed
+              ? (target.negotiatedVersion?.(name) ?? target.manifest.needs[name])
+              : IMPLICIT_BASELINE_MAJOR
+          }; ${name}@${major} operations are not available to it`
         );
       }
     }
