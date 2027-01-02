@@ -95,7 +95,7 @@ func (p *notesPlugin) archive(ctx context.Context, run *platformsdk.TaskRun, sco
 	}
 	if !enabled {
 		state.Skipped++
-		scope.Log.Info("archiving is turned off by feature flag", map[string]any{"flag": archiveFlag})
+		scope.Log.Info("archiving is turned off by feature flag", map[string]any{"flag": archiveFlag, "storedStateSchemaVersion": run.StateSchemaVersion()})
 		return &platformsdk.TaskResult{State: state}, nil
 	}
 
@@ -139,6 +139,8 @@ func (p *notesPlugin) archive(ctx context.Context, run *platformsdk.TaskRun, sco
 	if err := scope.ReportEvent(ctx, archiveEvent, map[string]any{"archived": state.Archived.Last, "runs": state.Runs}); err != nil {
 		scope.Log.Warn("telemetry event refused", map[string]any{"error": err.Error()})
 	}
-	scope.Log.Info("archive run finished", map[string]any{"archived": state.Archived.Last, "remaining": res.Total - state.Archived.Last})
+	scope.Log.Info("archive run finished", map[string]any{
+		"archived": state.Archived.Last, "remaining": res.Total - state.Archived.Last, "storedStateSchemaVersion": run.StateSchemaVersion(),
+	})
 	return &platformsdk.TaskResult{State: state}, nil
 }
