@@ -341,9 +341,7 @@ describe('PlatformSdkHostPlugin admission at setup and route registration at sta
     // Remotes register in the host's setup, before any shell.
     const started = run(
       {
-        remotes: [
-          { manifestPath: remotePath, url: 'http://127.0.0.1:9', secret: 's'.repeat(43) },
-        ],
+        remotes: [{ manifestPath: remotePath, url: 'http://127.0.0.1:9', secret: 's'.repeat(43) }],
       },
       { extraShells: [bundledOther] }
     );
