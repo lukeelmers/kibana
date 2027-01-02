@@ -318,6 +318,42 @@ describe('PlatformSdkHostPlugin admission at setup and route registration at sta
     await bootHttp(started.routers);
   });
 
+  it('never lets a remote take a path of a bundled plugin, even when it registers first', async () => {
+    const remotePath = Path.join(dir, 'remote.json');
+    Fs.writeFileSync(
+      remotePath,
+      JSON.stringify({
+        id: 'other',
+        version: '1.0.0',
+        protocol: 1,
+        needs: { 'http.routes': '1.0' },
+        contributes: { routes: [route('run', 'post', '/api/other/run')] },
+      })
+    );
+    // A bundled manifest may use any path, including 1 under the remote's prefix.
+    const bundledOther: PluginManifest = {
+      id: 'later',
+      version: '1.0.0',
+      protocol: 1,
+      needs: { 'http.routes': '1.0' },
+      contributes: { routes: [route('run', 'post', '/api/other/run')] },
+    };
+    // Remotes register in the host's setup, before any shell.
+    const started = run(
+      {
+        remotes: [
+          { manifestPath: remotePath, url: 'http://127.0.0.1:9', secret: 's'.repeat(43) },
+        ],
+      },
+      { extraShells: [bundledOther] }
+    );
+    expect(started.routers[2].paths()).toEqual(['POST /api/other/run']);
+    const logged = started.logger.error.mock.calls.map(([message]) => String(message)).join('\n');
+    expect(logged).toContain('SDK plugin "other"');
+    expect(logged).toContain('POST /api/other/run conflicts with POST /api/other/run');
+    await bootHttp(started.routers);
+  });
+
   it('R14: a missing release manifest refuses the plugin, and the bundled routes answer 503', async () => {
     const started = run({
       placement: {

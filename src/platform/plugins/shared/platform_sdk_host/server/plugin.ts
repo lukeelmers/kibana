@@ -78,9 +78,10 @@ interface Registration {
 
 /** Routes to register at start: a registered plugin's, or 503 placeholders of a refused manifest. */
 type PendingRoutes =
-  | { kind: 'plugin'; plugin: RegisteredPlugin; router: IRouter }
+  | { kind: 'plugin'; trust: ManifestTrust['kind']; plugin: RegisteredPlugin; router: IRouter }
   | {
       kind: 'placeholder';
+      trust: ManifestTrust['kind'];
       owner: string;
       router: IRouter;
       routes: Array<{ method: string; path: string }>;
@@ -88,6 +89,15 @@ type PendingRoutes =
     };
 
 const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete'];
+
+/**
+ * Order in which routes claim paths at start: manifests bundled with Kibana first, then
+ * separately shipped releases, then remotes; within each, running plugins before placeholders. So an
+ * untrusted manifest never takes a path from a more trusted one, whatever the registration order.
+ */
+const CLAIM_ORDER: Record<ManifestTrust['kind'], number> = { bundled: 0, release: 2, remote: 4 };
+const claimOrder = (entry: PendingRoutes) =>
+  CLAIM_ORDER[entry.trust] + (entry.kind === 'placeholder' ? 1 : 0);
 
 /** Base URL sent to in-process plugins while the host API listener is not running. */
 const IN_PROCESS_HOST_URL = 'in-process:';
@@ -430,6 +440,7 @@ export class PlatformSdkHostPlugin implements Plugin<
     if (routes.size > 0) {
       this.pendingRoutes.push({
         kind: 'placeholder',
+        trust: trust.kind,
         owner: `refused SDK plugin "${id ?? 'unknown'}"`,
         router,
         routes: [...routes.values()],
@@ -605,7 +616,7 @@ export class PlatformSdkHostPlugin implements Plugin<
       );
     }
     // Routes are registered at start (`registerRoutes`).
-    this.pendingRoutes.push({ kind: 'plugin', plugin, router });
+    this.pendingRoutes.push({ kind: 'plugin', trust: trust.kind, plugin, router });
     this.logger.debug(
       `registered SDK plugin ${m.id}@${m.version} (${placement.mode}, ` +
         `${m.contributes.routes?.length ?? 0} routes, manifest ${plugin.manifestHash} from ${source})`
@@ -619,16 +630,14 @@ export class PlatformSdkHostPlugin implements Plugin<
    * asks hapi whether it would accept it next to the routes the host and the shells registered and
    * the SDK routes before it. A registered plugin with a route hapi would refuse is refused itself
    * (its other routes answer 503); a placeholder that would collide is skipped and logged. So no SDK
-   * route can stop Kibana from booting. Registered plugins go first: a refused manifest's
-   * placeholders never take a path a running plugin needs.
+   * route can stop Kibana from booting. Routes claim in `CLAIM_ORDER`: a remote never takes a path
+   * of a bundled plugin, and a refused manifest's placeholders never take a path a running plugin of
+   * the same or a lower trust level needs.
    */
   private registerRoutes() {
     const table = new RouteTable();
     for (const [router, owner] of this.knownRouters) table.seed(router, owner);
-    const pending = [
-      ...this.pendingRoutes.filter((entry) => entry.kind === 'plugin'),
-      ...this.pendingRoutes.filter((entry) => entry.kind === 'placeholder'),
-    ];
+    const pending = [...this.pendingRoutes].sort((a, b) => claimOrder(a) - claimOrder(b));
     for (const entry of pending) {
       if (entry.kind === 'placeholder') {
         for (const route of entry.routes) {
